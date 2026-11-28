@@ -11,6 +11,7 @@
     <div class="form-group"><label for="service-domain">DNS name</label><input id="service-domain" name="domain" required value="{{ site.domain }}" data-i18n-skip translate="no"></div>
     {% if site.alt_names %}<p class="text-muted" data-i18n-skip translate="no">{{ site.alt_names|join(', ') }}</p>{% endif %}
     <div class="form-group"><label for="service-paused">Publication</label><select id="service-paused" name="paused"><option value="false" {% if not site.paused %}selected{% endif %}>Published</option><option value="true" {% if site.paused %}selected{% endif %}>Paused</option></select></div>
+    <label><input type="checkbox" name="disable_certificate" value="true" {% if site.certificate_disabled %}checked{% endif %}> Disable unused certificates and stop renewal</label>
     {% if site.backend_ip and not site.servers %}
     <div class="form-group"><label for="service-backend-ip">Backend address</label><input id="service-backend-ip" name="backend_ip" required value="{{ site.backend_ip }}" data-i18n-skip translate="no"></div>
     <div class="form-group"><label for="service-backend-port">Backend port</label><input id="service-backend-port" name="backend_port" type="number" min="1" max="65535" required value="{{ site.backend_port }}"></div>
@@ -23,7 +24,7 @@
     <p><span>Certificate</span>: {{ cert.short }} <a href="{{ url_for('routes.haproxy_certs_page') }}">Certificates</a></p>
     <div class="portal-actions"><button class="btn btn-primary" type="submit">Save service site</button></div>
   </form>
-  <details class="u-mt-4"><summary>Delete service site</summary><p>Deleting this site removes its published route after the next HAProxy configuration apply.</p><p>Its instructions and attachments stop being published at once and go to the trash with the site.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="revision" value="{{ site_revision }}"><button type="submit" class="btn btn-danger">Confirm deletion</button></form></details>
+  <details class="u-mt-4"><summary>Delete service site</summary><p>Deleting this site removes its published route after the next HAProxy configuration apply.</p><p>Its instructions and attachments stop being published at once and go to the trash with the site.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="revision" value="{{ site_revision }}"><label><input type="checkbox" name="disable_certificate" value="true" {% if site.certificate_disabled %}checked{% endif %}> Disable unused certificates and stop renewal</label><button type="submit" class="btn btn-danger">Confirm deletion</button></form></details>
 </section>
 <div id="portal-editor" class="portal-editor" data-settings-url="{{ url_for('access_portal.settings', name=site.name) }}" data-upload-url="{{ url_for('access_portal.upload', name=site.name) }}">
   <section class="card">

@@ -213,7 +213,7 @@ func (a *App) registerAccessPortal() {
 			// The short form takes no proxy fields: a service site has no
 			// backend, unless a gate from before the split proxies to a
 			// single backend of its own.
-			allowed := map[string]bool{"action": true, "domain": true, "paused": true, "revision": true, "csrf_token": true}
+			allowed := map[string]bool{"action": true, "domain": true, "paused": true, "revision": true, "csrf_token": true, "disable_certificate": true}
 			if truthy(site.Value("backend_ip")) && !truthy(site.Value("servers")) {
 				allowed["backend_ip"], allowed["backend_port"] = true, true
 			}
@@ -241,7 +241,7 @@ func (a *App) registerAccessPortal() {
 				revision = v
 			}
 			del := action == "delete"
-			ok, message, serr := SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend)
+			ok, message, serr := SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
 			if serr != nil {
 				var stale *StaleEntry
 				if !errors.As(serr, &stale) {

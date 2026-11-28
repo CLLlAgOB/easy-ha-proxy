@@ -31,16 +31,29 @@ func lineageDomain(name string) string {
 
 func renewalTextWithPause(text string, paused bool) string {
 	kept := []string{}
+	changed := false
+	autoRenew := func(line string) string {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "autorenew") {
+			return ""
+		}
+		return strings.ToLower(strings.TrimSpace(strings.SplitN(value, "#", 2)[0]))
+	}
 	skipNext := false
 	for _, line := range splitPyLines(text) {
 		if skipNext {
 			skipNext = false
-			if strings.ToLower(strings.ReplaceAll(strings.TrimSpace(line), " ", "")) == "autorenew=false" {
+			if autoRenew(line) == "false" {
 				continue
 			}
 		}
-		if strings.TrimSpace(line) == renewalPauseMarker {
+		marker, original, _ := strings.Cut(strings.TrimSpace(line), ": previous value: ")
+		if marker == renewalPauseMarker {
+			changed = true
 			skipNext = true
+			if autoRenew(original) != "" {
+				kept = append(kept, original)
+			}
 			continue
 		}
 		kept = append(kept, line)
@@ -56,14 +69,38 @@ func renewalTextWithPause(text string, paused bool) string {
 		if section < 0 {
 			kept = append(kept, "[renewalparams]", renewalPauseMarker, "autorenew = False")
 		} else {
+			for i := section + 1; i < len(kept); i++ {
+				if strings.HasPrefix(strings.TrimSpace(kept[i]), "[") {
+					break
+				}
+				switch autoRenew(kept[i]) {
+				case "":
+					continue
+				case "false", "no", "off", "0":
+					// Respect an operator's independent renewal pause.
+					if changed {
+						return strings.Join(kept, "\n") + "\n"
+					}
+					return text
+				default:
+					old := renewalPauseMarker + ": previous value: " + strings.TrimSpace(kept[i])
+					return strings.Join(append(append(kept[:i:i], old, "autorenew = False"), kept[i+1:]...), "\n") + "\n"
+				}
+			}
 			tail := append([]string{renewalPauseMarker, "autorenew = False"}, kept[section+1:]...)
 			kept = append(kept[:section+1], tail...)
 		}
+		changed = true
+	}
+	if !changed {
+		return text
 	}
 	return strings.Join(kept, "\n") + "\n"
 }
 
 func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
+	d.renewalMu.Lock()
+	defer d.renewalMu.Unlock()
 	paused := map[string]bool{}
 	for _, dm := range domains {
 		n, err := normalizeDNSName(dm, false)
@@ -71,6 +108,14 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 			return nil, err
 		}
 		paused[n] = true
+	}
+	used, known := d.certificateUsers()
+	disabled := d.disabledSiteNames()
+	var certError string
+	if known {
+		if err := d.syncSiteCertificates(used, disabled); err != nil {
+			certError = err.Error()
+		}
 	}
 	renewalDir := filepath.Join(d.Opts.LetsEncryptRoot, "renewal")
 	changed := []string{}
@@ -82,7 +127,29 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 				continue
 			}
 			name := strings.TrimSuffix(filepath.Base(conf), ".conf")
-			want := paused[lineageDomain(name)]
+			domain := lineageDomain(name)
+			want := paused[domain]
+			if known {
+				certNames := []string{domain}
+				if cert := firstCertificate(filepath.Join(d.Opts.LetsEncryptRoot, "live", name, "cert.pem")); cert != nil {
+					certNames = certDNSNames(cert)
+				}
+				if allCertificateNamesDisabled(certNames, disabled) && !certificateInUse(certNames, used) {
+					want = true
+				}
+				if want {
+					for other := range used {
+						if other == domain || paused[other] {
+							continue
+						}
+						for _, n := range certNames {
+							if nameCovers(n, other) || nameCovers(other, n) {
+								want = false
+							}
+						}
+					}
+				}
+			}
 			lineages[name] = want
 			names = append(names, name)
 			raw, err := os.ReadFile(conf)
@@ -143,7 +210,9 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 		}
 	}
 	sort.Strings(without)
-	return map[string]any{"ok": true, "paused": pausedList, "changed": changed, "without_lineage": without}, nil
+	d.retireTrackedCertificateAlerts(used, known)
+	return map[string]any{"ok": certError == "", "paused": pausedList, "changed": changed,
+		"without_lineage": without, "error": certError, "site_certificate_error": certError}, nil
 }
 
 var reservedSuffixes = []string{".test", ".example", ".invalid", ".localhost", ".local"}

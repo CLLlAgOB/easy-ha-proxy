@@ -31,6 +31,10 @@ fi
 # they hand it back. Without this, a config apply would undo the switch
 # silently -- and this handler runs on far more than renewals.
 stem="$(basename "$dest" .pem)"
+if [ ! -f "$dest" ] && [ -f "$available/.site-paused/$stem.pem" ]; then
+  echo "Held: $stem is paused; not deploying it"
+  exit 0
+fi
 pin="$available/$stem/.pinned"
 if [ -s "$pin" ]; then
   echo "Held: $stem is on a standby certificate ($(cat "$pin")); not replacing it" >&2
@@ -76,6 +80,10 @@ fi
 # they hand it back. Without this, a config apply would undo the switch
 # silently -- and this handler runs on far more than renewals.
 stem="$(basename "$dest" .pem)"
+if [ ! -f "$dest" ] && [ -f "$available/.site-paused/$stem.pem" ]; then
+  echo "Held: $stem is paused; not deploying it"
+  exit 0
+fi
 pin="$available/$stem/.pinned"
 if [ -s "$pin" ]; then
   echo "Held: $stem is on a standby certificate ($(cat "$pin")); not replacing it" >&2

@@ -386,7 +386,7 @@
 
       // Pauses: always sent, true or false, so the server can tell "resumed"
       // from "this page did not say" -- the second keeps what is stored.
-      ["paused", "cert_renewal_paused"].forEach(function (key) {
+      ["paused", "cert_renewal_paused", "certificate_disabled"].forEach(function (key) {
         var el = document.getElementById(key);
         if (el) site[key] = el.value === "true";
       });

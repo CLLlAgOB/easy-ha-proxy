@@ -103,6 +103,11 @@ func shadowConflicts(destination string, data []byte) []string {
 
 // activateServerPEM is _activate_server_pem.
 func (d *Daemon) activateServerPEM(destination string, data []byte, overridePin, allowShadow bool) (bool, *int, string, string, error) {
+	d.certFilesMu.Lock()
+	defer d.certFilesMu.Unlock()
+	if !isFile(destination) && lexists(filepath.Join(d.disabledCertificateDir(), filepath.Base(destination))) {
+		return false, nil, "", "", vErr("This certificate is paused. Resume its site or certificate before replacing it")
+	}
 	if !allowShadow {
 		if conflicts := shadowConflicts(destination, data); len(conflicts) > 0 {
 			if len(conflicts) > 5 {
@@ -349,6 +354,9 @@ func (d *Daemon) certStatusForDomain(domain string) map[string]any {
 		result["le_days_left"] = leInfo.DaysLeft
 	}
 	switch {
+	case hapInfo == nil && findCertFileByDomainInDir(d.disabledCertificateDir(), domain) != "":
+		result["state"], result["short"] = "disabled", "Certificate disabled"
+		result["tooltip"] = "The certificate is stored outside HAProxy and will return when its site is published again."
 	case hapInfo == nil && leInfo == nil:
 		result["state"], result["short"] = "missing", "No certificate"
 		result["tooltip"] = "No HAProxy certificate and no Let's Encrypt certificate were found for this domain."

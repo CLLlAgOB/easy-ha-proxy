@@ -33,6 +33,10 @@ build_pem() {
 
   local stem
   stem="$(basename "$dest" .pem)"
+  if [[ ! -f "$dest" && -f "$CERTS_AVAILABLE/.site-paused/$stem.pem" ]]; then
+    echo "Held: $stem is paused; not deploying it"
+    return 0
+  fi
   if is_pinned "$stem"; then
     echo "Held: $stem is on a standby certificate ($(cat "$CERTS_AVAILABLE/$stem/.pinned")); not replacing it"
     return 0

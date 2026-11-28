@@ -344,7 +344,7 @@ func (d *Daemon) siteNames(site map[string]any) map[string]bool {
 	return names
 }
 
-func (d *Daemon) certificateUsers() (map[string]bool, map[string]bool, bool) {
+func (d *Daemon) certificateUsers() (map[string]bool, bool) {
 	files := []string{}
 	for _, p := range []string{filepath.Join(filepath.Dir(d.Opts.ConfigYAML), "websites.yml"), d.Opts.AppliedWebsites} {
 		if exists(p) {
@@ -352,35 +352,42 @@ func (d *Daemon) certificateUsers() (map[string]bool, map[string]bool, bool) {
 		}
 	}
 	if len(files) == 0 {
-		return nil, nil, false
+		return nil, false
 	}
-	used, off := map[string]bool{}, map[string]bool{}
+	used := map[string]bool{}
 	for _, p := range files {
 		sites, ok := loadYAML(p)["sites"].([]any)
 		if !ok {
-			return nil, nil, false
+			return nil, false
 		}
 		for _, s := range sites {
 			site, ok := s.(map[string]any)
 			if !ok {
+				return nil, false
+			}
+			if site["paused"] == true {
 				continue
 			}
-			target := used
-			if site["paused"] == true && site["cert_renewal_paused"] == true {
-				target = off
-			}
 			for n := range d.siteNames(site) {
-				target[n] = true
+				used[n] = true
 			}
 		}
 	}
 	for _, vp := range []string{d.Opts.ConfigYAML, d.Opts.AppliedVars} {
 		settings := loadYAML(vp)
+		if len(settings) == 0 && exists(vp) {
+			return nil, false
+		}
 		for _, key := range []string{"admin_domain", "aut_domain"} {
 			if yamlTruthy(settings[key]) {
 				if n, err := normalizeDNSName(fmt.Sprint(settings[key]), false); err == nil {
 					used[n] = true
 				}
+			}
+		}
+		for _, name := range pyx.List(settings["certbot_domains"]) {
+			if n, err := normalizeDNSName(pyx.Str(name), true); err == nil {
+				used[n] = true
 			}
 		}
 		// The portals of the extra Authelia sign-in domains.
@@ -396,7 +403,7 @@ func (d *Daemon) certificateUsers() (map[string]bool, map[string]bool, bool) {
 		for _, rp := range globSorted(filepath.Join(d.Opts.DeliveryDir, "*.json")) {
 			record, err := readJSONMap(rp)
 			if err != nil {
-				return nil, nil, false
+				return nil, false
 			}
 			for _, dm := range pyx.List(record["domains"]) {
 				if n, err := normalizeDNSName(pyx.Str(dm), false); err == nil {
@@ -405,10 +412,7 @@ func (d *Daemon) certificateUsers() (map[string]bool, map[string]bool, bool) {
 			}
 		}
 	}
-	for n := range used {
-		delete(off, n)
-	}
-	return used, off, true
+	return used, true
 }
 
 func nameCovers(certName, name string) bool {
@@ -422,20 +426,10 @@ func nameCovers(certName, name string) bool {
 	return false
 }
 
-func onlySwitchedOff(names []string, used, off map[string]bool, known bool) bool {
-	if !known || len(names) == 0 {
-		return false
-	}
+func certificateInUse(names []string, used map[string]bool) bool {
 	for _, c := range names {
 		for n := range used {
-			if nameCovers(c, n) {
-				return false
-			}
-		}
-	}
-	for _, c := range names {
-		for n := range off {
-			if nameCovers(c, n) {
+			if nameCovers(c, n) || nameCovers(n, c) {
 				return true
 			}
 		}
@@ -446,29 +440,27 @@ func onlySwitchedOff(names []string, used, off map[string]bool, known bool) bool
 func (d *Daemon) expiryScan() int {
 	reported := 0
 	entries := globSorted(filepath.Join(d.Opts.HAProxyCertsDir, "*.pem"))
-	used, off, known := func() (u, o map[string]bool, k bool) {
+	used, known := func() (u map[string]bool, k bool) {
 		defer func() {
 			if r := recover(); r != nil {
-				u, o, k = nil, nil, false
+				u, k = nil, false
 			}
 		}()
 		return d.certificateUsers()
 	}()
 	for _, path := range entries {
+		domain := stem(path)
 		info := loadCertInfo(path)
 		if info == nil {
 			continue
 		}
 		days := info.DaysLeft
-		domain := stem(path)
 		names := []string{}
 		if cert := firstCertificate(path); cert != nil {
 			names = certDNSNames(cert)
 		}
-		if onlySwitchedOff(names, used, off, known) {
-			obs := alerts.Observation{Rule: "certificate.expiring", Subject: domain, Active: alerts.BoolPtr(false), Retired: true,
-				Summary: fmt.Sprintf("The certificate for %s is not checked: only switched-off sites use it", domain)}
-			d.observe(obs)
+		if known && len(names) > 0 && !certificateInUse(names, used) {
+			d.retireCertificateExpiry(domain)
 			reported++
 			continue
 		}
@@ -484,7 +476,38 @@ func (d *Daemon) expiryScan() int {
 			Severity: severity, Summary: summary, Detail: "Not after: " + pyDatetime(info.NotAfter) + d.standbyHint(domain)})
 		reported++
 	}
+	d.retireTrackedCertificateAlerts(nil, false)
 	return reported
+}
+
+func (d *Daemon) retireTrackedCertificateAlerts(used map[string]bool, retireUnused bool) {
+	if lister, ok := d.alertsClient.(interface {
+		ActiveSubjects(context.Context, string) []string
+	}); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		subjects := lister.ActiveSubjects(ctx, "certificate.expiring")
+		cancel()
+		for _, subject := range subjects {
+			if subject == "" || filepath.Base(subject) != subject || subject == "." || subject == ".." {
+				continue
+			}
+			path := filepath.Join(d.Opts.HAProxyCertsDir, subject+".pem")
+			if !isFile(path) {
+				d.retireCertificateExpiry(subject)
+			} else if retireUnused {
+				if cert := firstCertificate(path); cert != nil {
+					if names := certDNSNames(cert); len(names) > 0 && !certificateInUse(names, used) {
+						d.retireCertificateExpiry(subject)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (d *Daemon) retireCertificateExpiry(subject string) {
+	d.observe(alerts.Observation{Rule: "certificate.expiring", Subject: subject, Active: alerts.BoolPtr(false), Retired: true,
+		Summary: "The certificate is not in use"})
 }
 
 func (d *Daemon) expiryWatch(ctx context.Context) {
