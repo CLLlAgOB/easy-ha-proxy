@@ -16,10 +16,11 @@ var pauseActions = map[string]struct {
 	key    string
 	paused bool
 }{
-	"pause":          {"paused", true},
-	"resume":         {"paused", false},
-	"pause_renewal":  {"cert_renewal_paused", true},
-	"resume_renewal": {"cert_renewal_paused", false},
+	"pause":                  {"paused", true},
+	"pause_with_certificate": {"paused", true},
+	"resume":                 {"paused", false},
+	"pause_renewal":          {"cert_renewal_paused", true},
+	"resume_renewal":         {"cert_renewal_paused", false},
 }
 
 func (a *App) registerSitesPage() {
@@ -32,14 +33,16 @@ func (a *App) registerSitesPage() {
 				name := c.FormStrip("name")
 				ok, msg := false, "Site name is required"
 				if name != "" {
-					ok, msg = SetSitePause(op, name, pa.key, pa.paused)
+					ok, msg = SetSitePause(op, name, pa.key, pa.paused, action == "pause_with_certificate")
 				}
 				c.RecordRequest("site."+action, AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				switch {
 				case !ok:
 					errMsg = msg
 				case pa.key == "paused":
-					if pa.paused {
+					if action == "pause_with_certificate" {
+						message = "Apply the configuration to pause the site and disable its unused certificate and renewal."
+					} else if pa.paused {
 						message = "Publication paused. Apply the configuration to take the site off HAProxy."
 					} else {
 						message = "Publication resumed. Apply the configuration to serve the site again."
@@ -62,7 +65,7 @@ func (a *App) registerSitesPage() {
 				if name == "" {
 					errMsg = "Site name is required for deletion"
 				} else {
-					ok, msg := DeleteSiteByName(op, name)
+					ok, msg := DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 					c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg
@@ -137,6 +140,11 @@ func (a *App) registerSitesPage() {
 			}
 		}
 		annotateSiteLoginIssues(shown)
+		for _, flash := range c.popFlashes() {
+			if message == nil && flash.Category == "message" {
+				message = flash.Message
+			}
+		}
 		return c.Render("haproxy_sites.html", map[string]any{"sites": shown, "site_defaults": defaults, "config_vars": cv, "error": errMsg, "message": message})
 	})
 	a.Handle("routes.mail_settings_page", staticPage("mail_settings.html", nil))

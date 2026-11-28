@@ -206,7 +206,8 @@ func (a *App) registerSiteRoutes() {
 	})
 	a.Handle("routes.haproxy_site_delete", func(c *Ctx) error {
 		name := c.Args["name"]
-		ok, msg := DeleteSiteByName(c.op(), name)
+		payload := c.silentJSONMap()
+		ok, msg := DeleteSiteByName(c.op(), name, get(payload, "disable_certificate") == true)
 		res, detail := auditResultFailure, truncRunes(msg, 500)
 		if ok {
 			res, detail = auditResultSuccess, ""

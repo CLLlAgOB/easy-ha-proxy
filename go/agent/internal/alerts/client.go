@@ -94,6 +94,36 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.Token != ""
 }
 
+// ActiveSubjects returns the visible ongoing subjects for a level rule.
+func (c *Client) ActiveSubjects(ctx context.Context, rule string) []string {
+	if !c.Enabled() {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/api/v1/alerts/state?limit=1", nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set(TokenHeader, c.Token)
+	res, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	var snapshot struct {
+		Active, Pending []struct{ Rule, Subject string }
+	}
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&snapshot) != nil {
+		return nil
+	}
+	var subjects []string
+	for _, alert := range append(snapshot.Active, snapshot.Pending...) {
+		if alert.Rule == rule {
+			subjects = append(subjects, alert.Subject)
+		}
+	}
+	return subjects
+}
+
 // Observe sends one observation to POST /api/v1/alerts/notify; returns true on HTTP 2xx.
 func (c *Client) Observe(ctx context.Context, obs Observation) bool {
 	if !c.Enabled() {

@@ -94,7 +94,7 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 			site.Delete("mtls_ca_id")
 		}
 	}
-	for _, f := range []string{"paused", "cert_renewal_paused"} {
+	for _, f := range pauseKeys {
 		if !inForm(f) {
 			continue
 		}
@@ -103,6 +103,9 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 		} else {
 			site.Delete(f)
 		}
+	}
+	if site.Value("paused") != true {
+		site.Delete("certificate_disabled")
 	}
 	for _, f := range formTristateFields {
 		if !inForm(f) {
@@ -189,9 +192,10 @@ func (a *App) registerSiteEdit() {
 			}
 			switch action {
 			case "delete":
-				ok, msg := DeleteSiteByName(op, name)
+				ok, msg := DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 				c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				if ok {
+					c.Flash(msg, "message")
 					return c.Redirect(c.URLFor("routes.haproxy_sites_page"), 302)
 				}
 				errMsg = msg

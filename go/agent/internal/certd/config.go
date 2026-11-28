@@ -165,6 +165,8 @@ type Daemon struct {
 	caMu         sync.Mutex // CA_LOCK (not reentrant)
 	standbyMu    sync.Mutex // _STANDBY_SWITCH_LOCK
 	trashMu      sync.Mutex // TRASH_LOCK
+	renewalMu    sync.Mutex
+	certFilesMu  sync.Mutex
 	deliveryMu   sync.Mutex // delivery target records
 	restoreMu    sync.Mutex
 	alertsClient alertSink

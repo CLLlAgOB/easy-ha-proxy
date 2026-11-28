@@ -348,6 +348,8 @@ func (a *App) registerConfigRoutes() {
 		}(); err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
 			warnings = append(warnings, "The configuration is confirmed and remains active, but its applied-state snapshot could not be saved: "+err.Error())
+		} else if sync := SyncRenewalPauses(); truthy(sync.Value("site_certificate_error")) {
+			warnings = append(warnings, sync.Value("site_certificate_error"))
 		}
 		summary := ""
 		if len(warnings) > 0 {
@@ -508,7 +510,9 @@ func configApply(c *Ctx) (*Map, int, error) {
 			"stdout", orValue(pre.Value("stdout"), ""), "stderr", orValue(pre.Value("stderr"), ""),
 			"external_drift_confirmation_required", drift, "active_cfg_sha256", pre.Value("active_cfg_sha256")), status, nil
 	}
-	SyncRenewalPauses()
+	if sync := SyncRenewalPauses(); truthy(sync.Value("site_certificate_error")) {
+		return newMap("ok", false, "error", sync.Value("site_certificate_error")), 400, nil
+	}
 	certRes, err := EnsureCertsBeforeApply()
 	if err != nil {
 		return nil, 0, err

@@ -19,7 +19,7 @@ var (
 	mtlsDir         = "/etc/haproxy/mtls"
 	allowSplitRe    = regexp.MustCompile(`[,;\s]+`)
 	nameListSplitRe = regexp.MustCompile(`[,\s]+`)
-	pauseKeys       = []string{"paused", "cert_renewal_paused"}
+	pauseKeys       = []string{"paused", "cert_renewal_paused", "certificate_disabled"}
 )
 
 // Hooks the Authelia ACL and access-portal ports fill in.
@@ -141,7 +141,7 @@ func RenewalPausedDomains() []string {
 }
 
 // SetSitePause is set_site_pause.
-func SetSitePause(op *Op, name, key string, paused bool) (bool, string) {
+func SetSitePause(op *Op, name, key string, paused, disableCertificate bool) (bool, string) {
 	valid := false
 	for _, k := range pauseKeys {
 		if k == key {
@@ -170,6 +170,13 @@ func SetSitePause(op *Op, name, key string, paused bool) (bool, string) {
 			updated.Set(key, true)
 		} else {
 			updated.Delete(key)
+		}
+		if key == "paused" {
+			if paused && disableCertificate {
+				updated.Set("certificate_disabled", true)
+			} else if !paused {
+				updated.Delete("certificate_disabled")
+			}
 		}
 		if key == "paused" && !paused {
 			var others []any
@@ -456,16 +463,48 @@ func validCertificateSource(source string) bool {
 }
 
 // DeleteSiteByName is delete_site_by_name.
-func DeleteSiteByName(op *Op, name string) (bool, string) {
+func DeleteSiteByName(op *Op, name string, disableCertificate bool) (bool, string) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	return deleteSiteByName(op, name)
+	return deleteSiteByName(op, name, disableCertificate)
 }
 
-func deleteSiteByName(op *Op, name string) (bool, string) {
+const disabledSiteCertificatesKey = "disabled_site_certificates"
+
+func setDeletedSiteCertificateState(data *Map, site any, disabled bool) {
+	set := map[string]bool{}
+	old, _ := asList(data.Value(disabledSiteCertificatesKey))
+	for _, value := range old {
+		set[orStr(value)] = true
+	}
+	names := []any{get(site, "domain")}
+	for _, key := range []string{"alt_names", "aliases", "domains", "cert_alt_names"} {
+		if list, ok := asList(get(site, key)); ok {
+			names = append(names, list...)
+		} else {
+			names = append(names, get(site, key))
+		}
+	}
+	for _, raw := range names {
+		if name, err := validateDomain(raw, "domain", true); err == nil {
+			if disabled {
+				set[name] = true
+			} else {
+				delete(set, name)
+			}
+		}
+	}
+	if len(set) == 0 {
+		data.Delete(disabledSiteCertificatesKey)
+	} else {
+		data.Set(disabledSiteCertificatesKey, strList(sortedKeys(set)...))
+	}
+}
+
+func deleteSiteByName(op *Op, name string, disableCertificate bool) (bool, string) {
 	data, err := loadYAML(WebsitesYAML)
 	if err != nil {
 		return false, err.Error()
@@ -487,6 +526,7 @@ func deleteSiteByName(op *Op, name string) (bool, string) {
 		return false, fmt.Sprintf("Site %s was not found", pyRepr(name))
 	}
 	data.Set("sites", newSites)
+	setDeletedSiteCertificateState(data, removed, disableCertificate)
 	content := dumpYAML(data)
 	kept, err := TrashKeep(op, "site", name, removed, nil)
 	if err != nil {
@@ -511,6 +551,9 @@ func deleteSiteByName(op *Op, name string) (bool, string) {
 		return ok, msg
 	}
 	TrashCommit(kept)
+	if disableCertificate {
+		return ok, msg + " The site was moved to the trash. Apply the configuration to disable its unused certificate and stop renewal."
+	}
 	return ok, msg + " The site was moved to the trash and can be restored there."
 }
 
@@ -914,6 +957,9 @@ func SaveSiteFromJSON(op *Op, siteV any, originalName string, expectedRevision a
 			out.Delete(key)
 		}
 	}
+	if out.Value("paused") != true {
+		out.Delete("certificate_disabled")
+	}
 	if _, has := site.Get("access_portal_enabled"); !has && prevVal("access_portal_enabled") == true {
 		out.Set("access_portal_enabled", true)
 	}
@@ -1047,7 +1093,7 @@ func SaveSiteRaw(op *Op, name string, newSite *Map) (bool, string) {
 }
 
 // SaveAccessSiteIdentity is save_access_site_identity; backend is (address, port) or nil.
-func SaveAccessSiteIdentity(op *Op, name string, domain any, paused bool, expectedRevision any, del bool, backend []any) (bool, string, error) {
+func SaveAccessSiteIdentity(op *Op, name string, domain any, paused bool, expectedRevision any, del bool, backend []any, disableCertificate bool) (bool, string, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", err
@@ -1067,7 +1113,7 @@ func SaveAccessSiteIdentity(op *Op, name string, domain any, paused bool, expect
 		return false, "", err
 	}
 	if del {
-		ok, msg := deleteSiteByName(op, name)
+		ok, msg := deleteSiteByName(op, name, disableCertificate)
 		return ok, msg, nil
 	}
 	d, err := validateDomain(domain, "domain", false)
@@ -1078,8 +1124,14 @@ func SaveAccessSiteIdentity(op *Op, name string, domain any, paused bool, expect
 	updated.Set("domain", d)
 	if paused {
 		updated.Set("paused", true)
+		if disableCertificate {
+			updated.Set("certificate_disabled", true)
+		} else {
+			updated.Delete("certificate_disabled")
+		}
 	} else {
 		updated.Delete("paused")
+		updated.Delete("certificate_disabled")
 	}
 	if backend != nil {
 		if !truthy(raw.Value("backend_ip")) || truthy(raw.Value("servers")) {

@@ -680,8 +680,20 @@ func loadRuntimeHAProxyDocuments(runtimeDir string) (*pyyaml.Map, *pyyaml.Map, *
 			return nil, nil, nil, false, err
 		}
 	}
-	if err := validateRuntimeDocumentRoots(rw, "runtime websites.yml", map[string]bool{"sites": true}); err != nil {
+	if err := validateRuntimeDocumentRoots(rw, "runtime websites.yml", map[string]bool{"sites": true, "disabled_site_certificates": true}); err != nil {
 		return nil, nil, nil, false, err
+	}
+	if raw, exists := rw.Get("disabled_site_certificates"); exists {
+		names, ok := raw.([]any)
+		if !ok || len(names) > 10000 {
+			return nil, nil, nil, false, installerErrorf("disabled_site_certificates must be a list of at most 10000 certificate names")
+		}
+		for _, item := range names {
+			name, ok := item.(string)
+			if !ok || name == "" || len(name) > 253 {
+				return nil, nil, nil, false, installerErrorf("disabled_site_certificates must contain certificate names")
+			}
+		}
 	}
 	if err := validateRuntimeDocumentRoots(rt, "runtime tcp.yml", map[string]bool{"tcp_proxies": true, "tcp": true}); err != nil {
 		return nil, nil, nil, false, err
@@ -838,7 +850,7 @@ func SyncRuntimeHAProxyConfigToManaged(out io.Writer, directory, runtimeDir stri
 	if err != nil {
 		return false, err
 	}
-	if err := validateRuntimeDocumentRoots(managedWebsites, "managed websites.yml", map[string]bool{"sites": true}); err != nil {
+	if err := validateRuntimeDocumentRoots(managedWebsites, "managed websites.yml", map[string]bool{"sites": true, "disabled_site_certificates": true}); err != nil {
 		return false, err
 	}
 	if err := validateRuntimeDocumentRoots(managedTCP, "managed tcp.yml", map[string]bool{"tcp_proxies": true, "tcp": true}); err != nil {
@@ -865,6 +877,9 @@ func SyncRuntimeHAProxyConfigToManaged(out io.Writer, directory, runtimeDir stri
 	}
 	effectiveWebsites := pyyaml.NewMap()
 	effectiveWebsites.Set("sites", pyyaml.DeepCopy(sites))
+	if disabled, ok := rw.Get("disabled_site_certificates"); ok {
+		effectiveWebsites.Set("disabled_site_certificates", pyyaml.DeepCopy(disabled))
+	}
 	effectiveTCP := pyyaml.NewMap()
 	effectiveTCP.Set("tcp_proxies", pyyaml.DeepCopy(tcpProxies))
 

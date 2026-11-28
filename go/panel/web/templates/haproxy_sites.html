@@ -449,6 +449,7 @@
                 <button type="submit" name="action" value="resume">Resume publication</button>
                 {% else %}
                 <button type="submit" name="action" value="pause">Pause publication</button>
+                <button type="submit" name="action" value="pause_with_certificate">Pause site, certificate and renewal</button>
                 {% endif %}
                 {% if raw.cert_renewal_paused is sameas true %}
                 <button type="submit" name="action" value="resume_renewal">Resume renewal</button>

@@ -92,7 +92,7 @@ func (d *Daemon) handleCertsBackup(_ map[string]any) (int, map[string]any) {
 		base    string
 		counter *int
 		strict  bool
-	}{{hapDir, &hapFiles, false}, {leRoot, &leFiles, false}, {caRoot, &caFiles, true}} {
+	}{{hapDir, &hapFiles, false}, {d.disabledCertificateDir(), &hapFiles, false}, {leRoot, &leFiles, false}, {caRoot, &caFiles, true}} {
 		if err := add(step.base, step.counter, step.strict); err != nil {
 			panic(err)
 		}
@@ -225,12 +225,15 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 		top, rel := parts[0], parts[1:]
 		var base string
 		switch top {
-		case hapTop:
+		case hapTop, disabledCertificateFolder:
 			if len(rel) != 1 || !strings.HasSuffix(rel[0], ".pem") || strings.HasPrefix(rel[0], ".") {
 				skipped++
 				continue
 			}
 			base = hapDir
+			if top == disabledCertificateFolder {
+				base = d.disabledCertificateDir()
+			}
 		case leTop:
 			if !certrestore.AllowedLEPath(rel) {
 				skipped++
@@ -272,7 +275,11 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 			if err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			mode := os.FileMode(0o755)
+			if top == disabledCertificateFolder {
+				mode = 0o700
+			}
+			if err := os.MkdirAll(filepath.Dir(target), mode); err != nil {
 				return err
 			}
 			fh, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscallNoFollow, 0o600)
@@ -366,6 +373,8 @@ func (d *Daemon) handleCertsList() (int, map[string]any) {
 }
 
 func (d *Daemon) handleDeleteHAProxy(body map[string]any) (int, map[string]any) {
+	d.certFilesMu.Lock()
+	defer d.certFilesMu.Unlock()
 	pathStr := strings.TrimSpace(pyx.StrOr(body["path"]))
 	if pathStr == "" {
 		return 200, map[string]any{"ok": false, "error": "path is required"}
@@ -392,6 +401,7 @@ func (d *Daemon) handleDeleteHAProxy(body map[string]any) (int, map[string]any) 
 		return 200, map[string]any{"ok": false, "error": fmt.Sprintf("failed to delete %s: %s", target, pyOSErr(err))}
 	}
 	d.trashCommit(kept)
+	d.retireCertificateExpiry(stem(target))
 	return 200, map[string]any{"ok": true, "message": "HAProxy certificate moved to the trash: " + target, "path": target, "trash_id": kept}
 }
 

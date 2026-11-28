@@ -48,6 +48,7 @@
             <form method="post">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="action" value="delete">
+                <label class="u-mb-2"><input type="checkbox" name="disable_certificate" value="true" {% if site.certificate_disabled is sameas true %}checked{% endif %}> Disable unused certificates and stop renewal</label>
                 <button type="submit" class="btn btn-danger">
                     Yes, delete
                 </button>
@@ -103,6 +104,13 @@
                     <option value="false" {% if site.paused is not sameas true %}selected{% endif %}>Published</option>
                     <option value="true" {% if site.paused is sameas true %}selected{% endif %}>Paused: not served by HAProxy</option>
                 </select>
+
+                <label class="u-mt-2 form-label" for="certificate_disabled">Certificate when publication is paused</label>
+                <select id="certificate_disabled" name="certificate_disabled" class="form-input">
+                    <option value="false" {% if site.certificate_disabled is not sameas true %}selected{% endif %}>Keep certificate</option>
+                    <option value="true" {% if site.certificate_disabled is sameas true %}selected{% endif %}>Disable unused certificates and stop renewal</option>
+                </select>
+                <div class="table-meta">Certificates used by other sites or services stay active.</div>
 
                 <label class="u-mt-2 form-label" for="cert_renewal_paused" >Certificate renewal</label>
                 <select id="cert_renewal_paused" name="cert_renewal_paused" class="form-input">

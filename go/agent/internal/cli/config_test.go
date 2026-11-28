@@ -93,7 +93,7 @@ func TestSyncRuntimeHAProxyConfig(t *testing.T) {
 			"enable_http80: true\n"+
 			"geoip_country_codes: [PL, RU]\n", 0o600)
 	_ = WriteText(filepath.Join(runtime, "websites.yml"),
-		"sites:\n  - name: app\n    domain: app.example.test\n    geo_countries: [PL]\n", 0o600)
+		"sites:\n  - name: app\n    domain: app.example.test\n    geo_countries: [PL]\ndisabled_site_certificates: [removed.example.test]\n", 0o600)
 	_ = WriteText(filepath.Join(runtime, "tcp.yml"),
 		"tcp_proxies:\n  - name: ssh\n    bind_port: 2222\n", 0o600)
 
@@ -111,6 +111,10 @@ func TestSyncRuntimeHAProxyConfig(t *testing.T) {
 	}
 	if _, exists := vars.Get("export_prometheus"); exists {
 		t.Fatal("removed runtime key export_prometheus should be deleted")
+	}
+	websites, err := LoadYAMLMapping(filepath.Join(managed, "websites.yml"))
+	if err != nil || !yamlValuesEqual(websites.Value("disabled_site_certificates"), []any{"removed.example.test"}) {
+		t.Fatalf("the installer did not keep the disabled certificate names: %v, %v", websites, err)
 	}
 
 	// Unknown top-level key rejected without modifying managed files.
