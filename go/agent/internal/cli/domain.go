@@ -202,15 +202,15 @@ func backupRuntimeUIConfig(destination string) error {
 	return nil
 }
 
+// restoreDomainMigrationBackup puts the managed files back from the backup.
+// The backup was taken after the runtime UI edits were folded into the
+// managed config, so it already holds them; the raw runtime copies beside
+// it lack the host-owned keys (haproxy_admin_image, the HAProxy package
+// provider) and are writable by the panel, so they never become managed
+// files. The rollback apply syncs the runtime config from these.
 func restoreDomainMigrationBackup(directory, backup string) error {
-	runtimeBackup := filepath.Join(backup, "runtime-haproxy-admin")
 	for _, name := range []string{"vars.yml", "websites.yml", "tcp.yml", "authelia.yml", "metadata.yml"} {
 		src := filepath.Join(backup, name)
-		if name == "vars.yml" || name == "websites.yml" || name == "tcp.yml" {
-			if cand := filepath.Join(runtimeBackup, name); isRegularFile(cand) {
-				src = cand
-			}
-		}
 		if !isRegularFile(src) {
 			return installerErrorf("Rollback file is missing: %s", src)
 		}

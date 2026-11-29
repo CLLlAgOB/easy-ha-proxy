@@ -149,3 +149,44 @@ func TestDomainRollbackTagsIssueNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestDomainRollbackRestoresTheManagedFilesNotTheRuntimeCopies(t *testing.T) {
+	backup, directory := t.TempDir(), t.TempDir()
+	runtime := filepath.Join(backup, "runtime-haproxy-admin")
+	if err := os.MkdirAll(runtime, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	managed := map[string]string{
+		"vars.yml":     "root_domain: old.example\nhaproxy_admin_image: clllagob/haproxy-admin-ui:alpha\nhaproxy_package_provider: haproxy-technologies\n",
+		"websites.yml": "sites: []\n",
+		"tcp.yml":      "tcp_proxies: []\n",
+		"authelia.yml": "aut_domain: aut.old.example\n",
+		"metadata.yml": "image_channel: alpha\n",
+	}
+	for name, text := range managed {
+		if err := os.WriteFile(filepath.Join(backup, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("migrated\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The panel's copy: no host-owned keys.
+	for _, name := range []string{"vars.yml", "websites.yml", "tcp.yml"} {
+		if err := os.WriteFile(filepath.Join(runtime, name), []byte("root_domain: old.example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := restoreDomainMigrationBackup(directory, backup); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range managed {
+		got, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("%s restored as %q, want the managed backup %q", name, got, want)
+		}
+	}
+}
