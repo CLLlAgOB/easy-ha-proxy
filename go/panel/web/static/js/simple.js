@@ -1,0 +1,729 @@
+// Simple interface mode: publish a site, change it, and put every change into
+// effect at once. Applying uses the same confirmable transaction as the
+// advanced configuration page; the confirmation is sent automatically once
+// this browser reaches the panel through the new configuration, which is the
+// very check the advanced page asks a person to make. If that never happens,
+// the gateway puts the previous configuration back by itself.
+(function () {
+  "use strict";
+
+  const PENDING_KEY = "easy-ha-proxy.simple.pending-apply.v1";
+  const CONFIRM_LIMIT_MS = 5 * 60 * 1000;
+
+  function t(value, params) {
+    const source = String(value == null ? "" : value);
+    return typeof window.t === "function" ? window.t(source, params) : source;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  async function api(url, options) {
+    const response = await fetch(url, Object.assign({ cache: "no-store", credentials: "same-origin" }, options || {}));
+    const raw = await response.text();
+    let data = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch (_error) {
+      data = { ok: false, error: t("The panel answered unexpectedly ({status}).", { status: response.status }) };
+    }
+    return { response, data };
+  }
+
+  function post(url, body) {
+    return api(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+  }
+
+  function show(element, text, kind) {
+    if (!element) return;
+    element.hidden = !text;
+    element.textContent = text || "";
+    element.classList.remove("simple-check--ok", "simple-check--warn", "simple-check--bad");
+    if (kind) element.classList.add("simple-check--" + kind);
+  }
+
+  function setBusy(button, busy) {
+    if (!button) return;
+    button.disabled = busy;
+    button.classList.toggle("loading", busy);
+  }
+
+  // ---------------------------------------------------------------- progress
+
+  const STEP_TEXT = {
+    save: "Saving",
+    apply: "Getting a certificate and putting the configuration into effect",
+    applyPlain: "Putting the configuration into effect",
+    confirm: "Checking that the gateway still answers",
+    check: "Checking the site",
+  };
+
+  function createProgress(keys) {
+    const box = document.getElementById("simple-progress");
+    const list = document.getElementById("simple-steps");
+    const result = document.getElementById("simple-progress-result");
+    if (!box || !list) {
+      return { set() {}, finish() {} };
+    }
+    list.textContent = "";
+    const items = {};
+    keys.forEach((key) => {
+      const li = document.createElement("li");
+      li.className = "simple-step-item simple-step-item--pending";
+      li.textContent = t(STEP_TEXT[key]);
+      list.appendChild(li);
+      // The same step without a certificate to get keeps the "apply" slot.
+      items[key === "applyPlain" ? "apply" : key] = li;
+    });
+    result.textContent = "";
+    result.className = "simple-progress-result";
+    box.hidden = false;
+    box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    return {
+      set(key, state) {
+        const li = items[key];
+        if (!li) return;
+        li.className = "simple-step-item simple-step-item--" + state;
+      },
+      finish(ok, text) {
+        notifyConfigState();
+        Object.values(items).forEach((li) => {
+          if (li.classList.contains("simple-step-item--running")) {
+            li.className = "simple-step-item simple-step-item--" + (ok ? "done" : "failed");
+          }
+        });
+        result.textContent = text || "";
+        result.className = "simple-progress-result " + (ok ? "success" : "error");
+      },
+    };
+  }
+
+  // ------------------------------------------------------------------ apply
+
+  function transactionState(data) {
+    if (!data || typeof data !== "object") return "";
+    if (typeof data.pending_confirmation === "string") return data.pending_confirmation.toLowerCase();
+    if (data.pending_confirmation === true) return "pending_confirmation";
+    return String(data.status || data.state || data.result || "").toLowerCase();
+  }
+
+  function pendingPayload(data) {
+    const nested = data && typeof data.pending_confirmation === "object" ? data.pending_confirmation : {};
+    const combined = Object.assign({}, data || {}, nested);
+    if (!combined.transaction_id || !combined.candidate_sha256) return null;
+    return { transaction_id: String(combined.transaction_id), candidate_sha256: String(combined.candidate_sha256) };
+  }
+
+  const PENDING = ["prepared", "pending", "pending_confirmation", "awaiting_confirmation", "rolling_back"];
+  const CONFIRMED = ["confirmed", "committed", "applied", "success", "kept"];
+  const ROLLED_BACK = ["rolled_back", "rollback", "expired", "auto_rolled_back", "reverted"];
+
+  // The header's configuration indicator listens for this, as on the configuration page.
+  function notifyConfigState() {
+    document.dispatchEvent(new CustomEvent("easy-ha-proxy:config-state-changed"));
+  }
+
+  function storePending(tx) {
+    try {
+      window.localStorage.setItem(PENDING_KEY, JSON.stringify(tx));
+    } catch (_error) { /* storage is optional */ }
+  }
+
+  function clearPending() {
+    try {
+      window.localStorage.removeItem(PENDING_KEY);
+    } catch (_error) { /* storage is optional */ }
+  }
+
+  function applyFailure(data) {
+    if (data && data.cert_details) {
+      return t("The certificate could not be issued. Check that the site address points to this gateway, then try again.");
+    }
+    if (data && data.error_code === "admin_ip_lockout_risk") {
+      return t(data.error);
+    }
+    const text = (data && (data.error || data.stderr)) || "";
+    return text
+      ? t("The configuration could not be put into effect: {error}", { error: t(String(text)).slice(0, 400) })
+      : t("The configuration could not be put into effect.");
+  }
+
+  async function confirmTransaction(tx, progress) {
+    progress.set("confirm", "running");
+    const started = Date.now();
+    while (Date.now() - started < CONFIRM_LIMIT_MS) {
+      await sleep(1000);
+      let data;
+      try {
+        ({ data } = await api("/haproxy/config/apply-status?transaction_id=" + encodeURIComponent(tx.transaction_id)));
+      } catch (_error) {
+        continue; // HAProxy is reloading; the next poll goes through the new process
+      }
+      const state = transactionState(data);
+      if (CONFIRMED.includes(state)) break;
+      if (ROLLED_BACK.includes(state)) {
+        clearPending();
+        throw new Error(t("The new configuration did not pass its checks, and the previous one was put back. Nothing changed for visitors."));
+      }
+      if (state === "rollback_failed" || state === "failed") {
+        clearPending();
+        throw new Error(t("Putting the configuration into effect failed. Open the advanced mode and look at the HAProxy configuration page."));
+      }
+      if (data && data.candidate_reachable) {
+        try {
+          const { response, data: answer } = await post("/haproxy/config/confirm", tx);
+          const answerState = transactionState(answer);
+          if (response.ok && answer.ok !== false && !PENDING.includes(answerState)) break;
+        } catch (_error) { /* try again on the next round */ }
+      }
+    }
+    if (Date.now() - started >= CONFIRM_LIMIT_MS) {
+      throw new Error(t("The gateway did not confirm the new configuration in time. It puts the previous one back by itself."));
+    }
+    clearPending();
+    progress.set("confirm", "done");
+    notifyConfigState();
+  }
+
+  async function applyConfiguration(progress) {
+    progress.set("apply", "running");
+    let { data } = await post("/haproxy/config/apply", {});
+    if (data && data.external_drift_confirmation_required && /^[0-9a-f]{64}$/i.test(String(data.active_cfg_sha256 || ""))) {
+      const approved = window.confirm(t("The active haproxy.cfg contains changes made outside this interface. Applying will overwrite them. If validation, health checks, or confirmation fails, the exact currently active configuration will be restored. Continue?"));
+      if (!approved) throw new Error(t("Apply cancelled. The active configuration was not changed."));
+      ({ data } = await post("/haproxy/config/apply", { allow_external_drift: true, active_cfg_sha256: data.active_cfg_sha256 }));
+    }
+    const tx = data && data.pending_confirmation ? pendingPayload(data) : null;
+    if (!tx) {
+      if (data && data.ok) {
+        progress.set("apply", "done");
+        progress.set("confirm", "done");
+        return;
+      }
+      throw new Error(applyFailure(data));
+    }
+    storePending(tx);
+    progress.set("apply", "done");
+    notifyConfigState();
+    await confirmTransaction(tx, progress);
+  }
+
+  // Runs the steps after a change was saved; returns true on success.
+  async function putIntoEffect(keys, after) {
+    const progress = createProgress(keys);
+    try {
+      if (keys.includes("save")) progress.set("save", "done");
+      await applyConfiguration(progress);
+      if (after) await after(progress);
+      return true;
+    } catch (error) {
+      progress.finish(false, error.message || String(error));
+      return false;
+    }
+  }
+
+  // A transaction left pending by a closed tab is finished here.
+  async function resumePending() {
+    let stored = null;
+    try {
+      stored = JSON.parse(window.localStorage.getItem(PENDING_KEY) || "null");
+    } catch (_error) { stored = null; }
+    let state;
+    try {
+      ({ data: state } = await api("/haproxy/config/state"));
+    } catch (_error) {
+      return;
+    }
+    if (state && state.transaction_state === "pending_confirmation") {
+      let tx = stored;
+      if (!tx) {
+        const { data } = await api("/haproxy/config/apply-status");
+        tx = pendingPayload(data);
+      }
+      if (!tx) return;
+      const progress = createProgress(["confirm"]);
+      try {
+        await confirmTransaction(tx, progress);
+        progress.finish(true, t("The changes are in effect."));
+        window.setTimeout(() => window.location.reload(), 1200);
+      } catch (error) {
+        progress.finish(false, error.message);
+      }
+      return;
+    }
+    clearPending();
+    const banner = document.getElementById("simple-apply-banner");
+    if (banner && state && state.state === "unapplied") {
+      banner.hidden = false;
+    }
+  }
+
+  function initApplyBanner() {
+    const button = document.getElementById("simple-apply-now");
+    if (!button) return;
+    button.addEventListener("click", async () => {
+      setBusy(button, true);
+      document.getElementById("simple-apply-banner").hidden = true;
+      const ok = await putIntoEffect(["apply", "confirm"]);
+      if (ok) window.location.reload();
+      setBusy(button, false);
+    });
+    void resumePending();
+  }
+
+  // ------------------------------------------------------------------ checks
+
+  function debounce(fn, ms) {
+    let timer = null;
+    return function (...args) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => fn.apply(this, args), ms);
+    };
+  }
+
+  function describeDNS(result) {
+    const domain = result.domain;
+    switch (result.status) {
+      case "ok":
+        return [t("The address points to this gateway."), "ok"];
+      case "missing":
+        return [result.suggested_address
+          ? t("The address does not exist in DNS yet. At your domain registrar, create a record of type A: {domain} → {address}.", { domain, address: result.suggested_address })
+          : t("The address does not exist in DNS yet. Create a record of type A that points it to this gateway."), result.dns_required ? "bad" : "warn"];
+      case "elsewhere":
+        return [result.suggested_address
+          ? t("The address points to another server ({addresses}). Change its A record to {address}.", { addresses: (result.addresses || []).join(", "), address: result.suggested_address })
+          : t("The address points to another server ({addresses}).", { addresses: (result.addresses || []).join(", ") }), result.dns_required ? "bad" : "warn"];
+      default:
+        return [t("The address could not be checked. Make sure it points to this gateway."), "warn"];
+    }
+  }
+
+  function describeProbe(result) {
+    if (!result.checked) {
+      return [t("This address is the gateway itself, so the panel cannot check it. Make sure the service is running."), "warn"];
+    }
+    if (!result.reachable) {
+      return [t("The gateway cannot reach this server. Check that the server is on and the address and port are right."), "bad"];
+    }
+    if (result.tls && result.trusted) return [t("The server answers over HTTPS with a valid certificate."), "ok"];
+    if (result.tls) return [t("The server answers over HTTPS with its own certificate; the gateway will not check that certificate."), "ok"];
+    return [t("The server answers."), "ok"];
+  }
+
+  function wireProbe(prefix) {
+    const host = document.getElementById(prefix + "-host");
+    const port = document.getElementById(prefix + "-port");
+    const box = document.getElementById(prefix + "-probe");
+    const tls = document.getElementById(prefix + "-tls");
+    const verify = document.getElementById(prefix + "-verify");
+    if (!host || !port || !box) return null;
+    let touched = false;
+    [tls, verify].forEach((el) => el && el.addEventListener("change", () => { touched = true; }));
+    let seq = 0;
+    const run = async () => {
+      const h = host.value.trim();
+      const p = Number(port.value);
+      if (!h || !p) {
+        show(box, "");
+        return null;
+      }
+      const mine = ++seq;
+      show(box, t("Checking the server…"));
+      try {
+        const { data } = await post("/api/haproxy/simple/backend-probe", { host: h, port: p });
+        if (mine !== seq) return null;
+        if (!data.ok) {
+          show(box, t(data.error || "The server could not be checked."), "warn");
+          return null;
+        }
+        const [text, kind] = describeProbe(data);
+        show(box, text, kind);
+        if (!touched && data.reachable && tls && verify) {
+          tls.checked = !!data.tls;
+          verify.checked = !!(data.tls && data.trusted);
+        }
+        return data;
+      } catch (_error) {
+        if (mine === seq) show(box, t("The server could not be checked."), "warn");
+        return null;
+      }
+    };
+    const later = debounce(run, 700);
+    host.addEventListener("input", later);
+    port.addEventListener("input", later);
+    return run;
+  }
+
+  function wireAccess(form, prefix) {
+    const row = document.getElementById(prefix + "-two-factor-row");
+    const update = () => {
+      const chosen = form.querySelector('input[name="access"]:checked');
+      if (row) row.hidden = !chosen || chosen.value !== "signin";
+    };
+    form.querySelectorAll('input[name="access"]').forEach((el) => el.addEventListener("change", update));
+    update();
+  }
+
+  function accessValue(form) {
+    const chosen = form.querySelector('input[name="access"]:checked') || form.querySelector('input[name="access"][data-fixed]');
+    return chosen ? chosen.value : "everyone";
+  }
+
+  async function waitForSite(name) {
+    const url = "/api/haproxy/simple/sites/" + encodeURIComponent(name);
+    let site = null;
+    for (let i = 0; i < 10; i++) {
+      try {
+        const { data } = await api(url);
+        if (data && data.ok) {
+          site = data.site;
+          if (site.status !== "not_published" && site.status !== "unknown") return site;
+        }
+      } catch (_error) { /* try again */ }
+      await sleep(2000);
+    }
+    return site;
+  }
+
+  function siteOutcome(site) {
+    if (!site) return [true, t("The changes are in effect.")];
+    switch (site.status) {
+      case "ok":
+        return [true, t("Done. The site opens at {url}.", { url: site.url })];
+      case "down":
+      case "partial":
+        return [false, t("The site is published, but its server does not answer. Check that the server is running and that the address and port are right.")];
+      case "certificate":
+        return [false, t("The site is published, but it has no valid certificate yet.")];
+      case "paused":
+        return [true, t("The site is paused.")];
+      default:
+        return [true, t("The changes are in effect.")];
+    }
+  }
+
+  // ----------------------------------------------------------------- publish
+
+  function initPublish() {
+    const form = document.getElementById("simple-publish");
+    if (!form) return;
+    const domain = document.getElementById("sp-domain");
+    const dnsBox = document.getElementById("sp-dns");
+    const error = document.getElementById("sp-error");
+    const submit = document.getElementById("sp-submit");
+    const needsDNS = form.dataset.certificateSource === "letsencrypt";
+    let dns = null;
+    let override = false;
+    let dnsSeq = 0;
+
+    const checkDNS = async () => {
+      const value = domain.value.trim().toLowerCase();
+      dns = null;
+      override = false;
+      submit.textContent = t("Publish");
+      if (!value || !value.includes(".")) {
+        show(dnsBox, "");
+        return null;
+      }
+      const mine = ++dnsSeq;
+      show(dnsBox, t("Checking the address…"));
+      try {
+        const { data } = await post("/api/haproxy/simple/dns-check", { domain: value });
+        if (mine !== dnsSeq) return null;
+        if (!data.ok) {
+          show(dnsBox, t(data.error), "warn");
+          return null;
+        }
+        dns = data;
+        const [text, kind] = describeDNS(data);
+        show(dnsBox, text, kind);
+        return data;
+      } catch (_error) {
+        if (mine === dnsSeq) show(dnsBox, t("The address could not be checked. Make sure it points to this gateway."), "warn");
+        return null;
+      }
+    };
+    domain.addEventListener("input", debounce(checkDNS, 600));
+    const probe = wireProbe("sp");
+    wireAccess(form, "sp");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      show(error, "");
+      const body = {
+        domain: domain.value.trim().toLowerCase(),
+        host: document.getElementById("sp-host").value.trim(),
+        port: Number(document.getElementById("sp-port").value),
+        tls: document.getElementById("sp-tls").checked,
+        verify: document.getElementById("sp-verify").checked,
+        access: accessValue(form),
+        two_factor: document.getElementById("sp-two-factor").checked,
+      };
+      if (!body.domain) return show(error, t("Enter the site address, for example blog.example.com."));
+      if (!body.host) return show(error, t("Enter the address of the server the site runs on: an IP address or a host name."));
+      if (!dns) await checkDNS();
+      if (needsDNS && dns && (dns.status === "missing" || dns.status === "elsewhere") && !override) {
+        override = true;
+        submit.textContent = t("Publish anyway");
+        return show(error, t("The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or publish anyway if you are sure."));
+      }
+      if (probe) await probe();
+      setBusy(submit, true);
+      const progress = createProgress(["save", "apply", "confirm", "check"]);
+      progress.set("save", "running");
+      let created;
+      try {
+        ({ data: created } = await post("/api/haproxy/simple/create", body));
+      } catch (_error) {
+        created = { ok: false, error: t("The panel could not be reached.") };
+      }
+      if (!created.ok) {
+        progress.finish(false, t(created.error || "The site could not be saved."));
+        setBusy(submit, false);
+        return;
+      }
+      progress.set("save", "done");
+      const siteURL = form.dataset.siteUrl.replace("__name__", encodeURIComponent(created.name));
+      try {
+        await applyConfiguration(progress);
+        progress.set("check", "running");
+        const site = await waitForSite(created.name);
+        const [ok, text] = siteOutcome(site);
+        progress.set("check", ok ? "done" : "failed");
+        progress.finish(ok, text);
+        appendLink(siteURL);
+      } catch (error) {
+        progress.finish(false, (error.message || String(error)) + " " + t("The site is saved; you can put it into effect again from its page."));
+        appendLink(siteURL);
+      }
+      form.hidden = true;
+    });
+  }
+
+  function appendLink(url) {
+    const result = document.getElementById("simple-progress-result");
+    if (!result || !result.parentNode) return;
+    const actions = document.createElement("div");
+    actions.className = "simple-actions";
+    const open = document.createElement("a");
+    open.className = "btn btn-primary";
+    open.href = url;
+    open.textContent = t("Go to the site's page");
+    const back = document.createElement("a");
+    back.className = "btn";
+    back.href = document.getElementById("simple-publish").dataset.sitesUrl;
+    back.textContent = t("All sites");
+    actions.append(open, back);
+    result.parentNode.appendChild(actions);
+  }
+
+  // -------------------------------------------------------------- site page
+
+  function initSite() {
+    const head = document.getElementById("simple-site");
+    const form = document.getElementById("ss-form");
+    if (!head || !form) return;
+    const error = document.getElementById("ss-error");
+    wireProbe("ss");
+    wireAccess(form, "ss");
+
+    const after = async (progress) => {
+      progress.set("check", "running");
+      const site = await waitForSite(head.dataset.name);
+      const [ok, text] = siteOutcome(site);
+      progress.set("check", ok ? "done" : "failed");
+      progress.finish(ok, text);
+      if (ok) window.setTimeout(() => window.location.reload(), 1500);
+    };
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      show(error, "");
+      const host = document.getElementById("ss-host");
+      const body = {
+        revision: head.dataset.revision,
+        access: accessValue(form),
+        two_factor: !!(document.getElementById("ss-two-factor") || {}).checked,
+      };
+      if (host) {
+        body.host = host.value.trim();
+        body.port = Number(document.getElementById("ss-port").value);
+        body.tls = document.getElementById("ss-tls").checked;
+        body.verify = document.getElementById("ss-verify").checked;
+      }
+      const button = document.getElementById("ss-save");
+      setBusy(button, true);
+      const { data } = await post(head.dataset.update, body);
+      if (!data.ok) {
+        show(error, t(data.error || "The changes could not be saved."));
+        setBusy(button, false);
+        return;
+      }
+      await putIntoEffect(["save", "apply", "confirm", "check"], after);
+      setBusy(button, false);
+    });
+
+    const pauseTo = async (paused, button) => {
+      setBusy(button, true);
+      const { data } = await post(head.dataset.pause, { paused });
+      if (!data.ok) {
+        show(error, t(data.error || "The change could not be saved."));
+        setBusy(button, false);
+        return;
+      }
+      if (await putIntoEffect(["save", paused ? "applyPlain" : "apply", "confirm"])) window.location.reload();
+      setBusy(button, false);
+    };
+    const pause = document.getElementById("ss-pause");
+    if (pause) pause.addEventListener("click", () => pauseTo(true, pause));
+    const resume = document.getElementById("ss-resume");
+    if (resume) resume.addEventListener("click", () => pauseTo(false, resume));
+
+    const remove = document.getElementById("ss-delete");
+    if (remove) {
+      remove.addEventListener("click", async () => {
+        if (!window.confirm(t("Delete this site? It goes to the trash and stops opening for visitors."))) return;
+        setBusy(remove, true);
+        const { data } = await post(head.dataset.delete, {});
+        if (!data.ok) {
+          show(error, t(data.error || "The site could not be deleted."));
+          setBusy(remove, false);
+          return;
+        }
+        if (await putIntoEffect(["save", "applyPlain", "confirm"])) window.location.assign(head.dataset.sitesUrl);
+        setBusy(remove, false);
+      });
+    }
+  }
+
+  // ------------------------------------------------------------- site list
+
+  function initSiteList() {
+    const grid = document.getElementById("simple-sites");
+    if (!grid) return;
+    const refresh = async () => {
+      if (document.hidden) return;
+      try {
+        const { data } = await api(grid.dataset.endpoint);
+        if (!data.ok) return;
+        data.sites.forEach((site) => {
+          const card = grid.querySelector('[data-site="' + CSS.escape(site.name) + '"]');
+          const status = card && card.querySelector("[data-status]");
+          if (!status || status.dataset.status === site.status) return;
+          status.dataset.status = site.status;
+          status.className = "simple-status simple-status--" + site.status;
+          status.textContent = t(site.status_text);
+        });
+      } catch (_error) { /* keep what is shown */ }
+    };
+    window.setInterval(refresh, 20000);
+  }
+
+  // ------------------------------------------------------------- protection
+
+  function countryName(code) {
+    try {
+      const lang = (window.HAPROXY_ADMIN_I18N && window.HAPROXY_ADMIN_I18N.language) || document.documentElement.lang || "en";
+      return new Intl.DisplayNames([lang], { type: "region" }).of(code) || code;
+    } catch (_error) {
+      return code;
+    }
+  }
+
+  function initProtection() {
+    const box = document.getElementById("simple-protection");
+    if (!box) return;
+    document.querySelectorAll(".sg-country").forEach((el) => { el.textContent = countryName(el.textContent.trim()); });
+    const list = document.getElementById("sg-countries");
+    if (list) list.textContent = list.dataset.countries.split(",").filter(Boolean).map(countryName).join(", ");
+
+    const profile = document.getElementById("sp-profile");
+    const profileError = document.getElementById("sp-profile-error");
+    if (profile) {
+      profile.addEventListener("click", async () => {
+        setBusy(profile, true);
+        show(profileError, "");
+        const { data } = await post(box.dataset.apply, { revision: box.dataset.revision });
+        if (data.vars_changed) {
+          const ok = await putIntoEffect(["save", "applyPlain", "confirm"]);
+          if (!ok) {
+            setBusy(profile, false);
+            return;
+          }
+        }
+        if (data.ok) {
+          window.location.reload();
+          return;
+        }
+        show(profileError, (data.problems || [data.error]).filter(Boolean).map((p) => t(p)).join(" "));
+        setBusy(profile, false);
+      });
+    }
+
+    const geoBox = document.getElementById("simple-geo");
+    const geoError = document.getElementById("sg-error");
+    const geo = async (enabled, button) => {
+      setBusy(button, true);
+      show(geoError, "");
+      const { data } = await post(box.dataset.geo, { enabled, country: geoBox.dataset.suggested });
+      if (!data.ok) {
+        show(geoError, t(data.error || "The change could not be saved."));
+        setBusy(button, false);
+        return;
+      }
+      if (!data.vars_changed || await putIntoEffect(["save", "applyPlain", "confirm"])) window.location.reload();
+      setBusy(button, false);
+    };
+    const on = document.getElementById("sg-on");
+    if (on) on.addEventListener("click", () => geo(true, on));
+    const off = document.getElementById("sg-off");
+    if (off) off.addEventListener("click", () => geo(false, off));
+  }
+
+  // ----------------------------------------------------------------- access
+
+  function generatePassword() {
+    const alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = new Uint32Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (n) => alphabet[n % alphabet.length]).join("");
+  }
+
+  function initAccess() {
+    document.querySelectorAll(".simple-generate").forEach((button) => {
+      button.addEventListener("click", () => {
+        const input = button.closest(".simple-password-row").querySelector(".simple-password");
+        if (input) {
+          input.value = generatePassword();
+          input.focus();
+          input.select();
+        }
+      });
+    });
+    const email = document.getElementById("ap-email");
+    const username = document.getElementById("ap-username");
+    if (email && username) {
+      let touched = false;
+      username.addEventListener("input", () => { touched = true; });
+      email.addEventListener("input", () => {
+        if (touched) return;
+        username.value = email.value.split("@")[0].replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64);
+      });
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initApplyBanner();
+    initPublish();
+    initSite();
+    initSiteList();
+    initProtection();
+    initAccess();
+  });
+})();

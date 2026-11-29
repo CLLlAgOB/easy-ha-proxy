@@ -4,6 +4,10 @@
       aria-label="{{ 'Software updates are available' if level == 'product' else 'Operating-system package updates are available' }}"></span>
 {%- endmacro %}
 
+{% if g is defined and g.ui_mode == "simple" %}
+{% include "_simple_nav.html" %}
+{% else %}
+
 {% set nav_groups = [
   {
     "label": "Routing",
@@ -130,3 +134,4 @@
   </details>
   {% endfor %}
 </nav>
+{% endif %}

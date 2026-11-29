@@ -60,6 +60,14 @@
       <div class="controls">
         {% block header_lead %}{% endblock %}
         {% if g.is_superadmin %}
+        <form class="ui-mode-switch" method="post" action="{{ url_for('simple.set_mode') }}" aria-label="Interface mode">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="next" value="{{ request.full_path }}">
+          <button type="submit" name="mode" value="simple" class="ui-mode-option{{ " ui-mode-option--current" if g.ui_mode == "simple" else "" }}" aria-pressed="{{ "true" if g.ui_mode == "simple" else "false" }}" {{ "disabled" if g.ui_mode == "simple" else "" }} title="Only what is needed to publish a site">Simple</button>
+          <button type="submit" name="mode" value="advanced" class="ui-mode-option{{ " ui-mode-option--current" if g.ui_mode != "simple" else "" }}" aria-pressed="{{ "true" if g.ui_mode != "simple" else "false" }}" {{ "disabled" if g.ui_mode != "simple" else "" }} title="Every setting of the gateway">Advanced</button>
+        </form>
+        {% endif %}
+        {% if g.is_superadmin %}
         <a id="global-config-state" class="global-config-state" href="{{ url_for('routes.haproxy_config_page') }}" data-state-endpoint="{{ url_for('routes.haproxy_configuration_state') }}" aria-label="Open HAProxy configuration" hidden>
           <span class="global-config-state-dot" aria-hidden="true"></span><span id="global-config-state-label" role="status" aria-live="polite">Configuration status unavailable</span>
         </a>

@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}Access{% endblock %}
+{% block header_title %}Access{% endblock %}
+
+{% block content %}
+{% if message %}<div class="{{ 'notice-danger' if failed else 'notice-success' }} simple-message" role="status">{{ message }}</div>{% endif %}
+{% if error %}<div class="notice-danger" role="alert">The list of people could not be read: <span data-i18n-skip translate="no">{{ error }}</span></div>{% endif %}
+
+<div class="card">
+  <h2>People who can sign in</h2>
+  <p class="muted">They can open the sites marked "Only after sign-in". Administrators can also open this panel.</p>
+  {% if users %}
+  <ul class="simple-people">
+    {% for u in users %}
+    <li class="simple-person">
+      <div class="simple-person-main">
+        <strong data-i18n-skip translate="no">{{ u.displayname or u.username }}</strong>
+        <span class="muted" data-i18n-skip translate="no">{{ u.username }}{% if u.email %} · {{ u.email }}{% endif %}</span>
+        {% if u.admin %}<span class="simple-tag">Administrator</span>{% endif %}
+        {% if u.disabled %}<span class="simple-tag simple-tag--off">Account switched off</span>{% endif %}
+        {% if u.me %}<span class="simple-tag">You</span>{% endif %}
+      </div>
+      <details class="simple-person-actions">
+        <summary>Manage</summary>
+        <form method="post" action="{{ url_for('simple.access_action') }}" class="simple-inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="password">
+          <input type="hidden" name="username" value="{{ u.username }}">
+          <label class="form-label" for="pw-{{ loop.index }}">New password</label>
+          <div class="simple-password-row">
+            <input id="pw-{{ loop.index }}" name="password" type="text" class="form-input simple-password" minlength="{{ min_password }}" autocomplete="new-password" required data-i18n-skip translate="no">
+            <button type="button" class="btn simple-generate">Generate</button>
+            <button type="submit" class="btn btn-primary">Set password</button>
+          </div>
+        </form>
+        {% if not u.me %}
+        <form method="post" action="{{ url_for('simple.access_action') }}" data-confirm="Remove this person? They will no longer be able to sign in.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="delete">
+          <input type="hidden" name="username" value="{{ u.username }}">
+          <button type="submit" class="btn btn-danger">Remove the person</button>
+        </form>
+        {% endif %}
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="no-data">Nobody yet.</p>
+  {% endif %}
+</div>
+
+<form class="card simple-add-person" method="post" action="{{ url_for('simple.access_action') }}">
+  <h2>Add a person</h2>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="add">
+  <div class="form-grid simple-person-grid">
+    <div class="form-group">
+      <label class="form-label" for="ap-name">Name</label>
+      <input id="ap-name" name="displayname" type="text" class="form-input" required autocomplete="off">
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="ap-email">Email</label>
+      <input id="ap-email" name="email" type="email" class="form-input" required autocomplete="off" data-i18n-skip translate="no">
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="ap-username">Sign-in name</label>
+      <input id="ap-username" name="username" type="text" class="form-input" required autocomplete="off" spellcheck="false" pattern="[A-Za-z0-9._@\-]{1,64}" data-i18n-skip translate="no">
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="ap-password">Password</label>
+      <div class="simple-password-row">
+        <input id="ap-password" name="password" type="text" class="form-input simple-password" minlength="{{ min_password }}" required autocomplete="new-password" data-i18n-skip translate="no">
+        <button type="button" class="btn simple-generate">Generate</button>
+      </div>
+    </div>
+  </div>
+  <label class="form-checkbox-inline"><input type="checkbox" name="admin" value="1"> <span>Administrator: may also manage this gateway</span></label>
+  <p class="muted">The person signs in with the sign-in name and the password. Codes for the second factor are sent to the email address.</p>
+  <div class="simple-actions"><button type="submit" class="btn btn-primary">Add</button></div>
+</form>
+
+{% if portal %}
+<div class="card">
+  <h2>Your own sign-in</h2>
+  <p>Your password, second factor and security keys are changed on the sign-in page.</p>
+  <a class="btn" href="{{ portal }}" target="_blank" rel="noopener noreferrer">Open the sign-in settings</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}

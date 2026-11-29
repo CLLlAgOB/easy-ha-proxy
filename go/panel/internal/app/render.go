@@ -183,6 +183,7 @@ func (c *Ctx) gObj() jinja.Obj {
 		"csp_nonce":     c.ID.CSPNonce,
 		"language":      c.Lang,
 		"access_portal": c.ID.AccessPortal,
+		"ui_mode":       c.UIMode(),
 	}
 }
 

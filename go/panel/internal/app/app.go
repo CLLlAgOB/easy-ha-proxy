@@ -153,6 +153,8 @@ type Ctx struct {
 	ID       *security.Identity
 	Lang     string
 
+	uiMode string
+
 	flashLoaded  bool
 	session      map[string]any
 	flashes      []flashMessage

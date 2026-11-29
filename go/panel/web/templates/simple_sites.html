@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}My sites{% endblock %}
+{% block header_title %}My sites{% endblock %}
+{% block header_buttons %}
+<a class="btn btn-primary" href="{{ url_for('simple.publish') }}">Publish a site</a>
+{% endblock %}
+
+{% block content %}
+{% include "_simple_apply.html" %}
+
+{% if not sites %}
+<div class="card simple-empty">
+  <h2>No sites yet</h2>
+  <p>Tell the gateway where your site runs, and it takes care of the address, the certificate and the protection.</p>
+  <a class="btn btn-primary" href="{{ url_for('simple.publish') }}">Publish a site</a>
+</div>
+{% else %}
+<div class="simple-site-grid" id="simple-sites" data-endpoint="{{ url_for('simple.api_sites') }}">
+  {% for s in sites %}
+  <a class="simple-site-card" href="{{ url_for('simple.site', name=s.name) }}" data-site="{{ s.name }}">
+    <span class="simple-status simple-status--{{ s.status }}" data-status="{{ s.status }}">{{ s.status_text }}</span>
+    <strong class="simple-site-domain" translate="no" data-i18n-skip>{{ s.domain }}</strong>
+    <span class="simple-site-meta">
+      {% if s.server %}<span class="simple-arrow" aria-hidden="true">→</span> <span translate="no" data-i18n-skip>{{ s.server }}</span>{% endif %}
+    </span>
+    <span class="simple-site-access">{{ s.access_text }}</span>
+    {% if s.hand_configured %}<span class="simple-hand">Has settings from the advanced mode</span>{% endif %}
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if others.tcp or others.udp or others.service %}
+<p class="simple-others muted">
+  {% if others.tcp %}<span>TCP proxies: <span data-i18n-skip translate="no">{{ others.tcp }}</span>.</span>{% endif %}
+  {% if others.udp %}<span>UDP forwards: <span data-i18n-skip translate="no">{{ others.udp }}</span>.</span>{% endif %}
+  {% if others.service %}<span>Service sites: <span data-i18n-skip translate="no">{{ others.service }}</span>.</span>{% endif %}
+  <span>They are managed in the advanced mode.</span>
+</p>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}

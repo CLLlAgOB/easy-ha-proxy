@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}Publish a site{% endblock %}
+{% block header_title %}Publish a site{% endblock %}
+
+{% block content %}
+{% include "_simple_apply.html" %}
+
+<form class="simple-wizard" id="simple-publish" novalidate
+      data-certificate-source="{{ certificate_source }}"
+      data-sites-url="{{ url_for('simple.sites') }}"
+      data-site-url="{{ url_for('simple.site', name='__name__') }}">
+
+  <section class="card simple-step" aria-labelledby="sp-step1">
+    <h2 id="sp-step1"><span class="simple-step-no" aria-hidden="true">1</span> Site address</h2>
+    <p class="muted">The name visitors type in the browser.</p>
+    <label class="visually-hidden" for="sp-domain">Site address</label>
+    <input id="sp-domain" name="domain" type="text" class="form-input" autocomplete="off" spellcheck="false"
+           placeholder="blog.example.com" required data-i18n-skip translate="no">
+    <div class="simple-check" id="sp-dns" hidden role="status"></div>
+  </section>
+
+  <section class="card simple-step" aria-labelledby="sp-step2">
+    <h2 id="sp-step2"><span class="simple-step-no" aria-hidden="true">2</span> Where does the site run?</h2>
+    <p class="muted">The address of the computer or service in your network that serves the site, and its port.</p>
+    <div class="simple-server-row">
+      <div class="form-group grow">
+        <label class="form-label" for="sp-host">Server address</label>
+        <input id="sp-host" name="host" type="text" class="form-input" autocomplete="off" spellcheck="false"
+               placeholder="192.168.1.20" required data-i18n-skip translate="no">
+      </div>
+      <div class="form-group simple-port">
+        <label class="form-label" for="sp-port">Port</label>
+        <input id="sp-port" name="port" type="number" min="1" max="65535" class="form-input" value="80" required>
+      </div>
+    </div>
+    <div class="simple-check" id="sp-probe" hidden role="status"></div>
+    <details class="simple-more">
+      <summary>Connection to the server</summary>
+      <label class="form-checkbox-inline"><input type="checkbox" id="sp-tls"> <span>The server itself speaks HTTPS</span></label>
+      <label class="form-checkbox-inline"><input type="checkbox" id="sp-verify"> <span>Check the server's certificate</span></label>
+      <p class="muted">The gateway finds this out by itself when it reaches the server. Change it only if you know better.</p>
+    </details>
+  </section>
+
+  <section class="card simple-step" aria-labelledby="sp-step3">
+    <h2 id="sp-step3"><span class="simple-step-no" aria-hidden="true">3</span> Who may open it?</h2>
+    <div class="simple-choice">
+      <label class="simple-choice-option">
+        <input type="radio" name="access" value="everyone" checked>
+        <span><strong>Everyone</strong><span class="muted">A public site: anyone with the address can open it.</span></span>
+      </label>
+      <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
+        <input type="radio" name="access" value="signin"{% if not authelia_ready %} disabled{% endif %}>
+        <span><strong>Only after sign-in</strong><span class="muted">Visitors first sign in with a name and a password. Add the people on the Access page.</span></span>
+      </label>
+    </div>
+    <label class="form-checkbox-inline simple-two-factor" id="sp-two-factor-row" hidden>
+      <input type="checkbox" id="sp-two-factor">
+      <span>Also ask for a second factor: a code from an app or a security key</span>
+    </label>
+  </section>
+
+  <div class="simple-actions">
+    <button type="submit" class="btn btn-primary" id="sp-submit">Publish</button>
+    <a class="btn" href="{{ url_for('simple.sites') }}">Cancel</a>
+    <span class="simple-form-error error" id="sp-error" role="alert" hidden></span>
+  </div>
+  <p class="muted simple-safety-note">The gateway gets a certificate, turns on HTTPS and the protection, and checks that the site opens. If something goes wrong, the previous configuration is put back by itself.</p>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}

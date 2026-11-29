@@ -65,3 +65,27 @@ to one animation frame and uses cached data. Automatic refresh pauses during
 inspection or drag selection; a manual view change clears the cursor. Verify
 linked cursors, null readings, touch inspection, drag zoom and full screen in
 both themes, with populated charts.
+
+## Simple mode
+
+A superadmin can switch between the simple and the advanced layout with the
+control in the header. The choice is kept per person in
+`/var/lib/haproxy-admin/ui-preferences.json`; someone who never chose gets
+`panel_default_ui_mode` from vars.yml, which only a new installation writes
+(`simple`), so gateways installed earlier keep the advanced pages. Switching
+changes nothing on the gateway.
+
+The simple pages (`simple_*.html`, `static/js/simple.js`) are a view over the
+same configuration. A simple save edits the raw site entry in place and keeps
+every field it does not show; a site with features the simple pages do not
+offer (several servers, a backend set, passthrough, client certificates, an
+address list, a hand-written sign-in rule) is shown as configured by hand and
+those parts stay read-only there. `_haproxy_nav.html` hands the sidebar to
+`_simple_nav.html` in simple mode, so the shell still includes one navigation.
+
+Every simple change is put into effect at once through the same confirmable
+transaction as the configuration page. The browser confirms automatically as
+soon as it reaches the panel through the candidate configuration, which is the
+check the advanced page asks a person to make; otherwise the gateway rolls the
+change back by itself. A transaction left pending by a closed tab is finished
+by the next simple page.

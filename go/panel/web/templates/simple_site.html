@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}{{ site.domain }}{% endblock %}
+{% block header_title %}<span translate="no" data-i18n-skip>{{ site.domain }}</span>{% endblock %}
+{% block header_buttons %}
+<a class="btn" href="{{ url_for('simple.sites') }}">All sites</a>
+{% if not site.paused %}<a class="btn btn-primary" href="{{ site.url }}" target="_blank" rel="noopener noreferrer">Open the site</a>{% endif %}
+{% endblock %}
+
+{% block content %}
+{% include "_simple_apply.html" %}
+
+<div class="card simple-site-head" id="simple-site" data-name="{{ site.name }}" data-revision="{{ site.revision }}"
+     data-endpoint="{{ url_for('simple.api_site', name=site.name) }}"
+     data-update="{{ url_for('simple.api_update', name=site.name) }}"
+     data-pause="{{ url_for('simple.api_pause', name=site.name) }}"
+     data-delete="{{ url_for('simple.api_delete', name=site.name) }}"
+     data-sites-url="{{ url_for('simple.sites') }}">
+  <span class="simple-status simple-status--{{ site.status }}" id="ss-status" data-status="{{ site.status }}">{{ site.status_text }}</span>
+  <p class="simple-site-url"><a href="{{ site.url }}" target="_blank" rel="noopener noreferrer" translate="no" data-i18n-skip>{{ site.url }}</a></p>
+  {% if site.hand_configured %}
+  <div class="notice-info simple-hand-note">
+    <p>Part of this site is set up in the advanced mode, so the simple page leaves it as it is:</p>
+    <ul>{% for reason in site.hand_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+</div>
+
+<form class="card simple-edit" id="ss-form" novalidate>
+  <h2>Settings</h2>
+  {% if site.server_editable %}
+  <div class="simple-server-row">
+    <div class="form-group grow">
+      <label class="form-label" for="ss-host">Server address</label>
+      <input id="ss-host" type="text" class="form-input" value="{{ site.host }}" autocomplete="off" spellcheck="false" data-i18n-skip translate="no">
+    </div>
+    <div class="form-group simple-port">
+      <label class="form-label" for="ss-port">Port</label>
+      <input id="ss-port" type="number" min="1" max="65535" class="form-input" value="{{ site.port }}">
+    </div>
+  </div>
+  <div class="simple-check" id="ss-probe" hidden role="status"></div>
+  <details class="simple-more">
+    <summary>Connection to the server</summary>
+    <label class="form-checkbox-inline"><input type="checkbox" id="ss-tls"{% if site.tls %} checked{% endif %}> <span>The server itself speaks HTTPS</span></label>
+    <label class="form-checkbox-inline"><input type="checkbox" id="ss-verify"{% if site.verify %} checked{% endif %}> <span>Check the server's certificate</span></label>
+  </details>
+  {% endif %}
+
+  <fieldset class="simple-fieldset">
+    <legend>Who may open it?</legend>
+    {% if site.access_editable %}
+    <div class="simple-choice">
+      <label class="simple-choice-option">
+        <input type="radio" name="access" value="everyone"{% if site.access == 'everyone' %} checked{% endif %}>
+        <span><strong>Everyone</strong></span>
+      </label>
+      <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
+        <input type="radio" name="access" value="signin"{% if site.access == 'signin' %} checked{% endif %}{% if not authelia_ready %} disabled{% endif %}>
+        <span><strong>Only after sign-in</strong></span>
+      </label>
+    </div>
+    <label class="form-checkbox-inline simple-two-factor" id="ss-two-factor-row"{% if site.access != 'signin' %} hidden{% endif %}>
+      <input type="checkbox" id="ss-two-factor"{% if site.two_factor %} checked{% endif %}>
+      <span>Also ask for a second factor: a code from an app or a security key</span>
+    </label>
+    {% else %}
+    <p>{{ site.access_text }}</p>
+    <input type="hidden" name="access" value="{{ 'signin' if site.access != 'everyone' else 'everyone' }}" data-fixed>
+    {% endif %}
+  </fieldset>
+
+  <div class="simple-actions">
+    <button type="submit" class="btn btn-primary" id="ss-save">Save</button>
+    <span class="simple-form-error error" id="ss-error" role="alert" hidden></span>
+  </div>
+</form>
+
+<div class="card simple-danger">
+  <h2>Other actions</h2>
+  <div class="simple-actions">
+    {% if site.paused %}
+    <button type="button" class="btn" id="ss-resume">Publish again</button>
+    {% else %}
+    <button type="button" class="btn" id="ss-pause">Pause the site</button>
+    {% endif %}
+    <button type="button" class="btn btn-danger" id="ss-delete">Delete the site</button>
+    <a class="btn" href="{{ url_for('routes.haproxy_site_edit', name=site.name) }}">Advanced settings</a>
+  </div>
+  <p class="muted">A paused site answers that it is unavailable. A deleted site goes to the trash and can be restored in the advanced mode.</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}
