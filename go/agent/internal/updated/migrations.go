@@ -1089,7 +1089,10 @@ func (d *Daemon) osSecuritySnapshot() map[string]any {
 			if service["check_boot_id"] == boot {
 				add(service["check"])
 			}
-			if sameBoot && service["state"] == "unknown" {
+			check := pyx.Map(service["check"])
+			checkedAfterAttempt := check != nil && boot != "" && service["check_boot_id"] == boot &&
+				pyx.Float(check["checked_at"]) >= pyx.Float(service["last_attempt"])
+			if sameBoot && service["state"] == "unknown" && !checkedAfterAttempt {
 				errText := service["error"]
 				if !pyx.Truthy(errText) {
 					errText = "Service restarts could not be verified"
@@ -1099,7 +1102,7 @@ func (d *Daemon) osSecuritySnapshot() map[string]any {
 			} else if len(candidates) > 0 {
 				best := candidates[0]
 				for _, c := range candidates[1:] {
-					if pyx.Float(pyx.Get(c, "checked_at", 0)) > pyx.Float(pyx.Get(best, "checked_at", 0)) {
+					if pyx.Float(pyx.Get(c, "checked_at", 0)) >= pyx.Float(pyx.Get(best, "checked_at", 0)) {
 						best = c
 					}
 				}
@@ -1275,25 +1278,26 @@ func (d *Daemon) osSecurityNotifications(snapshot map[string]any) {
 			}
 		}
 	}
-	restart := pyx.Map(status["restart"])
-	if restart == nil {
-		restart = map[string]any{}
+	if !d.maintenanceRestartCheckPending() {
+		d.osSecurityRestartNotification(pyx.Map(status["restart"]))
 	}
-	if !pyx.Truthy(restart["error"]) {
-		pending := pyx.Truthy(restart["reboot_required"]) || pyx.Truthy(restart["services"])
-		if d.restartCheckPredatesBoot(restart) {
-			pending = false
-		}
-		summary := "Some services require a restart after security updates"
-		if pyx.Truthy(restart["reboot_required"]) {
-			summary = "Security updates require a server reboot"
-		}
-		names := []string{}
-		for _, s := range pyx.List(restart["services"]) {
-			names = append(names, pyx.Str(s))
-		}
-		d.observe(level("os.security_restart", "host", pending, summary, strings.Join(names, ", ")))
+}
+
+func (d *Daemon) osSecurityRestartNotification(restart map[string]any) {
+	if restart == nil || pyx.Truthy(restart["error"]) {
+		return
 	}
+	reboot := pyx.Truthy(restart["reboot_required"])
+	names := []string{}
+	for _, s := range pyx.List(restart["services"]) {
+		names = append(names, pyx.Str(s))
+	}
+	pending := (reboot || len(names) != 0) && !d.restartCheckPredatesBoot(restart)
+	summary := "Some services require a restart after security updates"
+	if reboot {
+		summary = "Security updates require a server reboot"
+	}
+	d.observe(level("os.security_restart", "host", pending, summary, strings.Join(names, ", ")))
 }
 
 func (d *Daemon) osSecurityStalled(now float64, lastAnswer string) string {
@@ -1354,8 +1358,9 @@ func (d *Daemon) osSecurityWatch(lastAnswer string) string {
 	return reason
 }
 
-func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, policy map[string]any, maintenanceRevision string) {
+func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, policy map[string]any, maintenanceRevision string, alertOnFailure bool) (map[string]any, error) {
 	logText := ""
+	result := map[string]any{}
 	defer func() {
 		d.inspectMu.Lock()
 		d.inspectCacheMu.Lock()
@@ -1398,12 +1403,15 @@ func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, po
 			}
 		}
 		pyx.FlockRelease(lock)
-		code, out, err := d.runCommand(jobID, command, d.Opts.JobTimeoutSeconds, "")
+		timeout := d.Opts.JobTimeoutSeconds
+		if action == "restart-check" {
+			timeout = d.Opts.CheckTimeoutSeconds
+		}
+		code, out, err := d.runCommand(jobID, command, timeout, "")
 		if err != nil {
 			return err
 		}
 		logText = out
-		result := map[string]any{}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		if len(lines) > 0 {
 			if v, err := pyx.Decode([]byte(lines[len(lines)-1])); err == nil {
@@ -1419,6 +1427,14 @@ func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, po
 			}
 			return uErr("verification_failed", "%s", msg)
 		}
+		if action == "restart-check" {
+			restart := pyx.Map(result["restart"])
+			_, bootFlag := restart["reboot_required"].(bool)
+			_, services := restart["services"].([]any)
+			if !bootFlag || !services || pyx.Float(restart["checked_at"]) <= 0 || pyx.Truthy(restart["error"]) || d.restartCheckPredatesBoot(restart) {
+				return uErr("verification_failed", "The restart checker did not return a fresh status")
+			}
+		}
 		if action == "restart" || (action == "restart-cycle" && pyx.Truthy(result["applied"])) {
 			if result["applied"] != true || result["verified"] != true || pyx.Truthy(result["unresolved"]) || pyx.Truthy(result["failed_services"]) {
 				return uErr("verification_failed", "Service restarts remain unverified; review remaining services in OS security")
@@ -1432,8 +1448,9 @@ func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, po
 		return err
 	}()
 	if err != nil {
-		d.finishFailed(jobID, err, logText, true)
+		d.finishFailed(jobID, err, logText, alertOnFailure)
 	}
+	return result, err
 }
 
 var _ = alerts.Observation{}

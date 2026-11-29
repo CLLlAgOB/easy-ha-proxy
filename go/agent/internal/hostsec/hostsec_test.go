@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+func TestDeletedExecutableMapping(t *testing.T) {
+	const liveMappings = `7fc511534000-7fc511544000 rw-s 00000000 00:01 4 /dev/zero (deleted)
+7fc511544000-7fc511554000 r-xs 00000000 00:01 5 /memfd:jit (deleted)
+7fc511554000-7fc511564000 r-xp 00000000 08:01 6 /usr/lib/libssl.so.3
+7fc511564000-7fc511574000 r--p 00000000 08:01 7 /usr/share/data (deleted)
+`
+	if hasDeletedExecutableMapping(liveMappings) {
+		t.Fatal("live executable and temporary mappings do not require a restart")
+	}
+	const replaced = "7fc511574000-7fc511584000 r-xp 00000000 08:01 8 /usr/lib/libssl.so.3 (deleted)\n"
+	if !hasDeletedExecutableMapping(liveMappings + replaced) {
+		t.Fatal("a deleted file-backed executable mapping requires a restart")
+	}
+}
+
 func TestOSPolicyAndWindows(t *testing.T) {
 	p, err := validateOSPolicy(map[string]any{"mode": "daily", "interval": 4, "start": 3, "end": 5})
 	if err != nil || p.Mode != "daily" || p.Interval != 4 {
