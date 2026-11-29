@@ -177,6 +177,31 @@ func (c *certState) site(domain string) *pyyaml.Map {
 	return nil
 }
 
+// issuesHere tells whether certbot here owns the site's certificate, by the
+// same rules as the panel's check before an apply. A TCP passthrough site
+// hands TLS to its backend and has no certificate on this host (its domain
+// is often somebody else's, so issuance can only fail); a paused site is not
+// published; a site with renewal paused keeps what it has; an external or
+// internal-CA certificate is not Let's Encrypt's.
+func issuesHere(s *pyyaml.Map) bool {
+	if jinja.Truthy(s.Value("tcp_passthrough")) { // haproxy.cfg: selectattr('tcp_passthrough')
+		return false
+	}
+	for _, key := range []string{"paused", "cert_renewal_paused"} { // only an explicit true pauses
+		if v, ok := s.Get(key); ok && v == true {
+			return false
+		}
+	}
+	switch source, _ := s.Get("certificate_source"); source {
+	case "letsencrypt":
+		return true
+	case "external", "internal":
+		return false
+	}
+	le, ok := s.Get("le_managed")
+	return !ok || jinja.Truthy(le)
+}
+
 // guarded runs a block step's resource; a failure is kept for after the
 // always: steps instead of stopping the run.
 type guarded struct {
@@ -263,7 +288,7 @@ func certRenew(b *Builder) []engine.Step {
 			var out []*pyyaml.Map
 			var existing []string
 			for _, s := range siteMaps(v) {
-				if paused, ok := s.Get("cert_renewal_paused"); !ok || paused != true {
+				if issuesHere(s) {
 					out = append(out, s)
 				}
 				if d, ok := s.Get("domain"); ok {

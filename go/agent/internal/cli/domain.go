@@ -613,6 +613,11 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 			} else if rollbackInternalCA {
 				rbTags = InternalCADomainMigration
 			}
+			// The previous domain was serving with its certificates in
+			// place: the rollback only puts the configuration back and
+			// issues nothing, so one name Let's Encrypt refuses cannot
+			// keep the old configuration from coming back.
+			rbTags = withoutTag(rbTags, "crt-renew")
 			rollbackErr = RunPlaybook(ctx, rbTags, PlaybookOptions{
 				Directory: directory,
 				ExtraVars: migrationExtra,
@@ -636,4 +641,15 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	}
 	fmt.Fprintln(ctx.Stdout, "Existing Authelia sessions for the previous cookie domain may need login again.")
 	return nil
+}
+
+// withoutTag returns the comma-separated tag list without tag.
+func withoutTag(tags, tag string) string {
+	var kept []string
+	for _, t := range strings.Split(tags, ",") {
+		if t != tag {
+			kept = append(kept, t)
+		}
+	}
+	return strings.Join(kept, ",")
 }

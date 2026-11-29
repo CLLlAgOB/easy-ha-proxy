@@ -137,3 +137,15 @@ func TestBackupRuntimeUIConfigRefusesSymlink(t *testing.T) {
 		t.Fatalf("a symlinked runtime config was copied: %v", err)
 	}
 }
+
+func TestDomainRollbackTagsIssueNothing(t *testing.T) {
+	for _, tags := range []string{DomainMigrationTags, InstallTags} {
+		got := withoutTag(tags, "crt-renew")
+		if strings.Contains(","+got+",", ",crt-renew,") {
+			t.Fatalf("crt-renew left in %q", got)
+		}
+		if strings.Count(got, ",") != strings.Count(tags, ",")-1 || !strings.Contains(got, "ha-cfg") {
+			t.Fatalf("withoutTag(%q) = %q", tags, got)
+		}
+	}
+}
