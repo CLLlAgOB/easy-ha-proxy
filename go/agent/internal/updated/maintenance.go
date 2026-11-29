@@ -428,7 +428,7 @@ func (d *Daemon) unifiedSecurityStage(action string) error {
 		return err
 	}
 	jobID := job["id"].(string)
-	d.osSecurityWorker(jobID, lock, action, nil, pyx.Str(value["id"]))
+	_, _ = d.osSecurityWorker(jobID, lock, action, nil, pyx.Str(value["id"]), true)
 	result, _ := d.loadJob(jobID, false)
 	if result["status"] != "completed" {
 		text := strings.ToLower(pyx.StrOr(result["error"]))
@@ -440,7 +440,7 @@ func (d *Daemon) unifiedSecurityStage(action string) error {
 	return nil
 }
 
-func (d *Daemon) unifiedReboot(value, window map[string]any) (string, error) {
+func (d *Daemon) unifiedReboot(value, window, cycle map[string]any) (string, error) {
 	if !exists(d.Opts.RebootRequiredPath) {
 		services, err := d.serviceRebootReason()
 		if err != nil {
@@ -475,6 +475,11 @@ func (d *Daemon) unifiedReboot(value, window map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	cycle["reboot_boot_id"] = boot
+	cycle["reboot_verify_by"] = pyx.Timestamp(time.Now().Add(time.Duration(d.Opts.RebootDelaySeconds)*time.Second + maintenanceRestartCheckGrace))
+	if err := d.atomicJSON(d.Opts.MaintenanceCyclePath(), cycle); err != nil {
+		return "", err
+	}
 	if _, err := d.requestReboot(map[string]any{"confirmation": rebootConfirmation, "expected_boot_id": boot, "actor": "unified-maintenance"},
 		map[string]any{"unified": true, "policy_revision": value["id"], "window": window["key"]}, lock); err != nil {
 		return "", err
@@ -501,6 +506,9 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 			return "", err
 		}
 	}
+	if previous["restart_verification"] == "pending" {
+		return "", nil
+	}
 	if previous["night"] == window["key"] && previous["revision"] == value["id"] && previous["outcome"] != "busy" {
 		if previous["outcome"] == "running" {
 			previous["outcome"] = "interrupted"
@@ -515,7 +523,7 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 		return "busy", nil
 	}
 	d.opMu.Unlock()
-	record := map[string]any{"night": window["key"], "revision": value["id"], "started_at": pyx.UTCNow(), "outcome": "running"}
+	record := map[string]any{"night": window["key"], "revision": value["id"], "started_at": pyx.UTCNow(), "outcome": "running", "restart_verification": "pending"}
 	if err := d.atomicJSON(path, record); err != nil {
 		return "", err
 	}
@@ -620,7 +628,7 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 					return err
 				}
 			default:
-				answer, err := d.unifiedReboot(value, window)
+				answer, err := d.unifiedReboot(value, window, record)
 				if err != nil {
 					return err
 				}
@@ -641,7 +649,11 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 		record["outcome"] = outcome
 	}
 	record["completed_at"] = pyx.UTCNow()
-	_ = d.atomicJSON(path, record)
+	if err := d.atomicJSON(path, record); err != nil {
+		log.Printf("Could not record the end of unified maintenance: %v", err)
+	} else if err := d.finishMaintenanceRestartCheck(record); err != nil {
+		log.Printf("Could not record the final maintenance restart check: %v", err)
+	}
 	d.recordAutoInstall(pyx.Str(record["outcome"]), nil)
 	d.autoMu.Lock()
 	d.cycleRunning = false
@@ -704,6 +716,7 @@ func (d *Daemon) autoCheckLoop() {
 		}
 	}
 	for {
+		guard("Final maintenance restart check", d.maintenanceRestartCheckTick)
 		unified := false
 		policyOK := true
 		if exists(d.Opts.SettingsPath()) {

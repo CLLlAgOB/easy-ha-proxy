@@ -95,7 +95,7 @@ func (d *Daemon) startOSSecurity(req map[string]any, scheduled bool) (map[string
 	if err != nil {
 		return fail(err)
 	}
-	go d.osSecurityWorker(job["id"].(string), lock, action, policy, "")
+	go d.osSecurityWorker(job["id"].(string), lock, action, policy, "", true)
 	return map[string]any{"ok": true, "job_id": job["id"], "job": publicJob(job, true)}, nil
 }
 

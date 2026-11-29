@@ -601,6 +601,22 @@ var buildAptEnvironment = func(dir, distro, codename string) (map[string]string,
 	return map[string]string{"APT_CONFIG": initConf, "NEEDRESTART_MODE": "a"}, nil
 }
 
+// hasDeletedExecutableMapping detects replaced executable files and libraries.
+// Shared-memory mappings such as /dev/zero also appear as deleted in procfs.
+func hasDeletedExecutableMapping(maps string) bool {
+	for _, line := range strings.Split(maps, "\n") {
+		if !strings.HasSuffix(line, " (deleted)") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 7 && strings.Contains(fields[1], "x") && strings.HasPrefix(fields[5], "/") &&
+			!strings.HasPrefix(fields[5], "/dev/") && !strings.HasPrefix(fields[5], "/memfd:") && !strings.HasPrefix(fields[5], "/SYSV") {
+			return true
+		}
+	}
+	return false
+}
+
 // restartStatus inspects pending service restarts and kernel reboot state.
 var restartStatus = func() map[string]any {
 	reboot := lexists(rebootRequiredPath)
@@ -647,7 +663,7 @@ var restartStatus = func() map[string]any {
 			mapsRaw, merr := os.ReadFile(filepath.Join(procDir, "maps"))
 			if eerr != nil || merr != nil {
 				errVal = "A running service could not be checked for replaced libraries"
-			} else if strings.Contains(exeLink, "(deleted)") || strings.Contains(string(mapsRaw), " (deleted)") {
+			} else if strings.HasSuffix(exeLink, " (deleted)") || hasDeletedExecutableMapping(string(mapsRaw)) {
 				svcSet[name+".service"] = true
 			}
 		}
