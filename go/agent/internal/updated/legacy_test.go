@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 const (
@@ -162,6 +165,114 @@ func TestLegacyApplyIsCompletedWhenThePythonCheckerIsGone(t *testing.T) {
 	}
 	if job["status"] != "completed" || job["error"] != nil || rawJob(t, d, id)["legacy_recheck"] != "verified" {
 		t.Fatalf("job not completed: %v %v", job["status"], job["error"])
+	}
+}
+
+func TestLegacyScheduledUpgradeRecoversMaintenance(t *testing.T) {
+	const night = "2026-11-29"
+	const revision = "bcbf1b7906d94b0a952989fb72742402"
+	opened := time.Date(2026, 11, 29, 1, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		name, want, cycleError string
+		closed, otherPolicy    bool
+		unrelated              bool
+	}{
+		{name: "resume the same window", want: "completed"},
+		{name: "window already closed", closed: true, want: "deferred"},
+		{name: "changed maintenance policy", otherPolicy: true, want: "deferred"},
+		{name: "job from another cycle", unrelated: true, want: "failed"},
+		{name: "another cycle failure", cycleError: "runtime maintenance requires recovery", want: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobNight := night
+			if tc.unrelated {
+				jobNight = "2026-11-28"
+			}
+			d, id := legacyFixture(t, reviewedByPython(), checkedAfterUpgrade(), map[string]any{
+				"error": legacyCheckerMissing, "progress": map[string]any{"phase": "rechecking"}, "scheduled": true,
+				"started_at": pyx.ISO(opened.Add(time.Minute)), "completed_at": pyx.ISO(opened.Add(15 * time.Minute)),
+				"maintenance": map[string]any{"key": jobNight, "revision": revision},
+			})
+			d.now = func() time.Time {
+				if tc.closed {
+					return opened.Add(time.Hour)
+				}
+				return opened.Add(16 * time.Minute)
+			}
+			policyID := revision
+			if tc.otherPolicy {
+				policyID = strings.Repeat("f", 32)
+			}
+			if err := d.atomicJSON(d.Opts.SettingsPath(), map[string]any{
+				"auto_install": true, "auto_install_unified": true, "auto_install_start": 1, "auto_install_end": 2,
+				"maintenance_revision": policyID, "maintenance_updated_at": pyx.Timestamp(opened.Add(-24 * time.Hour)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cyclePath := d.Opts.MaintenanceCyclePath()
+			if err := d.atomicJSON(cyclePath, map[string]any{
+				"night": night, "revision": revision, "outcome": "failed", "stage": "updates", "error": tc.cycleError,
+				"started_at": pyx.ISO(opened), "completed_at": pyx.ISO(opened.Add(15*time.Minute + time.Second)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			pending := d.pendingLegacyRecheck()
+			if pending == nil {
+				t.Fatal("did not pick up the Python job that failed its final check")
+			}
+			d.runLegacyRecheck(pending)
+			if got := rawJob(t, d, id)["legacy_recheck"]; got != "verified" {
+				t.Fatalf("failed to verify the job: %v", got)
+			}
+			if err := d.reconcileLegacyMaintenance(); err != nil {
+				t.Fatal(err)
+			}
+			logPath := filepath.Join(filepath.Dir(agentBinary), "maintenance-commands")
+			freshPath := filepath.Join(filepath.Dir(agentBinary), "fresh.json")
+			script := `#!/bin/sh
+case "$1:$2" in
+  os-security:install|service-restarts:restart|service-restarts:restart-check)
+    printf '%s:%s\n' "$1" "$2" >> '` + logPath + `'
+    while [ "$1" != --request-id ]; do shift; done
+    printf '{"ok":true,"request_id":"%s","applied":true,"verified":true,"restart":{"checked_at":1,"reboot_required":false,"services":[]}}\n' "$2" ;;
+  service-restarts:reboot-reason) printf '{"ok":true,"services":[]}\n' ;;
+  apt-metadata:*) exit 0 ;;
+  update-plan:*) cat '` + freshPath + `' ;;
+  *) exit 2 ;;
+esac
+`
+			if err := os.WriteFile(agentBinary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// A restart before the next scheduler tick leaves the persisted resume record intact.
+			if err := d.reconcileLegacyMaintenance(); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.maintenanceRecoveryTick(); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.maintenanceRecoveryTick(); err != nil {
+				t.Fatal(err)
+			}
+			cycle, err := d.safeJSONFile(cyclePath)
+			if err != nil || cycle["outcome"] != tc.want {
+				t.Fatalf("cycle: %v, %v", cycle, err)
+			}
+			commands, _ := os.ReadFile(logPath)
+			if tc.want == "completed" {
+				if cycle["verified_update_job_id"] != id || cycle["restart_verification"] != "verified" ||
+					string(commands) != "os-security:install\nservice-restarts:restart\nservice-restarts:restart-check\n" {
+					t.Fatalf("unexpected resumed cycle or commands: %v, %s", cycle, commands)
+				}
+				for _, job := range d.listJobs() {
+					if job["operation"] == "apply" && job["id"] != id {
+						t.Fatal("the verified update was applied again")
+					}
+				}
+			} else if len(commands) != 0 {
+				t.Fatalf("ran maintenance outside the approved cycle: %s", commands)
+			}
+		})
 	}
 }
 

@@ -51,13 +51,17 @@ func TestAFailedAptRefreshKeepsTheLastSuccessAndHidesCredentials(t *testing.T) {
 	state, root := aptFixture(t, "exit 0\n")
 	first, _ := RefreshAptMetadata(state, root, 10*time.Second)
 	aptGetPath = filepath.Join(filepath.Dir(aptGetPath), "apt-get-bad")
-	os.WriteFile(aptGetPath, []byte("#!/bin/sh\necho 'E: Failed to fetch https://user:secret@repo.example/dists/x  401' >&2\nexit 100\n"), 0o755)
+	os.WriteFile(aptGetPath, []byte(`#!/bin/sh
+echo 'E: Failed to fetch https://user:secret@repo.example/dists/x  401 Unauthorized' >&2
+echo 'E: Some index files failed to download. They have been ignored, or old ones used instead.' >&2
+exit 100
+`), 0o755)
 	result, err := RefreshAptMetadata(state, root, 10*time.Second)
 	if err != nil || result["success"] != false || result["fresh"] != false {
 		t.Fatalf("%v %v", result, err)
 	}
 	msg := result["error"].(string)
-	if !strings.Contains(msg, "exit 100") || strings.Contains(msg, "secret") || !strings.Contains(msg, "[repository]") {
+	if !strings.Contains(msg, "exit 100") || strings.Contains(msg, "secret") || !strings.Contains(msg, "Failed to fetch [repository]  401 Unauthorized") {
 		t.Fatalf("error %q", msg)
 	}
 	raw, _ := os.ReadFile(state)

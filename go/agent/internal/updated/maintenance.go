@@ -492,13 +492,6 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if value == nil || value["enabled"] != true {
-		return "", nil
-	}
-	window := mwCurrent(value, d.localTime())
-	if window == nil || d.shuttingDown() || exists(d.Opts.ActiveMarker) || d.rebootGuardPresent() {
-		return "", nil
-	}
 	path := d.Opts.MaintenanceCyclePath()
 	previous := map[string]any{}
 	if exists(path) {
@@ -506,10 +499,24 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 			return "", err
 		}
 	}
+	window := mwCurrent(value, d.localTime())
+	sameWindow := window != nil && previous["night"] == window["key"] && previous["revision"] == value["id"]
+	resume := previous["outcome"] == "resume"
+	if resume && !sameWindow {
+		previous["outcome"] = "deferred"
+		if err := d.atomicJSON(path, previous); err != nil {
+			return "", err
+		}
+		d.recordAutoInstall("deferred", map[string]any{"job_id": previous["verified_update_job_id"]})
+		return "deferred", nil
+	}
+	if window == nil || d.shuttingDown() || exists(d.Opts.ActiveMarker) || d.rebootGuardPresent() {
+		return "", nil
+	}
 	if previous["restart_verification"] == "pending" {
 		return "", nil
 	}
-	if previous["night"] == window["key"] && previous["revision"] == value["id"] && previous["outcome"] != "busy" {
+	if sameWindow && !resume && previous["outcome"] != "busy" {
 		if previous["outcome"] == "running" {
 			previous["outcome"] = "interrupted"
 			previous["completed_at"] = pyx.UTCNow()
@@ -524,6 +531,12 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 	}
 	d.opMu.Unlock()
 	record := map[string]any{"night": window["key"], "revision": value["id"], "started_at": pyx.UTCNow(), "outcome": "running", "restart_verification": "pending"}
+	stages := []string{"updates", "security", "haproxy", "services", "reboot"}
+	if resume {
+		record["started_at"] = previous["started_at"]
+		record["verified_update_job_id"] = previous["verified_update_job_id"]
+		stages = stages[1:]
+	}
 	if err := d.atomicJSON(path, record); err != nil {
 		return "", err
 	}
@@ -542,7 +555,7 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 				return uErr("invalid", "Runtime maintenance requires operator recovery before another automatic cycle")
 			}
 		}
-		for _, stage := range []string{"updates", "security", "haproxy", "services", "reboot"} {
+		for _, stage := range stages {
 			current, err := d.unifiedPolicy()
 			if err != nil {
 				return err
@@ -716,7 +729,7 @@ func (d *Daemon) autoCheckLoop() {
 		}
 	}
 	for {
-		guard("Final maintenance restart check", d.maintenanceRestartCheckTick)
+		guard("Maintenance recovery", d.maintenanceRecoveryTick)
 		unified := false
 		policyOK := true
 		if exists(d.Opts.SettingsPath()) {

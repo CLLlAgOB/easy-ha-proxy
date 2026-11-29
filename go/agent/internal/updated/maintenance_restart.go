@@ -15,17 +15,24 @@ func (d *Daemon) maintenanceRestartCheckPending() bool {
 	return err == nil && record["restart_verification"] == "pending"
 }
 
-// Resume a pending check even if the window has closed or the policy changed.
-func (d *Daemon) maintenanceRestartCheckTick() error {
+// Resume maintenance after a verified broker upgrade or a scheduled reboot.
+func (d *Daemon) maintenanceRecoveryTick() error {
 	path := d.Opts.MaintenanceCyclePath()
 	if !lexists(path) {
 		return nil
 	}
 	record, err := d.safeJSONFile(path)
-	if err != nil || record["restart_verification"] != "pending" {
+	if err != nil {
 		return err
 	}
-	return d.finishMaintenanceRestartCheck(record)
+	if record["outcome"] == "resume" {
+		_, err := d.unifiedMaintenanceTick()
+		return err
+	}
+	if record["restart_verification"] == "pending" {
+		return d.finishMaintenanceRestartCheck(record)
+	}
+	return nil
 }
 
 func (d *Daemon) waitingForMaintenanceReboot(record map[string]any, now time.Time) (bool, error) {

@@ -232,3 +232,48 @@ func (d *Daemon) runLegacyRecheck(pending *legacyRecheck) {
 	}
 	log.Printf("Update job %s verified after the upgrade: %s runs in place of %s", pending.jobID, installed, reviewed)
 }
+
+// A Python broker can leave the cycle failed even after the new broker has
+// verified its update job. Recover only the cycle that scheduled that job.
+func (d *Daemon) reconcileLegacyMaintenance() error {
+	path := d.Opts.MaintenanceCyclePath()
+	if !lexists(path) {
+		return nil
+	}
+	cycle, err := d.safeJSONFile(path)
+	if err != nil || cycle["outcome"] != "failed" || cycle["stage"] != "updates" ||
+		cycle["restart_verification"] != nil || pyx.Truthy(cycle["error"]) {
+		return err
+	}
+	night, revision := pyx.StrOr(cycle["night"]), pyx.StrOr(cycle["revision"])
+	started, _, validStart := pyx.ParseISO(pyx.StrOr(cycle["started_at"]))
+	completed, _, validEnd := pyx.ParseISO(pyx.StrOr(cycle["completed_at"]))
+	if night == "" || !revisionRe.MatchString(revision) || !validStart || !validEnd || completed.Before(started) {
+		return nil
+	}
+	for _, job := range d.listJobs() {
+		if job["operation"] != "apply" || job["status"] != "completed" || job["scheduled"] != true {
+			continue
+		}
+		jobStart, _, startOK := pyx.ParseISO(pyx.StrOr(job["started_at"]))
+		jobEnd, _, endOK := pyx.ParseISO(pyx.StrOr(job["completed_at"]))
+		if !startOK || !endOK || jobStart.Before(started) || jobEnd.After(completed) || jobEnd.Before(jobStart) {
+			continue
+		}
+		jobID := pyx.StrOr(job["id"])
+		jobPath, err := d.statePath(jobID)
+		if err != nil {
+			continue
+		}
+		raw, err := d.safeJSONFile(jobPath)
+		maintenance := pyx.Map(raw["maintenance"])
+		if err != nil || raw["legacy_recheck"] != "verified" || maintenance == nil ||
+			maintenance["key"] != night || maintenance["revision"] != revision {
+			continue
+		}
+		cycle["outcome"] = "resume"
+		cycle["verified_update_job_id"] = jobID
+		return d.atomicJSON(path, cycle)
+	}
+	return nil
+}
