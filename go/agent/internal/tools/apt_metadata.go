@@ -117,14 +117,20 @@ func RefreshAptMetadata(path, root string, timeout time.Duration) (map[string]an
 				}
 				msg := fmt.Sprintf("APT metadata refresh failed (exit %d)", code)
 				// A small useful error, without URL credentials or tokens.
-				var last string
+				var last, detail string
 				for _, line := range strings.Split(diagnostic.String(), "\n") {
 					if strings.HasPrefix(line, "E:") || strings.HasPrefix(line, "W:") {
 						last = line
+						if !strings.Contains(line, "Some index files failed to download") {
+							detail = line
+						}
 					}
 				}
-				if last != "" {
-					detail := aptRepositoryURL.ReplaceAllString(last, "[repository]")
+				if detail == "" {
+					detail = last
+				}
+				if detail != "" {
+					detail = aptRepositoryURL.ReplaceAllString(detail, "[repository]")
 					if len(detail) > 300 {
 						detail = detail[:300]
 					}

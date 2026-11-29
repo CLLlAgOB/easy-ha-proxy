@@ -107,7 +107,7 @@ printf '{"request_id":"%s",` + restartJSON + `}\n' "$2"
 				t.Fatal("intermediate restart state was reported")
 			}
 			if tc.reboot {
-				if err := d.maintenanceRestartCheckTick(); err != nil || !d.maintenanceRestartCheckPending() || len(observations) != 0 {
+				if err := d.maintenanceRecoveryTick(); err != nil || !d.maintenanceRestartCheckPending() || len(observations) != 0 {
 					t.Fatalf("verification ran before reboot: %v", err)
 				}
 				if tc.timeout {
@@ -119,14 +119,14 @@ printf '{"request_id":"%s",` + restartJSON + `}\n' "$2"
 					t.Fatal(err)
 				}
 			}
-			if err := d.maintenanceRestartCheckTick(); err != nil {
+			if err := d.maintenanceRecoveryTick(); err != nil {
 				t.Fatal(err)
 			}
 			final, err := d.safeJSONFile(path)
 			if err != nil || final["outcome"] != tc.outcome || final["restart_verification"] != tc.want {
 				t.Fatalf("final cycle state: %v, %v", final, err)
 			}
-			if err := d.maintenanceRestartCheckTick(); err != nil {
+			if err := d.maintenanceRecoveryTick(); err != nil {
 				t.Fatal(err)
 			}
 			if tc.outcome == "interrupted" && (len(observations) == 0 || (<-observations).Subject != "unified-maintenance") {

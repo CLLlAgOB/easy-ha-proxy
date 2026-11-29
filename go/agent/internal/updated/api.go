@@ -1086,10 +1086,16 @@ func Run(opts Options) error {
 	if err := d.recoverStaleJobs(); err != nil {
 		return fmt.Errorf("Cannot start update broker: %w", err)
 	}
-	if pending := d.pendingLegacyRecheck(); pending != nil {
-		go d.runLegacyRecheck(pending)
-	}
-	go d.autoCheckLoop()
+	pending := d.pendingLegacyRecheck()
+	go func() {
+		if pending != nil {
+			d.runLegacyRecheck(pending)
+		}
+		if err := d.reconcileLegacyMaintenance(); err != nil {
+			log.Printf("Could not reconcile maintenance after the upgrade: %v", err)
+		}
+		d.autoCheckLoop()
+	}()
 	if d.alertsOn() {
 		go d.sshProtectionWatchLoop()
 	}
