@@ -98,6 +98,25 @@ func renewalTextWithPause(text string, paused bool) string {
 	return strings.Join(kept, "\n") + "\n"
 }
 
+// renewalNeeded tells whether somebody besides the sites in paused needs one
+// of certNames. paused holds primary domains only, so another name of the
+// same site (alt_names) does not count against that site's own pause.
+func renewalNeeded(certNames []string, domain string, used certificateUse, paused map[string]bool) bool {
+	for other, owners := range used {
+		if other == domain || paused[other] {
+			continue
+		}
+		needed := false
+		for owner := range owners {
+			needed = needed || !paused[owner]
+		}
+		if needed && certificateInUse(certNames, certificateUse{other: owners}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 	d.renewalMu.Lock()
 	defer d.renewalMu.Unlock()
@@ -112,10 +131,13 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 	used, known := d.certificateUsers()
 	disabled := d.disabledSiteNames()
 	var certError string
+	certWarnings := []string{}
 	if known {
-		if err := d.syncSiteCertificates(used, disabled); err != nil {
+		warnings, err := d.syncSiteCertificates(used, disabled)
+		if err != nil {
 			certError = err.Error()
 		}
+		certWarnings = append(certWarnings, warnings...)
 	}
 	renewalDir := filepath.Join(d.Opts.LetsEncryptRoot, "renewal")
 	changed := []string{}
@@ -137,17 +159,8 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 				if allCertificateNamesDisabled(certNames, disabled) && !certificateInUse(certNames, used) {
 					want = true
 				}
-				if want {
-					for other := range used {
-						if other == domain || paused[other] {
-							continue
-						}
-						for _, n := range certNames {
-							if nameCovers(n, other) || nameCovers(other, n) {
-								want = false
-							}
-						}
-					}
+				if want && renewalNeeded(certNames, domain, used, paused) {
+					want = false
 				}
 			}
 			lineages[name] = want
@@ -212,7 +225,8 @@ func (d *Daemon) syncRenewalPauses(domains []string) (map[string]any, error) {
 	sort.Strings(without)
 	d.retireTrackedCertificateAlerts(used, known)
 	return map[string]any{"ok": certError == "", "paused": pausedList, "changed": changed,
-		"without_lineage": without, "error": certError, "site_certificate_error": certError}, nil
+		"without_lineage": without, "error": certError, "site_certificate_error": certError,
+		"site_certificate_warnings": certWarnings}, nil
 }
 
 var reservedSuffixes = []string{".test", ".example", ".invalid", ".localhost", ".local"}

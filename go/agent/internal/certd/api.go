@@ -344,7 +344,22 @@ func (d *Daemon) siteNames(site map[string]any) map[string]bool {
 	return names
 }
 
-func (d *Daemon) certificateUsers() (map[string]bool, bool) {
+// certificateUse maps every name that needs a certificate to its owners: the
+// primary domain of a published site, or certificateService.
+type certificateUse map[string]map[string]bool
+
+// certificateService owns the names no site pause may touch: the panel, the
+// portals, certbot_domains and the certificate deliveries. No domain is empty.
+const certificateService = ""
+
+func (u certificateUse) add(name, owner string) {
+	if u[name] == nil {
+		u[name] = map[string]bool{}
+	}
+	u[name][owner] = true
+}
+
+func (d *Daemon) certificateUsers() (certificateUse, bool) {
 	files := []string{}
 	for _, p := range []string{filepath.Join(filepath.Dir(d.Opts.ConfigYAML), "websites.yml"), d.Opts.AppliedWebsites} {
 		if exists(p) {
@@ -354,7 +369,7 @@ func (d *Daemon) certificateUsers() (map[string]bool, bool) {
 	if len(files) == 0 {
 		return nil, false
 	}
-	used := map[string]bool{}
+	used := certificateUse{}
 	for _, p := range files {
 		sites, ok := loadYAML(p)["sites"].([]any)
 		if !ok {
@@ -368,8 +383,12 @@ func (d *Daemon) certificateUsers() (map[string]bool, bool) {
 			if site["paused"] == true {
 				continue
 			}
+			owner, err := normalizeDNSName(pyx.StrOr(site["domain"]), false)
+			if err != nil {
+				owner = certificateService
+			}
 			for n := range d.siteNames(site) {
-				used[n] = true
+				used.add(n, owner)
 			}
 		}
 	}
@@ -381,20 +400,20 @@ func (d *Daemon) certificateUsers() (map[string]bool, bool) {
 		for _, key := range []string{"admin_domain", "aut_domain"} {
 			if yamlTruthy(settings[key]) {
 				if n, err := normalizeDNSName(fmt.Sprint(settings[key]), false); err == nil {
-					used[n] = true
+					used.add(n, certificateService)
 				}
 			}
 		}
 		for _, name := range pyx.List(settings["certbot_domains"]) {
 			if n, err := normalizeDNSName(pyx.Str(name), true); err == nil {
-				used[n] = true
+				used.add(n, certificateService)
 			}
 		}
 		// The portals of the extra Authelia sign-in domains.
 		for _, extra := range pyx.List(settings["authelia_extra_domains"]) {
 			if entry, ok := extra.(map[string]any); ok && yamlTruthy(entry["portal"]) {
 				if n, err := normalizeDNSName(fmt.Sprint(entry["portal"]), false); err == nil {
-					used[n] = true
+					used.add(n, certificateService)
 				}
 			}
 		}
@@ -407,7 +426,7 @@ func (d *Daemon) certificateUsers() (map[string]bool, bool) {
 			}
 			for _, dm := range pyx.List(record["domains"]) {
 				if n, err := normalizeDNSName(pyx.Str(dm), false); err == nil {
-					used[n] = true
+					used.add(n, certificateService)
 				}
 			}
 		}
@@ -426,7 +445,7 @@ func nameCovers(certName, name string) bool {
 	return false
 }
 
-func certificateInUse(names []string, used map[string]bool) bool {
+func certificateInUse(names []string, used certificateUse) bool {
 	for _, c := range names {
 		for n := range used {
 			if nameCovers(c, n) || nameCovers(n, c) {
@@ -440,7 +459,7 @@ func certificateInUse(names []string, used map[string]bool) bool {
 func (d *Daemon) expiryScan() int {
 	reported := 0
 	entries := globSorted(filepath.Join(d.Opts.HAProxyCertsDir, "*.pem"))
-	used, known := func() (u map[string]bool, k bool) {
+	used, known := func() (u certificateUse, k bool) {
 		defer func() {
 			if r := recover(); r != nil {
 				u, k = nil, false
@@ -480,7 +499,7 @@ func (d *Daemon) expiryScan() int {
 	return reported
 }
 
-func (d *Daemon) retireTrackedCertificateAlerts(used map[string]bool, retireUnused bool) {
+func (d *Daemon) retireTrackedCertificateAlerts(used certificateUse, retireUnused bool) {
 	if lister, ok := d.alertsClient.(interface {
 		ActiveSubjects(context.Context, string) []string
 	}); ok {

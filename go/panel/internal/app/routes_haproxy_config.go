@@ -348,8 +348,16 @@ func (a *App) registerConfigRoutes() {
 		}(); err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
 			warnings = append(warnings, "The configuration is confirmed and remains active, but its applied-state snapshot could not be saved: "+err.Error())
-		} else if sync := SyncRenewalPauses(); truthy(sync.Value("site_certificate_error")) {
-			warnings = append(warnings, sync.Value("site_certificate_error"))
+		} else {
+			sync := SyncRenewalPauses()
+			if truthy(sync.Value("site_certificate_error")) {
+				warnings = append(warnings, strOrEmpty(sync.Value("site_certificate_error")))
+			}
+			// A certificate that could not be settled holds up nothing else.
+			held, _ := asList(sync.Value("site_certificate_warnings"))
+			for _, w := range held {
+				warnings = append(warnings, strOrEmpty(w))
+			}
 		}
 		summary := ""
 		if len(warnings) > 0 {
