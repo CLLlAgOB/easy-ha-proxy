@@ -338,6 +338,58 @@ func openManagedDir(path string) (int, error) {
 	return fd, nil
 }
 
+// openVarsLock opens the lock the panel takes while it saves vars.yml. The
+// panel creates it on its first save; until then this is the first user of
+// it, as root. The lock has to belong to the directory's owner, the panel:
+// left to root, it would keep the panel from saving vars.yml at all.
+func openVarsLock(dir string) (int, error) {
+	dfd, err := openManagedDir(dir)
+	if err != nil {
+		return -1, err
+	}
+	defer syscall.Close(dfd)
+	lfd, err := openat(dfd, ".vars.yml.lock", syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o640)
+	if err != nil {
+		return -1, gerr("cannot safely open the vars.yml lock")
+	}
+	var lock, parent syscall.Stat_t
+	err = syscall.Fstat(lfd, &lock)
+	if err == nil {
+		err = syscall.Fstat(dfd, &parent)
+	}
+	give := false
+	if err == nil {
+		give, err = lockNeedsOwner(&lock, &parent)
+	}
+	if err == nil && give {
+		err = syscall.Fchown(lfd, int(parent.Uid), int(parent.Gid))
+		if err == syscall.EPERM && os.Geteuid() != 0 {
+			err = nil
+		}
+	}
+	if err != nil {
+		syscall.Close(lfd)
+		return -1, gerr("cannot safely open the vars.yml lock")
+	}
+	return lfd, nil
+}
+
+// lockNeedsOwner tells whether the lock has to be given to the owner of its
+// directory. The panel can write there, so the name may be a hard link to
+// somebody else's file: such a file never changes hands.
+func lockNeedsOwner(lock, dir *syscall.Stat_t) (bool, error) {
+	if lock.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return false, gerr("the vars.yml lock is not a regular file")
+	}
+	if lock.Uid == dir.Uid && lock.Gid == dir.Gid {
+		return false, nil
+	}
+	if lock.Nlink != 1 {
+		return false, gerr("the vars.yml lock has other names")
+	}
+	return true, nil
+}
+
 func readManaged(path string, maximum int64) ([]byte, error) {
 	dfd, err := openManagedDir(filepath.Dir(path))
 	if err != nil {
@@ -490,15 +542,9 @@ func (a *GeoIPArgs) configureSelection() error {
 	if err != nil {
 		return err
 	}
-	varsDir := filepath.Dir(a.VarsFile)
-	dfd, err := openManagedDir(varsDir)
+	lfd, err := openVarsLock(filepath.Dir(a.VarsFile))
 	if err != nil {
 		return err
-	}
-	lfd, err := openat(dfd, ".vars.yml.lock", syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o640)
-	syscall.Close(dfd)
-	if err != nil {
-		return gerr("cannot safely open the vars.yml lock")
 	}
 	defer syscall.Close(lfd)
 	if err := syscall.Flock(lfd, syscall.LOCK_EX); err != nil {
