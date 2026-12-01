@@ -260,6 +260,108 @@ func TestNativeCleanupRemovesEverythingOnceNoUnitNamesIt(t *testing.T) {
 	}
 }
 
+// placeAllLegacy creates every path the cleanup knows, under root/sbin and
+// root/lib: the former package directories too, which only some builds had.
+func placeAllLegacy(t *testing.T, root string) []string {
+	t.Helper()
+	var legacy []string
+	for _, p := range nativeLegacyPaths {
+		path := filepath.Join(root, strings.TrimPrefix(p, "/usr/local/"))
+		legacy = append(legacy, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if ext := filepath.Ext(path); ext == ".py" || ext == ".so" {
+			if err := os.WriteFile(path, []byte("former\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "api.py"), []byte("former\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return legacy
+}
+
+// The units a gateway runs today name /usr/local/sbin/guardd-core, which
+// begins like the former package directory /usr/local/sbin/guardd: that is
+// not a unit that still starts a former daemon.
+func TestNativeCleanupRemovesEveryFormerPathWithTheProjectsOwnUnits(t *testing.T) {
+	root, _ := nativeCleanupFixture(t)
+	legacy := placeAllLegacy(t, root)
+	current := filepath.Join(root, "sbin", "guardd-core")
+	if err := os.WriteFile(current, []byte("native\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	templates, err := filepath.Glob(filepath.Join(repoRoot(t), "ansible", "roles", "*", "templates", "*.service*.j2"))
+	if err != nil || len(templates) == 0 {
+		t.Fatalf("no unit templates: %v", err)
+	}
+	var units strings.Builder
+	for _, template := range templates {
+		raw, err := os.ReadFile(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ReplaceAll(string(raw), "/usr/local/", root+"/")
+		units.WriteString(text)
+		name := strings.TrimSuffix(filepath.Base(template), ".j2")
+		if err := os.WriteFile(filepath.Join(root, "units", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(units.String(), current) {
+		t.Fatal("no unit names guardd-core: the test no longer covers it")
+	}
+	if out := runNativeCleanup(t, root, legacy); !strings.Contains(out, "removed:") {
+		t.Fatalf("nothing removed: %s", out)
+	}
+	for _, p := range legacy {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s is still there", p)
+		}
+	}
+	if _, err := os.Stat(current); err != nil {
+		t.Errorf("the native binary is gone: %v", err)
+	}
+}
+
+// Whatever follows a former path in a unit -- the end of the line, an
+// argument, a quote, a file of the directory -- the unit still uses it.
+func TestNativeCleanupKeepsEverythingHoweverAUnitNamesAFormerPath(t *testing.T) {
+	for name, line := range map[string]string{
+		"end of line":            "ExecStart=/usr/bin/python3 SBIN/haproxy-certd.py",
+		"with an argument":       "ExecStart=SBIN/haproxy-certd.py --serve",
+		"quoted":                 `ExecStart=/usr/bin/python3 "SBIN/haproxy-certd.py"`,
+		"in a list":              "Environment=PYTHONPATH=SBIN/guardd:/opt/lib",
+		"continued line":         `ExecStart=/usr/bin/python3 SBIN/haproxy-certd.py\`,
+		"the directory":          "WorkingDirectory=SBIN/guardd",
+		"a file of it":           "ExecStart=/usr/bin/python3 SBIN/guardd/api.py",
+		"beside the new program": "ExecStart=SBIN/guardd-core serve --old SBIN/guardd",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := nativeCleanupFixture(t)
+			legacy := placeAllLegacy(t, root)
+			unit := "[Service]\n" + strings.ReplaceAll(line, "SBIN", filepath.Join(root, "sbin")) + "\n"
+			if err := os.WriteFile(filepath.Join(root, "units", "some.service"), []byte(unit), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if out := runNativeCleanup(t, root, legacy); !strings.Contains(out, "kept the former Python daemons") {
+				t.Fatalf("output %q", out)
+			}
+			for _, p := range legacy {
+				if _, err := os.Lstat(p); err != nil {
+					t.Errorf("%s is gone", p)
+				}
+			}
+		})
+	}
+}
+
 func TestNativeCleanupOnACleanGatewayReportsNothing(t *testing.T) {
 	root, legacy := nativeCleanupFixture(t)
 	if out := runNativeCleanup(t, root, legacy); out != "" {

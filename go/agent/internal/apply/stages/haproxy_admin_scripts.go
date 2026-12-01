@@ -61,7 +61,9 @@ for path in {{ native_legacy_paths | map('quote') | join(' ') }}; do
   [ -e "$path" ] || [ -L "$path" ] || continue
   present+=("$path")
   found=$((found + 1))
-  if grep -rqsF -- "$path" /etc/systemd/system /run/systemd/system /usr/lib/systemd/system; then
+  # The whole path only: /usr/local/sbin/guardd-core is not the former
+  # package directory /usr/local/sbin/guardd, but guardd/api.py is in it.
+  if grep -rqsE -- "${path//./[.]}([^[:alnum:]_.-]|$)" /etc/systemd/system /run/systemd/system /usr/lib/systemd/system; then
     named="$named $path"
   fi
 done
