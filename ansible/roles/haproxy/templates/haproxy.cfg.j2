@@ -1518,6 +1518,12 @@ backend be_{{ id }}
     http-response set-header Strict-Transport-Security "max-age={{ _hsts_seconds }}; includeSubDomains"
 {% endif %}
 
+{% if s.safe_headers | default(false) %}
+    # safe-headers: only where the site's server did not send its own
+    http-response set-header X-Content-Type-Options nosniff unless { res.hdr(X-Content-Type-Options) -m found }
+    http-response set-header Referrer-Policy strict-origin-when-cross-origin unless { res.hdr(Referrer-Policy) -m found }
+{% endif %}
+
 {% for k, v in (s.add_headers | default({})).items() %}
     http-response set-header {{ k }} "{{ v }}"
 {% endfor %}

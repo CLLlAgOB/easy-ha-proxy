@@ -110,6 +110,9 @@ func pyRound(x float64, ndigits int) float64 {
 
 func (a *App) registerPages() {
 	a.Handle("routes.index", func(c *Ctx) error {
+		if c.UIMode() == uiModeSimple && c.QueryStr("dashboard") == "" {
+			return c.Redirect(c.URLFor("simple.sites"), 302)
+		}
 		return c.Render("index.html", map[string]any{"is_superadmin": c.Superadmin(), "debug_routes_enabled": debugRoutesEnabled()})
 	})
 	a.Handle("routes.debug", func(c *Ctx) error {
@@ -228,6 +231,9 @@ func (a *App) registerAll() {
 	a.registerUpdatesOps()
 	a.registerBackups()
 	a.registerStaticLanguage()
+	a.registerSimpleMode()
+	a.registerSimpleProtection()
+	a.registerSimpleAccess()
 	trashRestorers["udp"] = RestoreUDPForward
 }
 

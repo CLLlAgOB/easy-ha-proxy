@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}System{% endblock %}
+{% block header_title %}System{% endblock %}
+
+{% block content %}
+<div class="simple-system-grid">
+  <div class="card simple-system-card">
+    <h2>Updates</h2>
+    {% if updates_badge == "product" %}<p class="simple-update simple-update--new">Software updates are available.</p>
+    {% elif updates_badge == "os" %}<p class="simple-update simple-update--new">Operating-system package updates are available.</p>
+    {% else %}<p>No updates are known. The updates page checks again when it opens.</p>{% endif %}
+    <p class="muted">Updates bring fixes and new protection rules. Installing one takes a few minutes; the sites keep working.</p>
+    <a class="btn btn-primary" href="{{ url_for('system_updates.page') }}">Open updates</a>
+  </div>
+
+  <div class="card simple-system-card">
+    <h2>Backups</h2>
+    <p class="muted">A backup keeps the sites, certificates, people and settings. Keep a fresh copy somewhere else, so the gateway can be rebuilt after a failure.</p>
+    <a class="btn" href="{{ url_for('system_backups.page') }}">Open backups</a>
+  </div>
+
+  <div class="card simple-system-card">
+    <h2>Your sign-in</h2>
+    <p class="muted">Change your password, add a second factor or a security key.</p>
+    {% if portal %}<a class="btn" href="{{ portal }}" target="_blank" rel="noopener noreferrer">Open the sign-in settings</a>{% endif %}
+  </div>
+
+  <div class="card simple-system-card">
+    <h2>What is happening</h2>
+    <p class="muted">Recent alerts, the change log and the gateway's status.</p>
+    <div class="simple-actions">
+      <a class="btn" href="{{ url_for('routes.alerts_page') }}">Alerts</a>
+      <a class="btn" href="{{ url_for('routes.audit_page') }}">Change log</a>
+      <a class="btn" href="{{ url_for('routes.system_health_page') }}">Status</a>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}

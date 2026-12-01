@@ -1,0 +1,821 @@
+package app
+
+// The simple interface mode: a few plain pages for someone who only wants to
+// publish a site. It is a view over the same configuration the advanced pages
+// edit, never a second copy. Switching modes changes nothing on the gateway,
+// and a simple save keeps every field it does not show: it changes the raw
+// site entry in place, as the advanced editor's form fallback does.
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"easy-ha-proxy/panel/shared/pyyaml"
+)
+
+const (
+	uiModeSimple   = "simple"
+	uiModeAdvanced = "advanced"
+)
+
+// uiPrefsPath holds each administrator's chosen mode. It lives with the
+// panel's other state (the trash, the access pages), not in the gateway
+// configuration: a mode is a person's preference, not a setting of the site.
+var uiPrefsPath = func() string {
+	if v := os.Getenv("HAPROXY_ADMIN_UI_PREFS"); v != "" {
+		return v
+	}
+	return "/var/lib/haproxy-admin/ui-preferences.json"
+}
+
+var uiPrefsMu sync.Mutex
+
+func validUIMode(mode string) bool { return mode == uiModeSimple || mode == uiModeAdvanced }
+
+// defaultUIMode is the mode of an administrator who has not chosen one. A new
+// installation writes panel_default_ui_mode: simple; a gateway installed
+// earlier has no such key and keeps the advanced pages it already knows.
+func defaultUIMode() string {
+	raw, err := readVarsBytes()
+	if err != nil {
+		return uiModeAdvanced
+	}
+	data, err := parseVars(raw)
+	if err != nil {
+		return uiModeAdvanced
+	}
+	if mode := strings.ToLower(orStr(data.Value("panel_default_ui_mode"))); validUIMode(mode) {
+		return mode
+	}
+	return uiModeAdvanced
+}
+
+func loadUIPrefs() map[string]string {
+	out := map[string]string{}
+	raw, err := os.ReadFile(uiPrefsPath())
+	if err != nil {
+		return out
+	}
+	v, err := pyyaml.JSONLoads(raw)
+	if err != nil {
+		return out
+	}
+	users, _ := asMap(get(v, "users"))
+	if users == nil {
+		return out
+	}
+	users.Each(func(k, val any) {
+		if mode, ok := val.(string); ok && validUIMode(mode) {
+			out[pyStr(k)] = mode
+		}
+	})
+	return out
+}
+
+func saveUserUIMode(user, mode string) error {
+	if user == "" || !validUIMode(mode) {
+		return &ValueError{"Unsupported interface mode"}
+	}
+	uiPrefsMu.Lock()
+	defer uiPrefsMu.Unlock()
+	prefs := loadUIPrefs()
+	prefs[user] = mode
+	names := make([]string, 0, len(prefs))
+	for name := range prefs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	users := newMap()
+	for _, name := range names {
+		users.Set(name, prefs[name])
+	}
+	text, err := PyJSON(newMap("users", users), JSONOpts{})
+	if err != nil {
+		return err
+	}
+	path := uiPrefsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".ui-preferences-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.WriteString(text); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+// UIMode is the interface mode of the signed-in administrator. Only a
+// superadmin sees the administration pages at all, so everyone else stays on
+// the advanced layout (which shows them the dashboard alone).
+func (c *Ctx) UIMode() string {
+	if c.uiMode != "" {
+		return c.uiMode
+	}
+	mode := uiModeAdvanced
+	if c.ID != nil && c.ID.IsSuperadmin {
+		if chosen, ok := loadUIPrefs()[c.ID.User]; ok {
+			mode = chosen
+		} else {
+			mode = defaultUIMode()
+		}
+	}
+	c.uiMode = mode
+	return mode
+}
+
+// ---- site view ----
+
+// simpleSiteStatus codes, each shown with a sentence in the page.
+const (
+	simpleStatusOK           = "ok"
+	simpleStatusPaused       = "paused"
+	simpleStatusMaintenance  = "maintenance"
+	simpleStatusNotPublished = "not_published"
+	simpleStatusDown         = "down"
+	simpleStatusPartial      = "partial"
+	simpleStatusCertificate  = "certificate"
+	simpleStatusCertSoon     = "certificate_soon"
+	simpleStatusUnknown      = "unknown"
+)
+
+// simpleStatusText: each status as a whole sentence (translated whole).
+var simpleStatusText = map[string]string{
+	simpleStatusOK:           "Works",
+	simpleStatusPaused:       "Publication paused",
+	simpleStatusMaintenance:  "Maintenance page is shown",
+	simpleStatusNotPublished: "Not published yet",
+	simpleStatusDown:         "The site's server does not answer",
+	simpleStatusPartial:      "Some of the site's servers do not answer",
+	simpleStatusCertificate:  "No valid certificate",
+	simpleStatusCertSoon:     "The certificate expires soon",
+	simpleStatusUnknown:      "Status unknown",
+}
+
+func simpleAccessText(access string, twoFactor bool) string {
+	switch {
+	case access == "signin" && twoFactor:
+		return "Only after sign-in with a second factor"
+	case access == "signin":
+		return "Only after sign-in"
+	case access == "custom":
+		return "Sign-in is set up by hand"
+	}
+	return "Open to everyone"
+}
+
+// simpleHandReasons say why the simple pages leave part of a site alone.
+const (
+	handPassthrough = "The site passes encrypted traffic straight to its server."
+	handServers     = "The site has several servers or uses a backend set."
+	handLogin       = "The site's sign-in rule is managed on the Authelia access rules page."
+	handLoginRead   = "The site's sign-in rule could not be read, so it is left as it is."
+	handAllowIPs    = "The site is limited to a list of addresses."
+	handClientCerts = "The site asks visitors for client certificates."
+)
+
+// simpleServer returns the single server of a site and whether the simple
+// pages can edit it: a site with several servers or a backend set is not.
+func simpleServer(raw *Map) (host string, port int64, editable bool) {
+	if truthy(raw.Value("servers_preset")) {
+		return "", 0, false
+	}
+	if list, ok := asList(raw.Value("servers")); ok && len(list) > 0 {
+		if len(list) != 1 {
+			return "", 0, false
+		}
+		srv, ok := asMap(list[0])
+		if !ok {
+			return "", 0, false
+		}
+		p, _ := pyInt(srv.Value("port"))
+		return orStr(srv.Value("host")), p, true
+	}
+	p, _ := pyInt(raw.Value("backend_port"))
+	return orStr(raw.Value("backend_ip")), p, true
+}
+
+type simpleBackendState struct {
+	known    bool
+	byDomain map[string]string // domain -> green, yellow, red
+}
+
+func readSimpleBackendState() simpleBackendState {
+	st := simpleBackendState{byDomain: map[string]string{}}
+	items, ok := asList(getBackendsStatus().Value("items"))
+	if !ok {
+		return st
+	}
+	for _, it := range items {
+		m, ok := asMap(it)
+		if !ok || orStr(m.Value("kind")) != "site" {
+			continue
+		}
+		st.known = true
+		hosts, _ := asList(m.Value("hosts"))
+		for _, h := range hosts {
+			st.byDomain[strings.ToLower(pyStr(h))] = orStr(m.Value("status"))
+		}
+	}
+	return st
+}
+
+func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, login *siteLogin) *Map {
+	domain := strings.ToLower(orStr(orValue(eff.Value("domain"), eff.Value("name"))))
+	host, port, serverEditable := simpleServer(raw)
+	var reasons []any
+	if truthy(eff.Value("tcp_passthrough")) {
+		reasons = append(reasons, handPassthrough)
+	}
+	if !serverEditable {
+		reasons = append(reasons, handServers)
+	}
+	if truthy(eff.Value("mtls_ca_id")) {
+		reasons = append(reasons, handClientCerts)
+	}
+	accessEditable := true
+	if allow, ok := asList(eff.Value("allow_ips")); ok && len(allow) > 0 {
+		reasons = append(reasons, handAllowIPs)
+		accessEditable = false
+	}
+	access, twoFactor := "everyone", false
+	if siteLoginApplies(eff) {
+		access = "signin"
+		switch {
+		case login == nil || login.State == loginStateUnavailable:
+			// Without the rule its level and groups are unknown: a save
+			// could only guess them, and a guess may open the site wider.
+			accessEditable = false
+			reasons = append(reasons, handLoginRead)
+		case login.State == loginStateSimple:
+			twoFactor = login.Policy == "two_factor"
+		case login.State == loginStateManaged:
+			access = "custom"
+			accessEditable = false
+			reasons = append(reasons, handLogin)
+		}
+	}
+	status := simpleStatusOK
+	cert, _ := asMap(certs.Value(domain))
+	certState := ""
+	if cert != nil {
+		certState = orStr(cert.Value("state"))
+	}
+	switch {
+	case truthy(eff.Value("paused")):
+		status = simpleStatusPaused
+	case truthy(eff.Value("maintenance")):
+		status = simpleStatusMaintenance
+	case !backends.known:
+		status = simpleStatusUnknown
+	default:
+		switch backends.byDomain[domain] {
+		case "":
+			status = simpleStatusNotPublished
+		case "red":
+			status = simpleStatusDown
+		case "yellow":
+			status = simpleStatusPartial
+		}
+	}
+	if status == simpleStatusOK && !truthy(eff.Value("tcp_passthrough")) {
+		switch certState {
+		case "missing", "expired", "letsencrypt_only":
+			status = simpleStatusCertificate
+		case "warning":
+			status = simpleStatusCertSoon
+		}
+	}
+	server := ""
+	if serverEditable && host != "" {
+		server = net.JoinHostPort(host, strconv.FormatInt(port, 10))
+	}
+	if reasons == nil {
+		reasons = []any{}
+	}
+	return newMap(
+		"name", orStr(raw.Value("name")), "domain", domain, "url", "https://"+domain,
+		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
+		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
+		"access", access, "two_factor", twoFactor, "access_editable", accessEditable,
+		"access_text", simpleAccessText(access, twoFactor),
+		"paused", truthy(eff.Value("paused")), "status", status, "status_text", simpleStatusText[status],
+		"certificate", certState,
+		"hand_configured", len(reasons) > 0, "hand_reasons", reasons, "revision", EntryRevision(raw),
+	)
+}
+
+// simpleSites lists the ordinary sites (service sites stay in the advanced
+// pages) as the simple pages show them.
+func simpleSites(withLogin bool) ([]any, error) {
+	_, sites, err := SitesAndDefaultsForUI()
+	if err != nil {
+		return nil, err
+	}
+	backends := readSimpleBackendState()
+	var domains []string
+	for _, s := range sites {
+		eff, _ := asMap(get(s, "effective"))
+		if eff != nil && get(eff, "access_gate") != true {
+			domains = append(domains, orStr(orValue(eff.Value("domain"), eff.Value("name"))))
+		}
+	}
+	certs := CertdStatusForDomains(domains)
+	// The access rules are read once for the whole list, not once per site.
+	var rules []any
+	rulesOK := false
+	out := []any{}
+	for _, s := range sites {
+		raw, _ := asMap(get(s, "raw"))
+		eff, _ := asMap(get(s, "effective"))
+		if raw == nil || eff == nil || get(eff, "access_gate") == true {
+			continue
+		}
+		var login *siteLogin
+		if withLogin && siteLoginApplies(eff) {
+			if rules == nil {
+				var err error
+				rules, err = loadAutheliaRuleList()
+				rulesOK = err == nil
+				if rules == nil {
+					rules = []any{}
+				}
+			}
+			// Left nil when the rules cannot be read: the view says so.
+			if rulesOK {
+				l := analyzeSiteLogin(rules, siteLoginNames(eff))
+				login = &l
+			}
+		}
+		out = append(out, simpleSiteView(raw, eff, backends, certs, login))
+	}
+	return out, nil
+}
+
+func simpleSiteByName(name string) (*Map, error) {
+	_, raw, eff, err := SiteRawAndEffective(name)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	if get(eff, "access_gate") == true {
+		return nil, nil
+	}
+	domain := orStr(orValue(eff.Value("domain"), eff.Value("name")))
+	var login *siteLogin
+	if siteLoginApplies(eff) {
+		l := LoadSiteLogin(eff)
+		login = &l
+	}
+	return simpleSiteView(raw, eff, readSimpleBackendState(), CertdStatusForDomains([]string{domain}), login), nil
+}
+
+// ---- checks before publishing ----
+
+var simpleLookupHost = func(ctx context.Context, host string) ([]string, error) {
+	return net.DefaultResolver.LookupHost(ctx, host)
+}
+
+func lookupSorted(host string) ([]string, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	addrs, err := simpleLookupHost(ctx, host)
+	if err != nil {
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	sort.Strings(addrs)
+	return addrs, false, nil
+}
+
+// gatewayAddresses are the public addresses of this gateway as DNS knows
+// them: the administration and main domains point here by construction. No
+// outside service is asked.
+func gatewayAddresses() []string {
+	cv, err := loadYAML(ConfigYAML)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, key := range []string{"admin_domain", "aut_domain", "root_domain"} {
+		name := orStr(cv.Value(key))
+		if name == "" {
+			continue
+		}
+		addrs, _, err := lookupSorted(name)
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if !seen[a] {
+				seen[a] = true
+				out = append(out, a)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func siteCertificateSource() string {
+	cv, err := loadYAML(ConfigYAML)
+	if err != nil {
+		return "letsencrypt"
+	}
+	sd, _ := asMap(cv.Value("site_defaults"))
+	if sd != nil {
+		if src := orStr(sd.Value("certificate_source")); validCertificateSource(src) {
+			return src
+		}
+	}
+	if src := orStr(cv.Value("easy_ha_proxy_certificate_source")); validCertificateSource(src) {
+		return src
+	}
+	return "letsencrypt"
+}
+
+// simpleDNSCheck says whether a domain already points at this gateway. Only
+// Let's Encrypt needs that before a certificate can be issued; an internal
+// certificate is issued either way.
+func simpleDNSCheck(domain string) *Map {
+	gateway := gatewayAddresses()
+	needs := siteCertificateSource() == "letsencrypt"
+	addrs, missing, err := lookupSorted(domain)
+	status := "unknown"
+	switch {
+	case missing || (err == nil && len(addrs) == 0):
+		status = "missing"
+	case err != nil:
+		status = "unknown"
+	case len(gateway) == 0:
+		status = "unknown"
+	default:
+		status = "elsewhere"
+		set := map[string]bool{}
+		for _, g := range gateway {
+			set[g] = true
+		}
+		for _, a := range addrs {
+			if set[a] {
+				status = "ok"
+				break
+			}
+		}
+	}
+	suggested := ""
+	for _, g := range gateway {
+		if a, err := netip.ParseAddr(g); err == nil && a.Is4() {
+			suggested = g
+			break
+		}
+	}
+	if suggested == "" && len(gateway) > 0 {
+		suggested = gateway[0]
+	}
+	if addrs == nil {
+		addrs = []string{}
+	}
+	return newMap("ok", true, "domain", domain, "status", status, "addresses", strList(addrs...),
+		"gateway_addresses", strList(gateway...), "suggested_address", suggested, "dns_required", needs)
+}
+
+var simpleDial = func(ctx context.Context, address string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", address)
+}
+
+// simpleIsLoopback: from the panel's container such an address is the
+// container itself, while HAProxy (on the host) reaches the host's service.
+func simpleIsLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && a.IsLoopback()
+}
+
+func simpleIsPrivate(host string) bool {
+	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && (a.IsPrivate() || a.IsLinkLocalUnicast())
+}
+
+// simpleBackendProbe connects to a site's server and finds out whether it
+// speaks HTTPS, and whether its certificate is one HAProxy can verify.
+func simpleBackendProbe(host string, port int64) *Map {
+	out := newMap("ok", true, "host", host, "port", port, "reachable", false, "tls", false,
+		"trusted", false, "checked", true, "private", simpleIsPrivate(host), "error", "")
+	if simpleIsLoopback(host) {
+		out.Set("checked", false)
+		return out
+	}
+	address := net.JoinHostPort(strings.Trim(host, "[]"), strconv.FormatInt(port, 10))
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	conn, err := simpleDial(ctx, address)
+	if err != nil {
+		out.Set("error", err.Error())
+		return out
+	}
+	out.Set("reachable", true)
+	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} // #nosec G402 -- only to read the certificate
+	if net.ParseIP(strings.Trim(host, "[]")) == nil {
+		cfg.ServerName = host
+	}
+	client := tls.Client(conn, cfg)
+	err = client.Handshake()
+	defer client.Close()
+	if err != nil {
+		return out
+	}
+	out.Set("tls", true)
+	state := client.ConnectionState()
+	if len(state.PeerCertificates) > 0 {
+		pool := x509.NewCertPool()
+		for _, ca := range state.PeerCertificates[1:] {
+			pool.AddCert(ca)
+		}
+		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: strings.Trim(host, "[]"), Intermediates: pool})
+		out.Set("trusted", verr == nil)
+	}
+	return out
+}
+
+// ---- changes ----
+
+type simpleSiteRequest struct {
+	Domain    string
+	Host      string
+	Port      int64
+	TLS       bool
+	Verify    bool
+	Access    string // "" keeps the site's access as it is
+	TwoFactor *bool  // nil keeps the level as it is
+}
+
+func simpleBool(v any) bool { b, _ := v.(bool); return b }
+
+func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string) {
+	req := &simpleSiteRequest{TLS: simpleBool(p.Value("tls")), Verify: simpleBool(p.Value("verify")),
+		Access: orStr(p.Value("access"))}
+	if v := p.Value("two_factor"); v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, "Choose who may open the site."
+		}
+		req.TwoFactor = &b
+	}
+	// Only a new site is open by default; a save that says nothing about
+	// access must never open an existing one.
+	if req.Access == "" && needDomain {
+		req.Access = "everyone"
+	}
+	if req.Access != "" && req.Access != "everyone" && req.Access != "signin" {
+		return nil, "Choose who may open the site."
+	}
+	if needDomain {
+		d, err := validateDomain(p.Value("domain"), "Site address", false)
+		if err != nil {
+			return nil, "Enter the site address, for example blog.example.com."
+		}
+		req.Domain = d
+	}
+	if !needDomain && p.Value("host") == nil {
+		return req, ""
+	}
+	host, err := validateHost(p.Value("host"), "Server address")
+	if err != nil {
+		return nil, "Enter the address of the server the site runs on: an IP address or a host name."
+	}
+	req.Host = host
+	port, err := pyInt(p.Value("port"))
+	if err != nil {
+		if s, isStr := p.Value("port").(string); isStr {
+			port, err = parsePyIntString(strings.TrimSpace(s))
+		}
+	}
+	if err != nil || port < 1 || port > 65535 {
+		return nil, "The port must be a number from 1 to 65535."
+	}
+	req.Port = port
+	if !req.TLS {
+		req.Verify = false
+	}
+	return req, ""
+}
+
+// login is the sign-in rule the request asks for. What the simple pages do
+// not show (the groups), and the level when the request does not name one,
+// stays as it is in the site's own current rule.
+func (r *simpleSiteRequest) login(current siteLogin) *siteLoginRequest {
+	want := &siteLoginRequest{Policy: "one_factor"}
+	if current.State == loginStateSimple {
+		want.Policy, want.Groups = current.Policy, append([]string{}, current.Groups...)
+	}
+	if r.TwoFactor != nil {
+		want.Policy = "one_factor"
+		if *r.TwoFactor {
+			want.Policy = "two_factor"
+		}
+	}
+	return want
+}
+
+const simpleLoginUnread = "The site's sign-in rule could not be read, so it was not changed. Check it on the Authelia access rules page."
+
+// simpleSyncLogin brings the access rule in line with a saved site. The rule
+// is read again here: rewriting one that cannot be read would drop its groups.
+func simpleSyncLogin(op *Op, before, saved *Map, req *simpleSiteRequest) string {
+	if !siteLoginApplies(saved) {
+		return SyncSiteLoginAfterSave(op, before, saved, nil)
+	}
+	current := LoadSiteLogin(saved)
+	if current.State == loginStateUnavailable {
+		return simpleLoginUnread
+	}
+	return SyncSiteLoginAfterSave(op, before, saved, req.login(current))
+}
+
+// simpleAutheliaReady refuses "only after sign-in" where there is no sign-in.
+func simpleAutheliaReady() string {
+	cv, err := loadYAML(ConfigYAML)
+	if err == nil {
+		if v, has := cv.Get("authelia_enabled"); has && v == false {
+			return "Sign-in is switched off on this gateway, so a site cannot ask for it."
+		}
+	}
+	return ""
+}
+
+func simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string, string) {
+	if req.Access == "signin" {
+		if msg := simpleAutheliaReady(); msg != "" {
+			return false, msg, ""
+		}
+	}
+	extra := newMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
+	if req.Access == "signin" {
+		extra.Set("authelia_enabled", true)
+		probe := newMap("name", req.Domain, "domain", req.Domain, "authelia_enabled", true)
+		if eff, err := EffectiveSiteSettings(probe); err == nil {
+			if refusal := loginRefusal(nil, eff); refusal != "" {
+				return false, refusal, ""
+			}
+		}
+	}
+	ok, msg := AddSiteMinimal(op, req.Domain, req.Domain, req.Host, req.Port, extra)
+	if !ok {
+		return false, msg, ""
+	}
+	note := ""
+	if req.Access == "signin" {
+		if _, _, eff, err := SiteRawAndEffective(req.Domain); err == nil && eff != nil {
+			note = simpleSyncLogin(op, nil, eff, req)
+		}
+	}
+	return true, msg, note
+}
+
+// simpleUpdateSite changes the server and the access of a site in place.
+// Everything the simple page does not show stays as it was: the sign-in rule
+// is touched only when the request changes the access or its level, and never
+// when it is not the simple pages' to change. What was ignored is cleared
+// from req, so the audit record names only what the save could change.
+func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any) (bool, string, string, *Map, error) {
+	release, err := op.Lock("websites")
+	if err != nil {
+		return false, "", "", nil, err
+	}
+	var before, raw *Map
+	var ok, syncLogin bool
+	var msg string
+	err = func() error {
+		defer release()
+		var e error
+		_, raw, before, e = SiteRawAndEffective(name)
+		if e != nil {
+			return e
+		}
+		if raw == nil || get(before, "access_gate") == true {
+			msg = "The site was not found. It may have been deleted in another session."
+			return nil
+		}
+		if serr := CheckEntryRevision(raw, revision, "This site"); serr != nil {
+			msg = serr.Error()
+			return nil
+		}
+		var login *siteLogin
+		if siteLoginApplies(before) {
+			l := LoadSiteLogin(before)
+			login = &l
+		}
+		view := simpleSiteView(raw, before, simpleBackendState{known: true}, newMap(), login)
+		site := copyMap(raw)
+		if truthy(view.Value("server_editable")) && req.Host != "" {
+			if list, isList := asList(raw.Value("servers")); isList && len(list) == 1 {
+				srv := copyMap(asMapOr(list[0]))
+				srv.Set("host", req.Host)
+				srv.Set("port", req.Port)
+				site.Set("servers", []any{srv})
+			} else {
+				site.Set("backend_ip", req.Host)
+				site.Set("backend_port", req.Port)
+			}
+			site.Set("backend_ssl", req.TLS)
+			site.Set("backend_ssl_verify", req.Verify)
+		}
+		if !truthy(view.Value("access_editable")) {
+			req.Access, req.TwoFactor = "", nil
+		}
+		current := orStr(view.Value("access"))
+		wanted := req.Access
+		if wanted == "" {
+			wanted = current
+		}
+		changed := wanted != current
+		if wanted != "signin" {
+			req.TwoFactor = nil
+		}
+		levelChanged := req.TwoFactor != nil && *req.TwoFactor != truthy(view.Value("two_factor"))
+		// A site nobody can sign in to has no rule yet: saving it as
+		// "after sign-in" adds the missing one.
+		missing := req.Access == "signin" && login != nil && login.State == loginStateNone
+		syncLogin = changed || levelChanged || missing
+		if syncLogin && wanted == "signin" {
+			if m := simpleAutheliaReady(); m != "" {
+				msg = m
+				return nil
+			}
+		}
+		if changed {
+			site.Set("authelia_enabled", wanted == "signin")
+		}
+		after, e := EffectiveSiteSettings(site)
+		if e != nil {
+			return e
+		}
+		if refusal := loginRefusal(before, after); refusal != "" {
+			msg = refusal
+			return nil
+		}
+		ok, msg = saveSiteRaw(op, name, site)
+		return nil
+	}()
+	if err != nil || !ok {
+		return false, msg, "", raw, err
+	}
+	note := ""
+	if syncLogin {
+		if _, _, saved, e := SiteRawAndEffective(name); e == nil && saved != nil {
+			note = simpleSyncLogin(op, before, saved, req)
+		}
+	}
+	return true, msg, note, raw, nil
+}
+
+// simpleSummary names what the request set, for the audit record.
+func simpleSummary(req *simpleSiteRequest) string {
+	var parts []string
+	if req.Host != "" {
+		scheme := "http"
+		if req.TLS {
+			scheme = "https"
+		}
+		parts = append(parts, fmt.Sprintf("backend: %s://%s", scheme,
+			net.JoinHostPort(strings.Trim(req.Host, "[]"), strconv.FormatInt(req.Port, 10))))
+	}
+	if req.Access != "" {
+		parts = append(parts, "access: "+req.Access)
+	}
+	if req.TwoFactor != nil {
+		parts = append(parts, fmt.Sprintf("two_factor: %t", *req.TwoFactor))
+	}
+	return strings.Join(parts, ", ")
+}

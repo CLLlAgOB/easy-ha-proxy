@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}Protection{% endblock %}
+{% block header_title %}Protection{% endblock %}
+
+{% block content %}
+{% include "_simple_apply.html" %}
+
+<div class="card simple-protection" id="simple-protection" data-revision="{{ state.revision }}"
+     data-endpoint="{{ url_for('simple.api_protection') }}"
+     data-apply="{{ url_for('simple.api_protection_apply') }}"
+     data-geo="{{ url_for('simple.api_geo') }}">
+  {% if state.all_ok %}
+  <div class="simple-headline simple-headline--ok">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Zm-4 9 3 3 5-6"/></svg>
+    <div><h2>Protection is on</h2><p class="muted">Every recommended setting is in place.</p></div>
+  </div>
+  {% else %}
+  <div class="simple-headline simple-headline--warn">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Zm0 6v4m0 3h.01"/></svg>
+    <div><h2>Protection can be stronger</h2><p class="muted">Some recommended settings are off. One button turns them on.</p></div>
+    <button type="button" class="btn btn-primary" id="sp-profile">Turn on the recommended settings</button>
+  </div>
+  {% endif %}
+
+  <ul class="simple-checklist">
+    {% for item in state['items'] %}
+    <li class="simple-check-item simple-check-item--{{ 'ok' if item.ok else 'off' }}">
+      <span class="simple-check-mark" aria-hidden="true">{{ '✓' if item.ok else '•' }}</span>
+      <span class="visually-hidden">{{ 'On' if item.ok else 'Off' }}</span>
+      {% if item.key == 'https' %}<span><strong>HTTPS only.</strong> Visitors are moved to the encrypted address, and browsers remember to use it.</span>
+      {% elif item.key == 'adaptive' %}<span><strong>Blocking of attackers.</strong> Addresses that scan for weak spots or break in are banned for a while.</span>
+      {% elif item.key == 'shield' %}<span><strong>Shield against known attacks.</strong> Typical probes are refused at once, before they reach your site.</span>
+      {% elif item.key == 'first_step' %}<span><strong>A warning page first.</strong> A first offence gets a page with an incident code instead of silence, so a real person can ask for help.</span>
+      {% elif item.key == 'ban_policy' %}<span><strong>Fair limits.</strong> Too many requests are slowed down, not banned; bans are only for attacks.</span>
+      {% elif item.key == 'safe_headers' %}<span><strong>Safe browser headers.</strong> Browsers are told not to guess file types and not to leak full addresses to other sites, unless your site says otherwise.</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+
+  {% if state.guard_available %}
+  <p class="simple-numbers">
+    <span>Blocked right now: <strong data-i18n-skip translate="no">{{ state.bans_active }}</strong>.</span>
+    <span>Banned in the last 7 days: <strong data-i18n-skip translate="no">{{ state.week_addresses }}</strong>.</span>
+  </p>
+  {% else %}
+  <p class="notice-warning">Adaptive protection is not answering right now, so the numbers are not shown.</p>
+  {% endif %}
+  <p class="simple-form-error error" id="sp-profile-error" role="alert" hidden></p>
+</div>
+
+<div class="card simple-geo" id="simple-geo"
+     data-enabled="{{ 'true' if state.geo.enabled else 'false' }}"
+     data-suggested="{{ state.geo.suggested }}" data-source="{{ state.geo.source }}">
+  <h2>Visitors from other countries</h2>
+  {% if state.geo.custom %}
+  <p>The country filter on this gateway is set up by hand. Change it in the advanced mode.</p>
+  {% elif state.geo.enabled %}
+  <p>Only visitors from these countries can open your sites:</p>
+  <p class="simple-countries" id="sg-countries" data-countries="{{ state.geo.countries | join(',') }}" data-i18n-skip translate="no">{{ state.geo.countries | join(', ') }}</p>
+  <p class="muted">Visitors from elsewhere see a page saying the site is not available in their country. This panel and the sign-in page stay reachable from anywhere.</p>
+  <div class="simple-actions">
+    <button type="button" class="btn" id="sg-off">Let in visitors from every country</button>
+  </div>
+  {% elif not state.geo.database %}
+  <p class="muted">The country database is not downloaded yet, so the filter cannot be offered. It is downloaded by the gateway's schedule.</p>
+  {% elif state.geo.suggested %}
+  <p id="sg-offer-text" data-code="{{ state.geo.suggested }}">
+    {% if state.geo.source == 'you' %}<span>Your country, by the address you are connected from:</span>{% else %}<span>The country of this gateway:</span>{% endif %}
+    <strong class="sg-country" data-i18n-skip translate="no">{{ state.geo.suggested }}</strong>
+  </p>
+  {% if state.geo.offer | length > 1 %}
+  <p>Other countries are already in this gateway's country list. With the filter on, visitors from all of these countries can open your sites:</p>
+  <p class="simple-countries" id="sg-countries" data-countries="{{ state.geo.offer | join(',') }}" data-i18n-skip translate="no">{{ state.geo.offer | join(', ') }}</p>
+  <p class="muted">Sites with a country filter of their own keep it. The country list can be changed in the advanced mode.</p>
+  {% else %}
+  <p>Most attacks come from abroad. If all your visitors are in this country, you can let in only them: everyone else sees a page saying the site is not available in their country.</p>
+  {% endif %}
+  <p class="muted">This panel and the sign-in page stay reachable from anywhere, so you can switch it off while travelling. Do not turn it on if your visitors live in other countries.</p>
+  <div class="simple-actions">
+    {% if state.geo.offer | length > 1 %}
+    <button type="button" class="btn btn-primary" id="sg-on">Let in visitors from these countries</button>
+    {% else %}
+    <button type="button" class="btn btn-primary" id="sg-on">Let in only visitors from this country</button>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">The country of this gateway could not be found, so the filter is not offered here. It can be set up in the advanced mode.</p>
+  {% endif %}
+  <p class="simple-form-error error" id="sg-error" role="alert" hidden></p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/simple.js') }}"></script>
+{% endblock %}

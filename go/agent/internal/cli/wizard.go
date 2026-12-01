@@ -399,6 +399,7 @@ func BuildSiteDefaults(geoipEnabled bool) *pyyaml.Map {
 	m.Set("max_req_rate", int64(200))
 	m.Set("rate_window", "20s")
 	m.Set("ban_policy", "u02")
+	m.Set("safe_headers", true)
 	m.Set("rate_ban", true)
 	m.Set("enable_geoip", true)
 	m.Set("tcp_check", false)
@@ -1058,6 +1059,11 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		variables.Set("haproxy_admin_default_language", lang)
 		variables.Set("haproxy_admin_image", adminImage)
 		variables.Set("haproxy_admin_debug_routes", false)
+		// A new installation opens the panel in its simple mode and blocks
+		// attackers from the start; gateways installed earlier keep the
+		// advanced pages and the observing mode until someone changes them.
+		variables.Set("panel_default_ui_mode", "simple")
+		variables.Set("guardd_mode", "enforce")
 		variables.Set("authelia_timezone", timezone)
 		variables.Set("easy_ha_proxy_test_mode", testMode)
 		variables.Set("easy_ha_proxy_test_ip", testServerIP)

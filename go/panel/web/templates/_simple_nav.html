@@ -1,0 +1,20 @@
+{% set simple_items = [
+  ("simple.sites",      "Sites",      "M3 5h18v14H3V5Zm0 4h18M7 7h.01M10 7h.01"),
+  ("simple.access",     "Access",     "M16 11a4 4 0 1 0-8 0M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1M12 7V3"),
+  ("simple.protection", "Protection", "M12 3 3 7v5c0 5 9 9 9 9s9-4 9-9V7l-9-4Zm-4 9 3 3 5-6"),
+  ("simple.system",     "System",     "m14 6 4 4M5 19l6-6m3-10a6 6 0 0 0-7 7L2 15l7 7 5-5a6 6 0 0 0 7-7l-4 4-7-7 4-4Z"),
+] %}
+{% set simple_parents = {'simple.publish': 'simple.sites', 'simple.site': 'simple.sites'} %}
+{% set simple_current = simple_parents.get(request.endpoint, request.endpoint) %}
+<nav class="nav-groups simple-nav" aria-label="Administration sections">
+  {% for endpoint, label, icon in simple_items %}
+  <a class="nav-item{% if endpoint == simple_current %} nav-item-current{% endif %}"
+     href="{{ url_for(endpoint) }}"{% if endpoint == simple_current %} aria-current="page"{% endif %}>
+    <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon }}"/></svg>
+    <span>{{ label }}</span>
+    {% if endpoint == 'simple.system' and updates_badge %}<span class="nav-update-dot nav-update-dot--{{ updates_badge }}" role="img" title="Updates are available" aria-label="Updates are available"></span>{% endif %}
+  </a>
+  {% endfor %}
+  <span class="nav-separator" aria-hidden="true"></span>
+  <p class="simple-nav-note">Simple mode shows only what is needed to publish a site. Everything else is in the advanced mode.</p>
+</nav>

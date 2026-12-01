@@ -116,7 +116,29 @@ For a non-public/private installation you may run the local installer with
 root/intermediate bundle and its server certificates can be imported from
 `/haproxy/certs`.
 
-## 5. Verify and maintain the installation
+## 5. Publish your first site
+
+Sign in to the administration domain. A new installation opens the panel in
+its **simple mode**: four pages (Sites, Access, Protection, System) and a
+**Publish a site** button. Give the site's address, the address and port of
+the server it runs on in your network, and who may open it (everyone, or only
+people who sign in, optionally with a second factor). The panel checks the
+DNS record and the server, gets the certificate, puts the configuration into
+effect and checks that the site opens; if anything fails, the previous
+configuration comes back by itself.
+
+A new installation also starts with the recommended protection: HTTPS only,
+adaptive protection that blocks attackers, the first-request shield, a
+warning page for a first offence, fair rate limits and safe browser headers.
+The Protection page shows what is on and can also keep visitors to your own
+country.
+
+Every other setting is in the **advanced mode**, switched in the header. The
+choice is kept per administrator; switching changes nothing on the gateway.
+Gateways installed before the simple mode keep the advanced pages until
+someone switches.
+
+## 6. Verify and maintain the installation
 
 Release update from GitHub:
 
