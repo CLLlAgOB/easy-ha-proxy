@@ -953,9 +953,10 @@ func noSharedHAProxyNames(entries []any, label string) error {
 }
 
 var protectedVarsKeys = []string{"admin_authelia_enabled", "admin_domain", "admin_ips_file", "admin_password",
-	"aut_domain", "authelia_enabled", "authelia_extra_domains", "backend_ssl_verify_ca_file", "haproxy_certs_dir", "haproxy_mtls_dir",
-	"haproxy_server_state_file", "haproxy_socket", "haproxy_socket_group", "metrics_export_enabled",
-	"metrics_scrape_sources", "root_domain", "whitelist_geo_file", "whitelist_global_file"}
+	"aut_domain", "authelia_enabled", "authelia_extra_domains", "backend_ssl_verify_ca_file", "export_prometheus",
+	"haproxy_certs_dir", "haproxy_mtls_dir", "haproxy_server_state_file", "haproxy_socket", "haproxy_socket_group",
+	"localpeer", "metrics_export_enabled", "metrics_scrape_sources", "peers_bind", "peers_enabled", "peers_name",
+	"prometheus_port", "root_domain", "whitelist_geo_file", "whitelist_global_file"}
 
 // ValidateProtectedVarsUnchanged is validate_protected_vars_unchanged.
 func ValidateProtectedVarsUnchanged(existing, candidate *Map, allow ...string) error {
@@ -1011,6 +1012,22 @@ func ValidateConfigData(kind string, data *Map) error {
 		}
 		return noSharedHAProxyNames(proxies, "tcp_proxies")
 	case "vars":
+		if v, has := data.Get("admin_allowed_ips"); has && v != nil {
+			if _, ok := asList(v); !ok {
+				return valueErr("admin_allowed_ips must be a list")
+			}
+			if _, err := normalizeAdminAllowedIPs(v); err != nil {
+				return err
+			}
+		}
+		for _, k := range []string{"peers_name", "localpeer"} {
+			if v, has := data.Get(k); has && v != nil {
+				s, ok := v.(string)
+				if !ok || (s != "" && !identifierRe.MatchString(s)) {
+					return valueErr("%s must be a valid HAProxy identifier", k)
+				}
+			}
+		}
 		if v := data.Value("site_defaults"); v != nil {
 			d, ok := asMap(v)
 			if !ok {

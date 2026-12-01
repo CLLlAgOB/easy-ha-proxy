@@ -35,6 +35,8 @@
     "Access key": "Access key",
     "Secret key": "Secret key",
     "Allow a plain http endpoint": "Разрешить endpoint по обычному http",
+    "Allow a private network address": "Разрешить адрес из частной сети",
+    "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage": "S3 endpoint указывает на адрес из частной сети; включайте «Разрешить адрес из частной сети» только для локального хранилища",
     "The upload carries the archive's SHA-256 in its signature, so the storage service refuses a body that does not match it. A successful upload is already proof the far end holds these exact bytes, with no second transfer to check.": "Загрузка несёт SHA-256 архива внутри подписи, поэтому хранилище отвергает тело, которое ей не соответствует. Успешная загрузка уже сама по себе доказывает, что на той стороне лежат ровно эти байты, и второй передачи для проверки не нужно.",
     "Leave a key or secret empty when editing an existing destination to keep the one already stored.": "При редактировании существующего назначения оставьте поле ключа или секрета пустым, чтобы сохранить уже записанный.",
     "the destination name may use a-z, 0-9 and dashes": "в имени назначения допустимы только латинские строчные буквы, цифры и дефис",

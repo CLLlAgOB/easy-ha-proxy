@@ -123,7 +123,16 @@ func decryptBackup(source, destination, password string, allowLegacy bool) error
 	if err := raw.Close(); err != nil {
 		return err
 	}
+	out, err := createPrivate(destination)
+	if err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(destination)
+		return err
+	}
 	if err := runOpenSSLEnc(raw.Name(), destination, password, true); err != nil {
+		_ = os.Remove(destination)
 		return err
 	}
 	return os.Chmod(destination, 0o600)
@@ -131,9 +140,16 @@ func decryptBackup(source, destination, password string, allowLegacy bool) error
 
 // encryptBackup writes source in the authenticated EHP2 format.
 func encryptBackup(source, destination, password string) error {
-	dir, name := filepath.Dir(destination), filepath.Base(destination)
-	raw := filepath.Join(dir, fmt.Sprintf(".%s.raw.%d", name, os.Getpid()))
+	dir := filepath.Dir(destination)
+	rawFile, err := os.CreateTemp(dir, ".backup-raw-*")
+	if err != nil {
+		return err
+	}
+	raw := rawFile.Name()
 	defer os.Remove(raw)
+	if err := rawFile.Close(); err != nil {
+		return err
+	}
 	if err := runOpenSSLEnc(source, raw, password, false); err != nil {
 		return err
 	}

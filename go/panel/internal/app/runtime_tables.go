@@ -637,6 +637,11 @@ func safeRuntimeACL(action, filePath, verb, cidr string) string {
 	return out
 }
 
+const (
+	minWhitelistIPv4Prefix = 8
+	minWhitelistIPv6Prefix = 32
+)
+
 func canonicalCIDR(value string) (string, bool) {
 	text := pyStripSpace(value)
 	if text == "" {
@@ -645,6 +650,13 @@ func canonicalCIDR(value string) (string, bool) {
 	if strings.Contains(text, "/") {
 		p, ok := pyIPNetwork(text)
 		if !ok {
+			return "", false
+		}
+		if p.Addr().Is4() {
+			if p.Bits() < minWhitelistIPv4Prefix {
+				return "", false
+			}
+		} else if p.Bits() < minWhitelistIPv6Prefix {
 			return "", false
 		}
 		return p.String(), true

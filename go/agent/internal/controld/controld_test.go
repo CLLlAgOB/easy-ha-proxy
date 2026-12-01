@@ -60,6 +60,8 @@ frontend fe2
     bind 127.0.0.1:8443 ssl crt /etc/haproxy/certs/site.pem ca-file /etc/haproxy/mtls/clients-ca.pem
     bind /run/haproxy/extra.sock mode 660
     acl whitelist src -f /etc/haproxy/admin.allow
+    http-request set-header X-Tier %[src,map_ip(/etc/haproxy/tiers.map,free)]
+    http-request return errorfile /etc/haproxy/errors/access_granted.http if whitelist
     http-request return status 403 content-type text/html lf-file /etc/haproxy/errors/ban.html if whitelist
 `
 	if err := enforceConfigPolicy([]byte(legit)); err != nil {
@@ -69,10 +71,25 @@ frontend fe2
 		goodConfig + "\nfrontend x\n    http-request return status 200 content-type text/plain file /etc/easy-ha-proxy/daemons.env\n",
 		goodConfig + `    http-response return status 200 content-type "image/x-icon" file /etc/haproxy/errors/custom.ico` + "\n",
 		goodConfig + "\ndefaults\n    errorfile 403 /etc/easy-ha-proxy/daemons.env\n",
+		goodConfig + "\nfrontend x\n    http-request return errorfile /etc/easy-ha-proxy/daemons.env\n",
 		goodConfig + "\nfrontend x\n    bind /etc/cron.d/pwned mode 660\n",
+		goodConfig + "\nfrontend x\n    bind unix@../../etc/cron.d/pwned mode 660\n",
+		goodConfig + "\nfrontend x\n    bind unix@relative.sock mode 660\n",
+		goodConfig + "\nfrontend x\n    bind fd@3\n",
 		goodConfig + "\nfrontend x\n    acl leak src -f /etc/easy-ha-proxy/secrets.yml\n",
 		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl crt /etc/easy-ha-proxy/secrets.yml\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl crt ../../etc/shadow\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl crt-list /etc/easy-ha-proxy/secrets.yml\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl issuers-chain-path /etc/easy-ha-proxy/secrets.yml\n",
 		goodConfig + "\nfrontend x\n    acl escape src -f /etc/haproxy/../../etc/shadow\n",
+		goodConfig + "\nfrontend x\n    http-response set-header X-Leak %[hdr(host),map_str(/etc/shadow)]\n",
+		goodConfig + "\nbackend b\n    \"external-check-command\" /bin/sh\n",
+		goodConfig + "\nbackend b\n    option \"external-check\"\n",
+		goodConfig + "\nfrontend x\n    http-request return status 200 \"lf-file\" \"/etc/shadow\"\n",
+		goodConfig + "\nfrontend x\n    http-request return status 200 lf-file \"\\x2fetc\\x2fshadow\"\n",
+		goodConfig + "\nfrontend x\n    acl leak src -f \"${HOME}/secret\"\n",
+		goodConfig + "\ncrt-store s\n    load crt /etc/shadow\n",
+		strings.Replace(goodConfig, "user haproxy", "user root\n    user haproxy", 1),
 		strings.Replace(goodConfig, "    chroot", "    ca-base /etc/easy-ha-proxy\n    chroot", 1),
 	}
 	for _, cfg := range attacks {

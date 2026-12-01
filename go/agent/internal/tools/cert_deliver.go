@@ -307,6 +307,17 @@ func (o CertDeliverOptions) buildArtefacts(lineage string, record map[string]any
 	if remote == "" {
 		return nil, deliveryErr("remote_path is required")
 	}
+	if len([]rune(remote)) > 512 || certControlCharRe.MatchString(remote) {
+		return nil, deliveryErr("remote path contains control characters")
+	}
+	for _, seg := range strings.FieldsFunc(remote, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return nil, deliveryErr("remote_path may not contain '..'")
+		}
+	}
+	if strings.HasPrefix(remote, "-") {
+		remote = "./" + remote
+	}
 
 	switch format {
 	case "pfx":
@@ -498,7 +509,11 @@ func (o CertDeliverOptions) send(record map[string]any, artefacts []ArtefactPair
 		if len(artefacts) == 1 {
 			destination = artefacts[0].RemotePath
 		} else {
-			destination = strings.TrimRight(recordStr(record, "remote_path", ""), "/") + "/"
+			base := strings.TrimRight(strings.TrimSpace(recordStr(record, "remote_path", "")), "/")
+			if strings.HasPrefix(base, "-") {
+				base = "./" + base
+			}
+			destination = base + "/"
 		}
 		if certControlCharRe.MatchString(destination) {
 			return deliveryErr("remote path contains control characters")

@@ -81,7 +81,7 @@ var RequestFields = map[string]map[string]struct{}{
 	"destination_save": setOf("action", "name", "type", "host", "port", "user", "path",
 		"private_key", "host_key", "keep_daily", "keep_weekly", "keep_monthly",
 		"endpoint", "region", "bucket", "prefix", "access_key", "secret_key",
-		"allow_insecure", "verify", "auth", "password"),
+		"allow_insecure", "allow_private", "verify", "auth", "password"),
 	"destination_delete":  setOf("action", "name"),
 	"destination_test":    setOf("action", "name"),
 	"destination_retrust": setOf("action", "name"),

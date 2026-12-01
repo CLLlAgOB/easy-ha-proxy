@@ -102,6 +102,12 @@ func TestCertDeliverWildcardCoverageAndArtefacts(t *testing.T) {
 	if st, _ := os.Stat(pairs[0].LocalPath); st.Mode().Perm() != 0o644 {
 		t.Fatalf("pem-pair chain mode %v", st.Mode().Perm())
 	}
+	if dashPairs, err := opts.buildArtefacts(lineage, map[string]any{"format": "pem-combined", "remote_path": "-P"}, workdir); err != nil || dashPairs[0].RemotePath != "./-P" {
+		t.Fatalf("leading-dash remote_path not normalized: %+v err=%v", dashPairs, err)
+	}
+	if _, err := opts.buildArtefacts(lineage, map[string]any{"format": "pem-combined", "remote_path": "certs/../etc/shadow"}, workdir); err == nil {
+		t.Fatal("expected '..' in remote_path to be rejected")
+	}
 
 	// The deploy hook passes --lineage "" when certbot sets nothing: not an error.
 	var out, errBuf strings.Builder

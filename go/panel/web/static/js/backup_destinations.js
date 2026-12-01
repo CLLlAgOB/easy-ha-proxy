@@ -127,6 +127,7 @@
     byId("dest-prefix").value = destination.prefix || "";
     byId("dest-access-key").value = destination.access_key || "";
     byId("dest-allow-insecure").checked = Boolean(destination.allow_insecure);
+    byId("dest-allow-private").checked = Boolean(destination.allow_private);
     byId("dest-keep-daily").value = String(destination.keep_daily ?? 7);
     byId("dest-keep-weekly").value = String(destination.keep_weekly ?? 4);
     byId("dest-keep-monthly").value = String(destination.keep_monthly ?? 6);
@@ -217,6 +218,7 @@
       body.prefix = byId("dest-prefix").value.trim();
       body.access_key = byId("dest-access-key").value.trim();
       body.allow_insecure = byId("dest-allow-insecure").checked;
+      body.allow_private = byId("dest-allow-private").checked;
       const secret = byId("dest-secret-key").value;
       if (secret) body.secret_key = secret;
     } else {

@@ -153,39 +153,177 @@ func policyPathUnder(raw string, prefixes ...string) bool {
 // The template serves the host-installed binary icon only for a missing favicon.
 const defaultFaviconResponse = `http-response return status 200 content-type "image/x-icon" file /etc/haproxy/errors/default-favicon.ico hdr Cache-Control "public, max-age=86400" if { var(txn.favicon_req) -m bool } { status 404 }`
 
+var mapConverterPathRe = regexp.MustCompile(`(?i)(?:^|[,\[(\s])map(?:_[a-z0-9]+)*\(([^,)]+)`)
+
+func hasDotDotSegment(raw string) bool {
+	trimmed := strings.TrimPrefix(raw, "unix@")
+	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func hexValByte(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// haproxyPolicyTokens splits a configuration line the same way HAProxy's
+// parse_line unquotes and unescapes words, while rejecting shell/env expansion
+// and quoted or escaped directive names.
+func haproxyPolicyTokens(line string) ([]string, error) {
+	rawFields := pyFields(line)
+	if len(rawFields) > 0 && strings.ContainsAny(rawFields[0], "\"'\\$") {
+		return nil, vErr("HAProxy directive may not be quoted or escaped")
+	}
+	var tokens []string
+	var cur []byte
+	inToken, inSingle, inDouble := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur = append(cur, c)
+			}
+			continue
+		}
+		if !inDouble {
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f' {
+				if inToken {
+					tokens = append(tokens, string(cur))
+					cur = cur[:0]
+					inToken = false
+				}
+				continue
+			}
+			if c == '#' && !inToken {
+				break
+			}
+			if c == '\'' {
+				inSingle = true
+				inToken = true
+				continue
+			}
+		}
+		if c == '"' {
+			inDouble = !inDouble
+			inToken = true
+			continue
+		}
+		if c == '$' && i+1 < len(line) {
+			next := line[i+1]
+			if next == '{' || (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '_' {
+				return nil, vErr("HAProxy environment variable expansion is not allowed")
+			}
+		}
+		if c == '\\' {
+			inToken = true
+			if i+1 >= len(line) {
+				return nil, vErr("unterminated escape in HAProxy configuration")
+			}
+			next := line[i+1]
+			if next == 'x' {
+				if i+3 >= len(line) {
+					return nil, vErr("invalid hex escape in HAProxy configuration")
+				}
+				hi, ok1 := hexValByte(line[i+2])
+				lo, ok2 := hexValByte(line[i+3])
+				if !ok1 || !ok2 {
+					return nil, vErr("invalid hex escape in HAProxy configuration")
+				}
+				decoded := (hi << 4) | lo
+				if decoded == 0 {
+					return nil, vErr("NUL byte is not allowed in HAProxy configuration")
+				}
+				cur = append(cur, decoded)
+				i += 3
+				continue
+			}
+			switch next {
+			case 'r':
+				cur = append(cur, '\r')
+			case 'n':
+				cur = append(cur, '\n')
+			case 't':
+				cur = append(cur, '\t')
+			default:
+				cur = append(cur, next)
+			}
+			i++
+			continue
+		}
+		inToken = true
+		cur = append(cur, c)
+	}
+	if inSingle || inDouble {
+		return nil, vErr("unclosed quote in HAProxy configuration")
+	}
+	if inToken {
+		tokens = append(tokens, string(cur))
+	}
+	return tokens, nil
+}
+
 // policyFilePaths guards file-bearing directives in EVERY section. HAProxy
 // starts as UID 0 and opens files / creates Unix sockets before the chroot and
 // privilege drop, so a path outside the host-owned directories in any section
 // lets a compromised panel container read arbitrary root files (errorfile,
-// acl -f, crt, ca-file, return ... file) or overwrite host files (unix bind).
-func policyFilePaths(token string, parts []string) error {
-	// No path argument may climb out with "..".
+// acl -f, crt, ca-file, map, return ... file) or overwrite host files (unix bind).
+func policyFilePaths(token string, parts []string, rawLine string) error {
+	// No path argument or converter argument may climb out with "..".
 	for _, p := range parts[1:] {
-		if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "unix@/") {
-			for _, part := range pyPathParts(strings.TrimPrefix(p, "unix@")) {
-				if part == ".." {
-					return vErr("HAProxy file path may not contain '..'")
-				}
+		if (strings.HasPrefix(p, "/") || strings.HasPrefix(p, "unix@") || strings.Contains(p, "../") || strings.HasSuffix(p, "/..") || p == "..") && hasDotDotSegment(p) {
+			return vErr("HAProxy file path may not contain '..'")
+		}
+		for _, m := range mapConverterPathRe.FindAllStringSubmatch(p, -1) {
+			mapPath := strings.TrimSpace(m[1])
+			if !policyPathUnder(mapPath, "/etc/haproxy/") {
+				return vErr("HAProxy map file must stay under /etc/haproxy")
 			}
 		}
 	}
 	switch token {
 	case "errorfile":
-		if len(parts) >= 3 && !policyPathUnder(parts[2], "/etc/haproxy/") {
+		if len(parts) < 3 || !policyPathUnder(parts[2], "/etc/haproxy/") {
 			return vErr("HAProxy errorfile must stay under /etc/haproxy")
 		}
 	case "ca-base", "crt-base":
-		if len(parts) >= 2 && strings.HasPrefix(parts[1], "/") &&
+		if len(parts) < 2 || hasDotDotSegment(parts[1]) ||
 			!policyPathUnder(parts[1], "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
 			return vErr("HAProxy %s must stay under /etc/haproxy or /etc/ssl", token)
+		}
+	case "server-state-base", "server-state-file":
+		if len(parts) != 2 || !policyPathUnder(parts[1], "/var/lib/haproxy/") {
+			return vErr("HAProxy server state file must stay under /var/lib/haproxy")
 		}
 	case "bind":
 		// Only the bind address can be a Unix socket; crt/ca-file options are
 		// file paths checked by the embedded-keyword scan below.
 		if len(parts) >= 2 {
 			addr := parts[1]
-			if strings.HasPrefix(addr, "/") || strings.HasPrefix(addr, "unix@") {
-				if !policyPathUnder(strings.TrimPrefix(addr, "unix@"), "/run/haproxy/") {
+			lowerAddr := strings.ToLower(addr)
+			if strings.HasPrefix(lowerAddr, "abns@") || strings.HasPrefix(lowerAddr, "abnsz@") ||
+				strings.HasPrefix(lowerAddr, "fd@") || strings.HasPrefix(lowerAddr, "sockpair@") {
+				return vErr("HAProxy bind address family is not allowed")
+			}
+			if strings.HasPrefix(addr, "/") || strings.HasPrefix(lowerAddr, "unix@") {
+				sockPath := addr
+				if strings.HasPrefix(lowerAddr, "unix@") {
+					sockPath = addr[len("unix@"):]
+				}
+				if !policyPathUnder(sockPath, "/run/haproxy/") {
 					return vErr("HAProxy unix bind socket must stay under /run/haproxy")
 				}
 			}
@@ -194,23 +332,44 @@ func policyFilePaths(token string, parts []string) error {
 	// File-bearing keywords also appear as options inside bind/server/
 	// default-server/acl/return lines, not only as the leading directive.
 	for i, p := range parts {
-		switch p {
-		case "crt", "ca-file", "crl-file":
-			if i+1 < len(parts) && strings.HasPrefix(parts[i+1], "/") &&
-				!policyPathUnder(parts[i+1], "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
-				return vErr("HAProxy %s must stay under /etc/haproxy or /etc/ssl", p)
+		lp := strings.ToLower(p)
+		switch lp {
+		case "crt", "ca-file", "crl-file", "issuers-chain-path":
+			if i+1 >= len(parts) {
+				return vErr("HAProxy %s requires a path", lp)
+			}
+			arg := parts[i+1]
+			if hasDotDotSegment(arg) {
+				return vErr("HAProxy file path may not contain '..'")
+			}
+			if strings.HasPrefix(arg, "@") {
+				if arg != "@system-ca" {
+					return vErr("HAProxy %s virtual store '%s' is not allowed", lp, arg)
+				}
+			} else if strings.HasPrefix(arg, "/") &&
+				!policyPathUnder(arg, "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
+				return vErr("HAProxy %s must stay under /etc/haproxy or /etc/ssl", lp)
+			}
+		case "crt-list":
+			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
+				return vErr("HAProxy crt-list must stay under /etc/haproxy")
 			}
 		case "-f":
-			if i+1 < len(parts) && !policyPathUnder(parts[i+1], "/etc/haproxy/") {
+			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
 				return vErr("HAProxy acl file must stay under /etc/haproxy")
+			}
+		case "errorfile":
+			if i > 0 && (i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/")) {
+				return vErr("HAProxy errorfile must stay under /etc/haproxy")
 			}
 		case "file":
 			// Limit raw file responses to the template's fixed favicon rule.
-			if (token == "http-request" || token == "http-response") && strings.Join(parts, " ") != defaultFaviconResponse {
+			if (token == "http-request" || token == "http-response" || token == "http-after-response") &&
+				strings.Join(pyFields(rawLine), " ") != defaultFaviconResponse {
 				return vErr("HAProxy %s ... file is not allowed", token)
 			}
 		case "lf-file":
-			if i+1 < len(parts) && !policyPathUnder(parts[i+1], "/etc/haproxy/") {
+			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
 				return vErr("HAProxy lf-file must stay under /etc/haproxy")
 			}
 		}
@@ -227,14 +386,14 @@ var (
 	policyForbidden = map[string]bool{"program": true, "pidfile": true, "module-load": true, "setuid": true, "setgid": true,
 		"uid": true, "gid": true, "external-check": true, "external-check-path": true, "external-check-command": true,
 		"lua-load-per-thread": true, "setenv": true, "presetenv": true, "ssl-engine": true, "insecure-fork-wanted": true,
-		"insecure-setuid-wanted": true}
+		"insecure-setuid-wanted": true, "crt-store": true, "fcgi-app": true}
 	policySections = map[string]bool{"defaults": true, "frontend": true, "backend": true, "listen": true, "resolvers": true,
 		"mailers": true, "peers": true, "userlist": true, "cache": true, "program": true, "ring": true, "log-forward": true,
 		"fcgi-app": true, "crt-store": true, "traces": true, "http-errors": true, "acme": true}
 	policyAllowedGlobal = map[string]bool{"log": true, "nbthread": true, "maxconn": true, "chroot": true, "stats": true,
 		"user": true, "group": true, "daemon": true, "ca-base": true, "crt-base": true, "ssl-default-bind-ciphersuites": true,
 		"ssl-default-bind-ciphers": true, "ssl-default-bind-options": true, "localpeer": true, "lua-prepend-path": true,
-		"lua-load": true, "server-state-file": true}
+		"lua-load": true, "server-state-file": true, "server-state-base": true}
 	policyCompatBlocks = map[string]string{".if version_atleast(3.1)": "tune.lua.bool-sample-conversion normal",
 		".if version_atleast(2.8)":    "tune.stick-counters 4",
 		".if !feature(OPENSSL_AWSLC)": "tune.ssl.default-dh-param 2048"}
@@ -263,6 +422,7 @@ func enforceConfigPolicy(raw []byte) error {
 	}
 	inGlobal, inHTTPS, sawGlobal := false, false, false
 	required := map[string]bool{"user": false, "group": false, "chroot": false}
+	seenPrivDrop := map[string]bool{}
 	conditionalBody, conditionalOpen, bodySeen := "", false, false
 	var rateRule *regexp.Regexp
 	for _, rawLine := range unfoldHAProxyLines(string(raw)) {
@@ -270,7 +430,13 @@ func enforceConfigPolicy(raw []byte) error {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		parts := pyFields(line)
+		parts, err := haproxyPolicyTokens(line)
+		if err != nil {
+			return err
+		}
+		if len(parts) == 0 {
+			continue
+		}
 		token := strings.ToLower(parts[0])
 		if conditionalOpen {
 			if !startsWithSpace(rawLine) {
@@ -306,7 +472,7 @@ func enforceConfigPolicy(raw []byte) error {
 		if token == "option" && len(parts) >= 2 && strings.ToLower(parts[1]) == "external-check" {
 			return vErr("HAProxy directive 'option external-check' is not allowed")
 		}
-		if err := policyFilePaths(token, parts); err != nil {
+		if err := policyFilePaths(token, parts, line); err != nil {
 			return err
 		}
 		if token == "global" {
@@ -329,11 +495,14 @@ func enforceConfigPolicy(raw []byte) error {
 		}
 		switch {
 		case token == "user":
-			required["user"] = len(parts) == 2 && parts[1] == "haproxy"
+			required["user"] = !seenPrivDrop["user"] && len(parts) == 2 && parts[1] == "haproxy"
+			seenPrivDrop["user"] = true
 		case token == "group":
-			required["group"] = len(parts) == 2 && parts[1] == "haproxy"
+			required["group"] = !seenPrivDrop["group"] && len(parts) == 2 && parts[1] == "haproxy"
+			seenPrivDrop["group"] = true
 		case token == "chroot":
-			required["chroot"] = len(parts) == 2 && parts[1] == "/var/lib/haproxy"
+			required["chroot"] = !seenPrivDrop["chroot"] && len(parts) == 2 && parts[1] == "/var/lib/haproxy"
+			seenPrivDrop["chroot"] = true
 		case token == "stats" && len(parts) >= 2 && strings.ToLower(parts[1]) == "socket":
 			if len(parts) < 3 || !normalizedPrefixPath(parts[2], "/run/haproxy/") {
 				return vErr("HAProxy stats socket must stay under /run/haproxy")

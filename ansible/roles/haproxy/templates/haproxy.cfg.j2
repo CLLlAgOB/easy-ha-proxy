@@ -1603,14 +1603,14 @@ backend be_maintenance
 backend be_stats
     # display-name: statistics
     # Only the admin host routes here, and only once its own check has let
-    # the request through (Authelia, or the stats password).
+    # the request through (Authelia, or the stats password). Keep the built-in
+    # stats page read-only: HAProxy's stats forms carry no CSRF token and do
+    # not distinguish regular admins from superadmins; server state changes go
+    # through the panel's CSRF-protected, audited superadmin API instead.
     mode http
     stats enable
     stats uri /stats
     stats refresh 30s
-{% if admin_authelia_enabled or admin_password %}
-    stats admin if TRUE
-{% endif %}
 {% endif %}
 
 {% if export_prometheus | default(false) %}

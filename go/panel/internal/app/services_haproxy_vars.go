@@ -484,7 +484,7 @@ func atomicWriteKeepMode(path string, content []byte) error {
 	return nil
 }
 
-func saveWithRevision(op *Op, content []byte, expected any) (*Map, error) {
+func saveWithRevision(op *Op, content []byte, expected any, clientIP ...string) (*Map, error) {
 	if pending, msg := ConfigTransactionIsPending(op); pending {
 		return newMap("ok", false, "pending", true, "error", msg), nil
 	}
@@ -513,6 +513,11 @@ func saveWithRevision(op *Op, content []byte, expected any) (*Map, error) {
 		var candidate *Map
 		if candidate, err = parseVars(content); err == nil {
 			err = ValidateProtectedVarsUnchanged(existing, candidate)
+			if err == nil && len(clientIP) > 0 && clientIP[0] != "" &&
+				(!pyEqual(existing.Value("admin_ips_enabled"), candidate.Value("admin_ips_enabled")) ||
+					!pyEqual(existing.Value("admin_allowed_ips"), candidate.Value("admin_allowed_ips"))) {
+				err = ValidateAdminAccessForClient(candidate, clientIP[0])
+			}
 		}
 	}
 	if err != nil {
@@ -606,12 +611,12 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 }
 
 // SaveRawVars is save_raw_vars.
-func SaveRawVars(op *Op, content any, expected any) (*Map, error) {
+func SaveRawVars(op *Op, content any, expected any, clientIP ...string) (*Map, error) {
 	s, ok := content.(string)
 	if !ok {
 		return newMap("ok", false, "error", "The YAML content must be text"), nil
 	}
-	return saveWithRevision(op, []byte(s), expected)
+	return saveWithRevision(op, []byte(s), expected, clientIP...)
 }
 
 // GetACMEEmail is get_acme_email.

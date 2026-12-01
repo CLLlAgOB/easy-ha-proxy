@@ -57,7 +57,11 @@ var superadminPrefixes = []string{
 }
 
 var superadminExact = map[string]struct{}{
-	"/api/health/control": {},
+	"/api/health/control":      {},
+	"/api/monitoring/live/ban": {},
+	"/api/unban":               {},
+	"/api/whitelist":           {},
+	"/api/whitelist-global":    {},
 }
 
 var jsonAPIPrefixes = []string{

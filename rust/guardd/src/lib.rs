@@ -133,6 +133,11 @@ mod tests {
         assert_eq!(sigs.classify_query("/x?a=;id"), "shell-chaining");
 
         assert_eq!(classify_raw_path("/../../etc/passwd"), "path-traversal");
+        assert_eq!(
+            classify_raw_path("/%25252e%25252e/%25252e%25252e/etc/passwd"),
+            "path-traversal"
+        );
+        assert_eq!(classify_raw_path("/..%5c..%5cetc/passwd"), "path-traversal");
         assert_eq!(classify_raw_path("/a/../b"), "");
 
         let flags = sigs.observation_flags("/v1.41/containers/json?id=1%27+UNION+SELECT+1--");
@@ -141,6 +146,8 @@ mod tests {
 
         let enc = sigs.observation_flags("/%252eenv");
         assert!(enc.contains(&"observe:encoded-sensitive-path"));
+        let enc_triple = sigs.observation_flags("/%25252eenv");
+        assert!(enc_triple.contains(&"observe:encoded-sensitive-path"));
 
         assert_eq!(
             sigs.classify_user_agent("sqlmap/1.7"),

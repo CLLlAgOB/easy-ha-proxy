@@ -40,7 +40,7 @@ var (
 	}
 	destinationKeys = []string{"type", "host", "user", "path", "port", "private_key", "host_key", "keep_daily",
 		"keep_weekly", "keep_monthly", "endpoint", "region", "bucket", "prefix", "access_key", "secret_key",
-		"allow_insecure", "verify", "auth", "password"}
+		"allow_insecure", "allow_private", "verify", "auth", "password"}
 )
 
 func backupExchangeRoot() string {

@@ -6,6 +6,7 @@ product="easy-ha-proxy"
 branch="${EASY_HA_PROXY_BRANCH:-main}"
 raw_base="${EASY_HA_PROXY_RAW_BASE:-https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/${branch}}"
 temporary_components=()
+temporary_dirs=()
 component=""
 inventory_candidates=()
 input_fd=0
@@ -68,6 +69,9 @@ cleanup() {
   local path
   for path in "${temporary_components[@]}"; do
     rm -f "${path}"
+  done
+  for path in "${temporary_dirs[@]}"; do
+    [[ -n "${path}" && -d "${path}" ]] && rm -rf -- "${path}"
   done
 }
 trap cleanup EXIT
@@ -133,7 +137,10 @@ prepare_legacy_config() {
       die "Controller source files not found under ${controller_dir}."
     # shellcheck source=installer/agent-fetch.sh
     source "${controller_dir}/installer/agent-fetch.sh"
-    preparer="$(mktemp -d)/easy-ha-proxy-agent"
+    local scratch_dir=""
+    scratch_dir="$(mktemp -d -t "easy-ha-proxy-agent.XXXXXX")"
+    temporary_dirs+=("${scratch_dir}")
+    preparer="${scratch_dir}/easy-ha-proxy-agent"
     easy_ha_proxy_fetch_agent "${controller_dir}" "${preparer}" ||
       die "The host agent could not be fetched."
   fi
