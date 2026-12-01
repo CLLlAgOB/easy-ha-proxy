@@ -327,7 +327,10 @@ func TestScheduleAndKeepLocal(t *testing.T) {
 }
 
 func TestRemoteHelpers(t *testing.T) {
-	for in, want := range map[string]string{"": ".", "./": ".", "/": "/", "a//b/./c/": "a/b/c", "/srv//x": "/srv/x"} {
+	for in, want := range map[string]string{
+		"": ".", "./": ".", "/": "/", "a//b/./c/": "a/b/c", "/srv//x": "/srv/x",
+		"-r": "./-r", "-P/backups": "./-P/backups",
+	} {
 		got, err := normalizeRemoteDir(in)
 		if err != nil || got != want {
 			t.Fatalf("normalize %q: %q %v", in, got, err)
@@ -335,6 +338,15 @@ func TestRemoteHelpers(t *testing.T) {
 	}
 	if _, err := normalizeRemoteDir("a/../b"); err == nil {
 		t.Fatal("dotdot accepted")
+	}
+	if line, err := batchLine("ls -1", "-l"); err != nil || line != "ls -1 \"./-l\"\n" {
+		t.Fatalf("batchLine leading dash: %q %v", line, err)
+	}
+	if got := sftpRemoteTarget("bk", "2001:db8::1"); got != "bk@[2001:db8::1]" {
+		t.Fatalf("sftpRemoteTarget IPv6 = %q", got)
+	}
+	if got := sftpRemoteTarget("bk", "198.51.100.10"); got != "bk@198.51.100.10" {
+		t.Fatalf("sftpRemoteTarget IPv4 = %q", got)
 	}
 	if q, _ := remoteQuote(`a "b"\c`); q != `"a \"b\"\\c"` {
 		t.Fatalf("quote: %s", q)
@@ -344,6 +356,40 @@ func TestRemoteHelpers(t *testing.T) {
 	}
 	if s3Quote("a b/ü~", true) != "a%20b/%C3%BC~" || s3Quote("a/b", false) != "a%2Fb" {
 		t.Fatal("s3 quote")
+	}
+}
+
+func TestS3EndpointPolicyAndErrorSanitization(t *testing.T) {
+	// Cloud metadata, loopback, link-local and NAT64 are always blocked, even with allowPrivate=true.
+	for _, alwaysBad := range []string{
+		"127.0.0.1", "169.254.169.254", "100.100.100.200", "100.64.0.1",
+		"0.0.0.0", "240.0.0.1", "::1", "fe80::1", "fd00:ec2::254", "64:ff9b::a9fe:a9fe",
+	} {
+		for _, allowPrivate := range []bool{false, true} {
+			if err := validateS3EndpointHost(alwaysBad, allowPrivate); err == nil {
+				t.Errorf("expected %s (allowPrivate=%v) to be blocked", alwaysBad, allowPrivate)
+			}
+		}
+	}
+	// RFC 1918 and non-IMDS ULA are blocked by default, and permitted only when allowPrivate=true.
+	for _, priv := range []string{"10.0.0.5", "172.16.10.2", "192.168.1.20", "fd12:3456:789a::1"} {
+		if err := validateS3EndpointHost(priv, false); err == nil {
+			t.Errorf("expected private host %s to be blocked when allowPrivate=false", priv)
+		}
+		if err := validateS3EndpointHost(priv, true); err != nil {
+			t.Errorf("expected private host %s to be allowed when allowPrivate=true, got %v", priv, err)
+		}
+	}
+	// Public routable addresses work without allowPrivate.
+	if err := validateS3EndpointHost("93.184.216.34", false); err != nil {
+		t.Errorf("unexpected error on public IP: %v", err)
+	}
+	// Upstream S3 error detail extracts only S3 <Code> and never echoes arbitrary response bodies.
+	if got := s3UpstreamFailureDetail([]byte("<Error><Code>AccessDenied</Code><Message>secret</Message></Error>")); got != "AccessDenied" {
+		t.Errorf("s3UpstreamFailureDetail XML = %q, want AccessDenied", got)
+	}
+	if got := s3UpstreamFailureDetail([]byte("SENSITIVE_INTERNAL_METADATA_TOKEN")); got != "rejected by storage endpoint" {
+		t.Errorf("s3UpstreamFailureDetail leaked body: %q", got)
 	}
 }
 

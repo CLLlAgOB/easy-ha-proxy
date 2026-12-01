@@ -55,6 +55,10 @@ func (a *App) registerRuntimeTables() {
 
 	a.Handle("routes.api_unban", func(c *Ctx) error {
 		ip := pyStripSpace(c.FormStr("ip"))
+		if !c.Superadmin() {
+			c.RecordRequest("ban.lift", AuditEntry{ObjectType: "ip", ObjectID: truncRunes(ip, 64), Result: auditResultDenied, Detail: "superadmin required"})
+			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+		}
 		if ip == "" {
 			return c.textResponse("IP is required", 400)
 		}
@@ -74,6 +78,10 @@ func (a *App) registerRuntimeTables() {
 		}
 		return func(c *Ctx) error {
 			ip := pyStripSpace(c.FormStr("ip"))
+			if !c.Superadmin() {
+				c.RecordRequest("whitelist.add", AuditEntry{ObjectType: "ip", ObjectID: truncRunes(ip, 64), Result: auditResultDenied, Summary: "scope: " + scope, Detail: "superadmin required"})
+				return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			}
 			if ip == "" {
 				return c.textResponse("IP is required", 400)
 			}

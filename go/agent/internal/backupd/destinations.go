@@ -35,6 +35,7 @@ var (
 	accessKeyRe       = regexp.MustCompile(`^[A-Za-z0-9/+=_-]{3,128}$`)
 	remoteDateRe      = regexp.MustCompile(`^` + regexp.QuoteMeta(remotePrefix) + `(\d{4})(\d{2})(\d{2})`)
 	s3KeyRe           = regexp.MustCompile(`<Key>([^<]+)</Key>`)
+	s3ErrorCodeRe     = regexp.MustCompile(`<Code>([A-Za-z0-9._-]{1,64})</Code>`)
 	shlexSafeRe       = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 )
 
@@ -379,7 +380,7 @@ func (d *Daemon) publicDestination(record map[string]any) map[string]any {
 		"endpoint":              getOr(record, "endpoint", ""), "region": getOr(record, "region", ""),
 		"bucket": getOr(record, "bucket", ""), "prefix": getOr(record, "prefix", ""),
 		"access_key": getOr(record, "access_key", ""), "has_secret": truthy(record["secret_installed"]),
-		"allow_insecure": truthy(record["allow_insecure"]),
+		"allow_insecure": truthy(record["allow_insecure"]), "allow_private": truthy(record["allow_private"]),
 		"keep_daily":     getOr(record, "keep_daily", 7), "keep_weekly": getOr(record, "keep_weekly", 4),
 		"keep_monthly": getOr(record, "keep_monthly", 6), "updated_at": getOr(record, "updated_at", ""),
 	}
@@ -565,24 +566,41 @@ func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
 	return map[string]any{"ok": true, "destination": d.publicDestination(record)}, nil
 }
 
-// Python ipaddress.is_reserved for IPv6.
+// Python ipaddress.is_reserved for IPv6 plus NAT64, documentation and site-local ranges.
 var ipv6Reserved = func() []*net.IPNet {
 	out := []*net.IPNet{}
-	for _, cidr := range []string{"::/8", "100::/8", "200::/7", "400::/6", "800::/5", "1000::/4",
+	for _, cidr := range []string{"::/8", "64:ff9b::/96", "64:ff9b:1::/48", "100::/8", "200::/7",
+		"400::/6", "800::/5", "1000::/4", "2001::/23", "2001:db8::/32", "2002::/16",
 		"4000::/3", "6000::/3", "8000::/3", "a000::/3", "c000::/3", "e000::/4", "f000::/5",
-		"f800::/6", "fe00::/9"} {
+		"f800::/6", "fe00::/9", "fec0::/10"} {
 		_, n, _ := net.ParseCIDR(cidr)
 		out = append(out, n)
 	}
 	return out
 }()
 
-func forbiddenS3IP(ip net.IP) bool {
-	if v4 := ip.To4(); v4 != nil {
-		return v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() ||
-			v4.IsMulticast() || v4.IsUnspecified() || v4[0] >= 240
+var (
+	ipv4SharedSpace = func() *net.IPNet { _, n, _ := net.ParseCIDR("100.64.0.0/10"); return n }()
+	awsIPv6IMDS     = net.ParseIP("fd00:ec2::254")
+)
+
+func forbiddenS3IP(ip net.IP, allowPrivate bool) bool {
+	if ip == nil {
+		return true
 	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	if v4 := ip.To4(); v4 != nil {
+		if v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() ||
+			v4.IsMulticast() || v4.IsUnspecified() || v4[0] == 0 || v4[0] >= 240 ||
+			ipv4SharedSpace.Contains(v4) {
+			return true
+		}
+		if !allowPrivate && v4.IsPrivate() {
+			return true
+		}
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(awsIPv6IMDS) {
 		return true
 	}
 	for _, n := range ipv6Reserved {
@@ -590,10 +608,13 @@ func forbiddenS3IP(ip net.IP) bool {
 			return true
 		}
 	}
+	if !allowPrivate && ip.IsPrivate() {
+		return true
+	}
 	return false
 }
 
-func validateS3EndpointHost(hostname string) error {
+func validateS3EndpointHost(hostname string, allowPrivate bool) error {
 	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(hostname)), ".")
 	if host == "" || len([]rune(host)) > 253 {
 		return bErr("invalid", "the endpoint host is not valid")
@@ -606,14 +627,17 @@ func validateS3EndpointHost(hostname string) error {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return bErr("invalid", "the S3 endpoint cannot target localhost")
 	}
-	if ip := net.ParseIP(host); ip != nil && forbiddenS3IP(ip) {
+	if ip := net.ParseIP(host); ip != nil && forbiddenS3IP(ip, allowPrivate) {
+		if !allowPrivate && ip.IsPrivate() && !ip.Equal(awsIPv6IMDS) {
+			return bErr("invalid", "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage")
+		}
 		return bErr("invalid", "the S3 endpoint resolves to a forbidden address")
 	}
 	return nil
 }
 
-func resolveS3Address(ctx context.Context, hostname string) (string, error) {
-	if err := validateS3EndpointHost(hostname); err != nil {
+func resolveS3Address(ctx context.Context, hostname string, allowPrivate bool) (string, error) {
+	if err := validateS3EndpointHost(hostname, allowPrivate); err != nil {
 		return "", err
 	}
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
@@ -622,7 +646,10 @@ func resolveS3Address(ctx context.Context, hostname string) (string, error) {
 	}
 	selected := ""
 	for _, a := range addrs {
-		if forbiddenS3IP(a.IP) {
+		if forbiddenS3IP(a.IP, allowPrivate) {
+			if !allowPrivate && a.IP.IsPrivate() && !a.IP.Equal(awsIPv6IMDS) {
+				return "", bErr("invalid", "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage")
+			}
 			return "", bErr("invalid", "the S3 endpoint resolves to a forbidden address")
 		}
 		if selected == "" {
@@ -656,7 +683,11 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 			return nil, bErr("invalid", "the endpoint port is out of range")
 		}
 	}
-	if err := validateS3EndpointHost(parsed.Hostname()); err != nil {
+	allowPrivate := truthy(existing["allow_private"])
+	if rawAllowPrivate, has := req["allow_private"]; has {
+		allowPrivate = truthy(rawAllowPrivate)
+	}
+	if err := validateS3EndpointHost(parsed.Hostname(), allowPrivate); err != nil {
 		return nil, err
 	}
 	allowInsecure := truthy(req["allow_insecure"])
@@ -706,7 +737,8 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 	record := map[string]any{
 		"name": name, "type": "s3", "endpoint": endpoint, "region": region, "bucket": bucket,
 		"prefix": prefix, "access_key": accessKey, "secret_installed": true,
-		"allow_insecure": allowInsecure, "keep_daily": keepDaily, "keep_weekly": keepWeekly,
+		"allow_insecure": allowInsecure, "allow_private": allowPrivate,
+		"keep_daily": keepDaily, "keep_weekly": keepWeekly,
 		"keep_monthly": keepMonthly, "verify": verify, "updated_at": utcNow(),
 	}
 	if err := d.atomicJSON(pathTarget, record, 0o600); err != nil {
@@ -733,12 +765,19 @@ func (d *Daemon) deleteDestination(req map[string]any) (map[string]any, error) {
 	return map[string]any{"ok": true, "deleted": removed}, nil
 }
 
-func (d *Daemon) sftpBaseCommand(record map[string]any, binary string) ([]string, error) {
+func sftpRemoteTarget(user, address string) string {
+	if strings.ContainsRune(address, ':') {
+		return user + "@[" + address + "]"
+	}
+	return user + "@" + address
+}
+
+func (d *Daemon) sftpBaseCommand(record map[string]any, binary string) ([]string, string, error) {
 	name := pyStr(record["name"])
 	host, port := pyStr(record["host"]), intOr(record["port"], 22)
 	address, err := netpolicy.ResolveSSHHost(host)
 	if err != nil {
-		return nil, bErr("invalid", "%v", err)
+		return nil, "", bErr("invalid", "%v", err)
 	}
 	cmd := append([]string{binary}, netpolicy.SSHOptions(address, netpolicy.SSHKnownHost(host, port))...)
 	cmd = append(cmd,
@@ -758,7 +797,7 @@ func (d *Daemon) sftpBaseCommand(record map[string]any, binary string) ([]string
 	if strings.HasSuffix(binary, "sftp") {
 		flag = "-P"
 	}
-	return append(cmd, flag, strconv.FormatInt(port, 10)), nil
+	return append(cmd, flag, strconv.FormatInt(port, 10)), address, nil
 }
 
 func (d *Daemon) askpassPath() string { return filepath.Join(d.Opts.DestinationsDir, ".askpass") }
@@ -819,11 +858,11 @@ func (d *Daemon) runSFTP(record map[string]any, batch string) (procResult, error
 	if err != nil {
 		return procResult{}, err
 	}
-	argv, err := d.sftpBaseCommand(record, "/usr/bin/sftp")
+	argv, address, err := d.sftpBaseCommand(record, "/usr/bin/sftp")
 	if err != nil {
 		return procResult{}, err
 	}
-	argv = append(argv, "-b", "-", "--", pyStr(record["user"])+"@"+pyStr(record["host"]))
+	argv = append(argv, "-b", "-", "--", sftpRemoteTarget(pyStr(record["user"]), address))
 	rc, out, errb, err := runCapture(time.Duration(d.Opts.SFTPTimeoutSeconds)*time.Second, []byte(batch), env, argv[0], argv[1:]...)
 	if err != nil {
 		return procResult{}, err
@@ -836,11 +875,11 @@ func (d *Daemon) runSSH(record map[string]any, remote []string) (procResult, err
 	if err != nil {
 		return procResult{}, err
 	}
-	argv, err := d.sftpBaseCommand(record, "/usr/bin/ssh")
+	argv, address, err := d.sftpBaseCommand(record, "/usr/bin/ssh")
 	if err != nil {
 		return procResult{}, err
 	}
-	argv = append(argv, "--", pyStr(record["user"])+"@"+pyStr(record["host"]))
+	argv = append(argv, "--", pyStr(record["user"])+"@"+address)
 	argv = append(argv, remote...)
 	rc, out, errb, err := runCapture(time.Duration(d.Opts.SFTPTimeoutSeconds)*time.Second, []byte{}, env, argv[0], argv[1:]...)
 	if err != nil {
@@ -911,11 +950,17 @@ func normalizeRemoteDir(value any) (string, error) {
 	if joined == "" {
 		return ".", nil
 	}
+	if strings.HasPrefix(joined, "-") {
+		return "./" + joined, nil
+	}
 	return joined, nil
 }
 
 func remoteJoin(directory, name string) string {
 	if directory == "" || directory == "." {
+		if strings.HasPrefix(name, "-") {
+			return "./" + name
+		}
 		return name
 	}
 	return strings.TrimRight(directory, "/") + "/" + name
@@ -931,10 +976,14 @@ func remoteQuote(value string) (string, error) {
 }
 
 // batch builds an sftp batch from format lines whose %q-style slots are
-// remote-quoted paths.
+// remote-quoted paths. Leading-dash relative paths are prefixed with "./" so
+// OpenSSH sftp's internal getopt cannot parse them as command flags.
 func batchLine(cmd string, paths ...string) (string, error) {
 	out := []string{cmd}
 	for _, p := range paths {
+		if strings.HasPrefix(p, "-") {
+			p = "./" + p
+		}
 		q, err := remoteQuote(p)
 		if err != nil {
 			return "", err
@@ -1201,7 +1250,8 @@ func (d *Daemon) s3Request(record map[string]any, method, key string, query map[
 	if endpoint.User != nil {
 		return 0, nil, bErr("invalid", "the endpoint URL must not include credentials")
 	}
-	if err := validateS3EndpointHost(endpoint.Hostname()); err != nil {
+	allowPrivate := truthy(record["allow_private"])
+	if err := validateS3EndpointHost(endpoint.Hostname(), allowPrivate); err != nil {
 		return 0, nil, err
 	}
 	if endpoint.Scheme == "http" && !truthy(record["allow_insecure"]) {
@@ -1252,7 +1302,7 @@ func (d *Daemon) s3Request(record map[string]any, method, key string, query map[
 	transport := &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			pinned, err := resolveS3Address(ctx, endpoint.Hostname())
+			pinned, err := resolveS3Address(ctx, endpoint.Hostname(), allowPrivate)
 			if err != nil {
 				return nil, err
 			}
@@ -1325,6 +1375,13 @@ func (d *Daemon) s3Listing(record map[string]any) ([]string, error) {
 	return archiveNamesFrom(rows), nil
 }
 
+func s3UpstreamFailureDetail(body []byte) string {
+	if m := s3ErrorCodeRe.FindSubmatch(body); m != nil {
+		return string(m[1])
+	}
+	return "rejected by storage endpoint"
+}
+
 func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected string) (map[string]any, error) {
 	f, err := os.Open(archive)
 	if err != nil {
@@ -1343,7 +1400,8 @@ func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected s
 	}
 	if status != 200 && status != 201 {
 		detail := truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(body), "�")), 400)
-		return nil, bErr("upstream", "the upload failed (%d): %s", status, detail)
+		_ = detail
+		return nil, bErr("upstream", "the upload failed (%d): %s", status, s3UpstreamFailureDetail(body))
 	}
 	payload := remoteChecksumBody(expected, remoteName)
 	sum := sha256.Sum256(payload)
@@ -1356,7 +1414,8 @@ func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected s
 	// not reported as verified.
 	if status != 200 && status != 201 {
 		detail := truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(body), "�")), 400)
-		return nil, bErr("upstream", "the checksum upload failed (%d): %s", status, detail)
+		_ = detail
+		return nil, bErr("upstream", "the checksum upload failed (%d): %s", status, s3UpstreamFailureDetail(body))
 	}
 	return map[string]any{"bytes": size, "verified": true, "verified_by": "signed-put"}, nil
 }

@@ -73,8 +73,16 @@ func TestBoundaryProxySecretAndRBAC(t *testing.T) {
 		t.Fatalf("expected 200 for metrics scrape identity on /metrics, got %d", rec.Code)
 	}
 
-	// Regular admin blocked from superadmin prefix /api/haproxy/ and exact /api/health/control.
-	for _, path := range []string{"/api/haproxy/backends", "/api/health/control", "/system/backups/api/list"} {
+	// Regular admin blocked from superadmin prefix /api/haproxy/ and exact mutating endpoints.
+	for _, path := range []string{
+		"/api/haproxy/backends",
+		"/api/health/control",
+		"/api/whitelist",
+		"/api/whitelist-global",
+		"/api/unban",
+		"/api/monitoring/live/ban",
+		"/system/backups/api/list",
+	} {
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set(ProxySecretHeader, "top-secret")
 		req.Header.Set("Remote-User", "alice")

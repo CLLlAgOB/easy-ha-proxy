@@ -55,3 +55,12 @@ func TestProxySecretHeaderIsValidWithoutSystemdEnvironment(t *testing.T) {
 	mustContain(t, haproxyTemplate, "%[env(HAPROXY_ADMIN_PROXY_SECRET)]", "haproxy.cfg.j2")
 	mustContain(t, adminEnvironment, "HAPROXY_ADMIN_PROXY_SECRET={{ haproxy_admin_proxy_secret", "haproxy-admin.env.j2")
 }
+
+func TestHAProxyStatsBackendStaysReadOnly(t *testing.T) {
+	// Built-in HAProxy stats admin forms carry no CSRF token and do not check
+	// the superadmin role, so mutations must go through the Go panel instead.
+	haproxyTemplate := read(t, "ansible/roles/haproxy/templates/haproxy.cfg.j2")
+	if strings.Contains(haproxyTemplate, "stats admin") {
+		t.Error("haproxy.cfg.j2 still enables stats admin on be_stats")
+	}
+}

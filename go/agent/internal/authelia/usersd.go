@@ -36,15 +36,17 @@ import (
 
 // UsersdOptions holds what authelia-usersd.py reads from the environment.
 type UsersdOptions struct {
-	SocketPath string
-	UsersFile  string
+	SocketPath  string
+	SocketGroup string
+	UsersFile   string
 }
 
 // UsersdOptionsFromEnv reads the environment as authelia-usersd.py does.
 func UsersdOptionsFromEnv() UsersdOptions {
 	return UsersdOptions{
-		SocketPath: envDefault("AUTHELIA_USERS_SOCKET", "/run/easy-ha-proxy/authelia-usersd.sock"),
-		UsersFile:  envDefault("AUTHELIA_USERS_FILE", "/opt/authelia/users_database.yml"),
+		SocketPath:  envDefault("AUTHELIA_USERS_SOCKET", "/run/easy-ha-proxy/authelia-usersd.sock"),
+		SocketGroup: strings.TrimSpace(envDefault("AUTHELIA_USERS_SOCKET_GROUP", "")),
+		UsersFile:   envDefault("AUTHELIA_USERS_FILE", "/opt/authelia/users_database.yml"),
 	}
 }
 
@@ -679,16 +681,8 @@ func (u *Usersd) Serve(ctx context.Context, ln net.Listener) error {
 // RunUsersd is main(): serve the socket one request at a time.
 func RunUsersd(opts UsersdOptions) error {
 	u := NewUsersd(opts)
-	if _, err := os.Stat(opts.SocketPath); err == nil {
-		_ = os.Remove(opts.SocketPath)
-	}
-	ln, err := net.Listen("unix", opts.SocketPath)
+	ln, err := unixrpc.ListenUnix(opts.SocketPath, "", opts.SocketGroup, 0o660)
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(opts.SocketPath, 0o660); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(opts.SocketPath)
 		return err
 	}
 	log.Printf("authelia-usersd listening on %s", opts.SocketPath)
@@ -696,9 +690,7 @@ func RunUsersd(opts UsersdOptions) error {
 	defer stop()
 	defer func() {
 		_ = ln.Close()
-		if _, err := os.Stat(opts.SocketPath); err == nil {
-			_ = os.Remove(opts.SocketPath)
-		}
+		_ = os.Remove(opts.SocketPath)
 	}()
 	return u.Serve(ctx, ln)
 }

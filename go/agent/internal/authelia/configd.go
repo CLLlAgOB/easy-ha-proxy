@@ -53,6 +53,7 @@ type ConfigdOptions struct {
 	NotificationStateDir, NotificationClientUser                  string
 	NotificationExpectedUID, NotificationRevealCooldown           int
 	ProtectedDomains                                              string
+	SocketGroup                                                   string
 	DockerBin                                                     string
 }
 
@@ -108,6 +109,7 @@ func ConfigdOptionsFromEnv() ConfigdOptions {
 		NotificationExpectedUID:    envIntDefault("AUTHELIA_NOTIFICATION_UID", -1),
 		NotificationRevealCooldown: clampInt(envIntDefault("AUTHELIA_NOTIFICATION_REVEAL_COOLDOWN", 3), 1, 60),
 		ProtectedDomains:           os.Getenv("EASY_HA_PROXY_PROTECTED_DOMAINS"),
+		SocketGroup:                strings.TrimSpace(envDefault("AUTHELIA_CONFIG_SOCKET_GROUP", "")),
 		DockerBin:                  "docker",
 	}
 }
@@ -1226,16 +1228,8 @@ func (c *Configd) Serve(ctx context.Context, ln net.Listener) error {
 // RunConfigd is main(): serve the socket one request at a time.
 func RunConfigd(opts ConfigdOptions) error {
 	c := NewConfigd(opts)
-	if _, err := os.Stat(opts.SocketPath); err == nil {
-		_ = os.Remove(opts.SocketPath)
-	}
-	ln, err := net.Listen("unix", opts.SocketPath)
+	ln, err := unixrpc.ListenUnix(opts.SocketPath, "", opts.SocketGroup, 0o660)
 	if err != nil {
-		return err
-	}
-	if err := os.Chmod(opts.SocketPath, 0o660); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(opts.SocketPath)
 		return err
 	}
 	log.Printf("authelia-configd listening on %s", opts.SocketPath)
@@ -1246,9 +1240,7 @@ func RunConfigd(opts ConfigdOptions) error {
 			log.Printf("Got signal, shutting down")
 		}
 		_ = ln.Close()
-		if _, err := os.Stat(opts.SocketPath); err == nil {
-			_ = os.Remove(opts.SocketPath)
-		}
+		_ = os.Remove(opts.SocketPath)
 	}()
 	return c.Serve(ctx, ln)
 }

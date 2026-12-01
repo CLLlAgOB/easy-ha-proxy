@@ -544,10 +544,14 @@ impl SignatureEngine {
         }
         if contains_ascii_case_insensitive(raw_path.as_bytes(), b"%25") {
             let first = normalize_path(raw_path);
-            let decoded_once = unquote(raw_path);
-            let second = normalize_path(&decoded_once);
-            if second != first && self.category_is_decisive(self.classify_path(&second)) {
-                flags.push("observe:encoded-sensitive-path");
+            let mut cursor = raw_path.to_string();
+            for _ in 0..2 {
+                cursor = unquote(&cursor);
+                let candidate = normalize_path(&cursor);
+                if candidate != first && self.category_is_decisive(self.classify_path(&candidate)) {
+                    flags.push("observe:encoded-sensitive-path");
+                    break;
+                }
             }
         }
         flags
@@ -653,6 +657,7 @@ pub fn classify_raw_path(uri: &str) -> &'static str {
     if !contains_bytes(bytes, b"..")
         && !contains_ascii_case_insensitive(bytes, b"%2e")
         && !contains_ascii_case_insensitive(bytes, b"%25")
+        && !contains_ascii_case_insensitive(bytes, b"%5c")
     {
         return "";
     }
@@ -660,7 +665,7 @@ pub fn classify_raw_path(uri: &str) -> &'static str {
         text = extract_url_path_slice(&text).to_string();
     }
     let target_re = raw_traversal_target_regex();
-    for _ in 0..2 {
+    for _ in 0..3 {
         text = unquote(&text).replace('\\', "/").to_ascii_lowercase();
         let dotdot_count = text.split('/').filter(|&s| s == "..").count();
         if dotdot_count >= 2 && target_re.is_match(&text) {

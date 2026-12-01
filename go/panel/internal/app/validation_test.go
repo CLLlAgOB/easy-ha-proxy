@@ -22,7 +22,10 @@ func TestAddHeadersRejectFormatStrings(t *testing.T) {
 }
 
 func TestProtectedVarsIncludeHostOwnedPaths(t *testing.T) {
-	for _, key := range []string{"haproxy_mtls_dir", "haproxy_socket", "metrics_export_enabled"} {
+	for _, key := range []string{
+		"haproxy_mtls_dir", "haproxy_socket", "metrics_export_enabled",
+		"export_prometheus", "prometheus_port", "peers_enabled", "peers_bind", "peers_name", "localpeer",
+	} {
 		found := false
 		for _, k := range protectedVarsKeys {
 			if k == key {
@@ -31,6 +34,24 @@ func TestProtectedVarsIncludeHostOwnedPaths(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("host-owned variable %s is not protected", key)
+		}
+	}
+}
+
+func TestCanonicalCIDRRejectsOverbroadPrefixes(t *testing.T) {
+	for _, bad := range []string{"0.0.0.0/0", "128.0.0.0/1", "10.0.0.0/7", "::/0", "2000::/3", "2001:db8::/31"} {
+		if got, ok := canonicalCIDR(bad); ok {
+			t.Errorf("expected %q to be rejected, got %q", bad, got)
+		}
+	}
+	for in, want := range map[string]string{
+		"10.0.0.0/8":       "10.0.0.0/8",
+		"203.0.113.55":     "203.0.113.55/32",
+		"2001:db8::/32":    "2001:db8::/32",
+		"2001:db8::1":      "2001:db8::1/128",
+	} {
+		if got, ok := canonicalCIDR(in); !ok || got != want {
+			t.Errorf("canonicalCIDR(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
 		}
 	}
 }

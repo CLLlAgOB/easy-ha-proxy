@@ -406,7 +406,7 @@ func (a *App) registerConfigRoutes() {
 			return c.JSON(200, newMap("ok", false, "error", "No file supplied"))
 		}
 		content := strings.ToValidUTF8(string(raw), "�")
-		ok, msg := UpdateYAMLFile(c.op(), kind, content)
+		ok, msg := UpdateYAMLFileForClient(c.op(), kind, content, c.trustedClientIP())
 		c.RecordRequest("config.upload", AuditEntry{ObjectType: "yaml", ObjectID: kind, Result: recordResult(ok),
 			Summary: fmt.Sprintf("bytes: %d", len(content)), Detail: detailIfFailed(ok, msg)})
 		return c.JSON(200, newMap("ok", ok, okKey(ok), msg))
@@ -435,7 +435,7 @@ func (a *App) registerConfigRoutes() {
 	a.Handle("routes.haproxy_config_save_vars_raw", func(c *Ctx) error {
 		payload := c.silentJSONMap()
 		content := get(payload, "content")
-		result, err := SaveRawVars(c.op(), content, strOrEmpty(get(payload, "revision")))
+		result, err := SaveRawVars(c.op(), content, strOrEmpty(get(payload, "revision")), c.trustedClientIP())
 		if err != nil {
 			return err
 		}

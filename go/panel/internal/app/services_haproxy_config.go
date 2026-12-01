@@ -1465,6 +1465,12 @@ func CheckEntryRevision(entry any, expected any, what string) error {
 
 // UpdateYAMLFile is update_yaml_file.
 func UpdateYAMLFile(op *Op, kind, content string) (bool, string) {
+	return UpdateYAMLFileForClient(op, kind, content, "")
+}
+
+// UpdateYAMLFileForClient validates and replaces a YAML source file while
+// preventing admin IP lockout when vars.yml is uploaded from a browser session.
+func UpdateYAMLFileForClient(op *Op, kind, content, clientIP string) (bool, string) {
 	if pending, msg := ConfigTransactionIsPending(op); pending {
 		return false, msg
 	}
@@ -1477,16 +1483,20 @@ func UpdateYAMLFile(op *Op, kind, content string) (bool, string) {
 		return false, err.Error()
 	}
 	defer release()
-	return replaceYAMLSource(kind, path, content)
+	return replaceYAMLSourceForClient(kind, path, content, clientIP)
 }
 
 func pyStrftimeNow() string { return time.Now().Format("20060102150405") }
 
 func replaceYAMLSource(kind, path, content string, allow ...string) (bool, string) {
+	return replaceYAMLSourceForClient(kind, path, content, "", allow...)
+}
+
+func replaceYAMLSourceForClient(kind, path, content, clientIP string, allow ...string) (bool, string) {
 	if len(content) > 2*1024*1024 {
 		return false, "YAML file exceeds the 2 MB size limit"
 	}
-	if msg, rootErr := validateYAMLContent(kind, path, content, allow...); rootErr {
+	if msg, rootErr := validateYAMLContentForClient(kind, path, content, clientIP, allow...); rootErr {
 		return false, msg
 	} else if msg != "" {
 		return false, "YAML validation error: " + msg
@@ -1515,6 +1525,10 @@ func replaceYAMLSource(kind, path, content string, allow ...string) (bool, strin
 // validateYAMLContent returns the validation message, and true when the
 // message is the bare "root must be a mapping" answer (not wrapped).
 func validateYAMLContent(kind, path, content string, allow ...string) (string, bool) {
+	return validateYAMLContentForClient(kind, path, content, "", allow...)
+}
+
+func validateYAMLContentForClient(kind, path, content, clientIP string, allow ...string) (string, bool) {
 	v, err := pyyaml.Load([]byte(content))
 	if err != nil {
 		return pyYAMLErrorText(err), false
@@ -1529,13 +1543,23 @@ func validateYAMLContent(kind, path, content string, allow ...string) (string, b
 	if err := ValidateConfigData(kind, data); err != nil {
 		return err.Error(), false
 	}
-	if kind == "vars" && fileExists(path) {
-		existing, err := loadYAML(path)
-		if err != nil {
-			return pyYAMLErrorText(err), false
+	if kind == "vars" {
+		existing := pyyaml.NewMap()
+		if fileExists(path) {
+			existing, err = loadYAML(path)
+			if err != nil {
+				return pyYAMLErrorText(err), false
+			}
 		}
 		if err := ValidateProtectedVarsUnchanged(existing, data, allow...); err != nil {
 			return err.Error(), false
+		}
+		if clientIP != "" &&
+			(!pyEqual(existing.Value("admin_ips_enabled"), data.Value("admin_ips_enabled")) ||
+				!pyEqual(existing.Value("admin_allowed_ips"), data.Value("admin_allowed_ips"))) {
+			if err := ValidateAdminAccessForClient(data, clientIP); err != nil {
+				return err.Error(), false
+			}
 		}
 	}
 	return "", false

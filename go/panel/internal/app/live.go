@@ -525,6 +525,10 @@ func (a *App) registerLive() {
 	})
 
 	a.Handle("routes.api_live_ban", func(c *Ctx) error {
+		if !c.Superadmin() {
+			c.RecordRequest("ban.place", AuditEntry{ObjectType: "ip", Result: auditResultDenied, Detail: "superadmin required"})
+			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+		}
 		raw := c.silentJSONMap()
 		payload, ok := asMap(raw)
 		if !ok {
