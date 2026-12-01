@@ -623,7 +623,8 @@ func (d *Daemon) listTrash() (map[string]any, error) {
 func (d *Daemon) trashRootsFor(kind string) []string {
 	switch kind {
 	case "haproxy_cert":
-		return []string{d.Opts.HAProxyCertsDir}
+		// A paused site's copy goes back to where it was kept.
+		return []string{d.Opts.HAProxyCertsDir, d.disabledCertificateDir()}
 	case "letsencrypt":
 		return []string{d.Opts.LetsEncryptRoot}
 	case "standby":

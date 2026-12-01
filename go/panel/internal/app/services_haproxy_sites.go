@@ -393,6 +393,7 @@ func AddSiteMinimal(op *Op, name, domain, backendIP string, backendPort any, ext
 		discardAccessPage(name)
 		sites = append(sites, gate)
 		data.Set("sites", sites)
+		setDeletedSiteCertificateState(data, gate, false)
 		ok, msg := UpdateYAMLFile(op, "websites", dumpYAML(data))
 		if ok {
 			ruleOK, ruleMsg := ensureAccessGateAutheliaRule(op, []string{domain})
@@ -435,6 +436,7 @@ func AddSiteMinimal(op *Op, name, domain, backendIP string, backendPort any, ext
 	}
 	sites = append(sites, site)
 	data.Set("sites", sites)
+	setDeletedSiteCertificateState(data, site, false)
 	return UpdateYAMLFile(op, "websites", dumpYAML(data))
 }
 
@@ -474,6 +476,9 @@ func DeleteSiteByName(op *Op, name string, disableCertificate bool) (bool, strin
 
 const disabledSiteCertificatesKey = "disabled_site_certificates"
 
+// setDeletedSiteCertificateState keeps the list of names whose certificates
+// stay disabled after their site is deleted. An entry ends when a site takes
+// the name again: from then on that site's own setting decides.
 func setDeletedSiteCertificateState(data *Map, site any, disabled bool) {
 	set := map[string]bool{}
 	old, _ := asList(data.Value(disabledSiteCertificatesKey))
@@ -616,6 +621,7 @@ func RestoreSite(op *Op, entry, extra *Map) (bool, string, *Map) {
 		}
 		sites = append(sites, entry)
 		data.Set("sites", sites)
+		setDeletedSiteCertificateState(data, entry, false)
 		ok, msg = UpdateYAMLFile(op, "websites", dumpYAML(data))
 		if ok && page != "" {
 			info.Set("access_page", TrashRestoreAccessPage(strOrEmpty(entry.Value("name")), page))
@@ -989,6 +995,7 @@ func SaveSiteFromJSON(op *Op, siteV any, originalName string, expectedRevision a
 		}
 	}
 	data.Set("sites", sites)
+	setDeletedSiteCertificateState(data, out, false)
 	ok, msg := UpdateYAMLFile(op, "websites", dumpYAML(data))
 	if !ok {
 		return ok, msg, nil
@@ -1189,6 +1196,7 @@ func saveSiteRaw(op *Op, name string, newSite *Map) (bool, string) {
 		return false, fmt.Sprintf("Site %s was not found", pyRepr(name))
 	}
 	data.Set("sites", newSites)
+	setDeletedSiteCertificateState(data, newSite, false)
 	return UpdateYAMLFile(op, "websites", dumpYAML(data))
 }
 

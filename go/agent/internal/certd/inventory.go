@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
@@ -213,6 +214,10 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	hapTop, leTop, caTop := filepath.Base(hapDir), filepath.Base(leRoot), filepath.Base(caRoot)
 	written, skipped := 0, 0
 	budget := d.Opts.MaxArchiveExpanded
+	// A site pause must not move certificates halfway through the restore.
+	d.certFilesMu.Lock()
+	unlockFiles := sync.OnceFunc(d.certFilesMu.Unlock)
+	defer unlockFiles()
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue
@@ -302,6 +307,10 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 		}
 		written++
 	}
+	// A backup older than a site's pause brings back an active copy of the
+	// paused certificate: settle it before HAProxy reloads.
+	certWarnings := d.settleRestoredDuplicates()
+	unlockFiles()
 	var pemRC *int
 	pemStdout, pemStderr := "", ""
 	if isDir(caRoot) {
@@ -326,6 +335,9 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 		msg += " PEM rebuild and HAProxy reload completed successfully."
 	default:
 		msg += fmt.Sprintf(" PEM rebuild exited with code %d; see pem_stdout and pem_stderr for details.", *pemRC)
+	}
+	if len(certWarnings) > 0 {
+		msg += " " + strings.Join(certWarnings, " ")
 	}
 	return 200, map[string]any{"ok": rcOK(pemRC), "message": msg, "haproxy_certs_dir": hapDir, "letsencrypt_root_dir": leRoot,
 		"certificate_authorities_dir": caRoot, "written_files": written, "skipped_entries": skipped, "pem_rc": rcValue(pemRC),
