@@ -51,6 +51,21 @@ func unwrapGuard(answer *Map, key string) *Map {
 	return answer
 }
 
+// simpleGeoOffer lists the countries that could open the sites once the
+// filter is on: the suggested one joins those already selected. They are
+// never removed here, as the sites' own country filters choose from them too.
+func simpleGeoOffer(countries []any, suggested string) []any {
+	out := []any{}
+	seen := map[string]bool{}
+	for _, v := range append([]any{suggested}, countries...) {
+		if code := strings.ToUpper(strings.TrimSpace(pyStr(v))); code != "" && !seen[code] {
+			seen[code] = true
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
 func siteDefaultsOf(cv *Map) *Map {
 	if sd, ok := asMap(cv.Value("site_defaults")); ok && sd != nil {
 		return sd
@@ -126,6 +141,7 @@ func simpleProtectionState(clientIP string) (*Map, error) {
 	suggested, source := simpleGeoSuggestion(clientIP)
 	geo := newMap("enabled", geoOn && geoSites, "mode", geoMode, "countries", countries,
 		"custom", geoMode != "allow", "suggested", suggested, "source", source,
+		"offer", simpleGeoOffer(countries, suggested),
 		"database", fileExists(envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb")))
 	return newMap("ok", true, "items", items, "all_ok", all, "guard_available", g.available,
 		"mode", g.mode, "bans_active", g.bansActive, "week_bans", g.weekBans, "week_addresses", g.weekAddrs,

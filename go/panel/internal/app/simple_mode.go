@@ -193,6 +193,7 @@ const (
 	handPassthrough = "The site passes encrypted traffic straight to its server."
 	handServers     = "The site has several servers or uses a backend set."
 	handLogin       = "The site's sign-in rule is managed on the Authelia access rules page."
+	handLoginRead   = "The site's sign-in rule could not be read, so it is left as it is."
 	handAllowIPs    = "The site is limited to a list of addresses."
 	handClientCerts = "The site asks visitors for client certificates."
 )
@@ -219,7 +220,7 @@ func simpleServer(raw *Map) (host string, port int64, editable bool) {
 }
 
 type simpleBackendState struct {
-	known bool
+	known    bool
 	byDomain map[string]string // domain -> green, yellow, red
 }
 
@@ -264,15 +265,18 @@ func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, logi
 	access, twoFactor := "everyone", false
 	if siteLoginApplies(eff) {
 		access = "signin"
-		if login != nil {
-			switch login.State {
-			case loginStateSimple:
-				twoFactor = login.Policy == "two_factor"
-			case loginStateManaged:
-				access = "custom"
-				accessEditable = false
-				reasons = append(reasons, handLogin)
-			}
+		switch {
+		case login == nil || login.State == loginStateUnavailable:
+			// Without the rule its level and groups are unknown: a save
+			// could only guess them, and a guess may open the site wider.
+			accessEditable = false
+			reasons = append(reasons, handLoginRead)
+		case login.State == loginStateSimple:
+			twoFactor = login.Policy == "two_factor"
+		case login.State == loginStateManaged:
+			access = "custom"
+			accessEditable = false
+			reasons = append(reasons, handLogin)
 		}
 	}
 	status := simpleStatusOK
@@ -361,6 +365,7 @@ func simpleSites(withLogin bool) ([]any, error) {
 					rules = []any{}
 				}
 			}
+			// Left nil when the rules cannot be read: the view says so.
 			if rulesOK {
 				l := analyzeSiteLogin(rules, siteLoginNames(eff))
 				login = &l
@@ -571,15 +576,30 @@ type simpleSiteRequest struct {
 	Port      int64
 	TLS       bool
 	Verify    bool
-	Access    string
-	TwoFactor bool
+	Access    string // "" keeps the site's access as it is
+	TwoFactor *bool  // nil keeps the level as it is
 }
 
 func simpleBool(v any) bool { b, _ := v.(bool); return b }
 
 func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string) {
 	req := &simpleSiteRequest{TLS: simpleBool(p.Value("tls")), Verify: simpleBool(p.Value("verify")),
-		Access: orStr(orValue(p.Value("access"), "everyone")), TwoFactor: simpleBool(p.Value("two_factor"))}
+		Access: orStr(p.Value("access"))}
+	if v := p.Value("two_factor"); v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, "Choose who may open the site."
+		}
+		req.TwoFactor = &b
+	}
+	// Only a new site is open by default; a save that says nothing about
+	// access must never open an existing one.
+	if req.Access == "" && needDomain {
+		req.Access = "everyone"
+	}
+	if req.Access != "" && req.Access != "everyone" && req.Access != "signin" {
+		return nil, "Choose who may open the site."
+	}
 	if needDomain {
 		d, err := validateDomain(p.Value("domain"), "Site address", false)
 		if err != nil {
@@ -588,9 +608,6 @@ func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string
 		req.Domain = d
 	}
 	if !needDomain && p.Value("host") == nil {
-		if req.Access != "everyone" && req.Access != "signin" {
-			return nil, "Choose who may open the site."
-		}
 		return req, ""
 	}
 	host, err := validateHost(p.Value("host"), "Server address")
@@ -608,24 +625,42 @@ func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string
 		return nil, "The port must be a number from 1 to 65535."
 	}
 	req.Port = port
-	if req.Access != "everyone" && req.Access != "signin" {
-		return nil, "Choose who may open the site."
-	}
 	if !req.TLS {
 		req.Verify = false
 	}
 	return req, ""
 }
 
-func (r *simpleSiteRequest) login() *siteLoginRequest {
-	if r.Access != "signin" {
-		return nil
+// login is the sign-in rule the request asks for. What the simple pages do
+// not show (the groups), and the level when the request does not name one,
+// stays as it is in the site's own current rule.
+func (r *simpleSiteRequest) login(current siteLogin) *siteLoginRequest {
+	want := &siteLoginRequest{Policy: "one_factor"}
+	if current.State == loginStateSimple {
+		want.Policy, want.Groups = current.Policy, append([]string{}, current.Groups...)
 	}
-	policy := "one_factor"
-	if r.TwoFactor {
-		policy = "two_factor"
+	if r.TwoFactor != nil {
+		want.Policy = "one_factor"
+		if *r.TwoFactor {
+			want.Policy = "two_factor"
+		}
 	}
-	return &siteLoginRequest{Policy: policy}
+	return want
+}
+
+const simpleLoginUnread = "The site's sign-in rule could not be read, so it was not changed. Check it on the Authelia access rules page."
+
+// simpleSyncLogin brings the access rule in line with a saved site. The rule
+// is read again here: rewriting one that cannot be read would drop its groups.
+func simpleSyncLogin(op *Op, before, saved *Map, req *simpleSiteRequest) string {
+	if !siteLoginApplies(saved) {
+		return SyncSiteLoginAfterSave(op, before, saved, nil)
+	}
+	current := LoadSiteLogin(saved)
+	if current.State == loginStateUnavailable {
+		return simpleLoginUnread
+	}
+	return SyncSiteLoginAfterSave(op, before, saved, req.login(current))
 }
 
 // simpleAutheliaReady refuses "only after sign-in" where there is no sign-in.
@@ -662,21 +697,24 @@ func simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string, string) {
 	note := ""
 	if req.Access == "signin" {
 		if _, _, eff, err := SiteRawAndEffective(req.Domain); err == nil && eff != nil {
-			note = SyncSiteLoginAfterSave(op, nil, eff, req.login())
+			note = simpleSyncLogin(op, nil, eff, req)
 		}
 	}
 	return true, msg, note
 }
 
 // simpleUpdateSite changes the server and the access of a site in place.
-// Everything the simple page does not show stays as it was.
+// Everything the simple page does not show stays as it was: the sign-in rule
+// is touched only when the request changes the access or its level, and never
+// when it is not the simple pages' to change. What was ignored is cleared
+// from req, so the audit record names only what the save could change.
 func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any) (bool, string, string, *Map, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", "", nil, err
 	}
 	var before, raw *Map
-	var ok bool
+	var ok, syncLogin bool
 	var msg string
 	err = func() error {
 		defer release()
@@ -693,7 +731,12 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 			msg = serr.Error()
 			return nil
 		}
-		view := simpleSiteView(raw, before, simpleBackendState{known: true}, newMap(), nil)
+		var login *siteLogin
+		if siteLoginApplies(before) {
+			l := LoadSiteLogin(before)
+			login = &l
+		}
+		view := simpleSiteView(raw, before, simpleBackendState{known: true}, newMap(), login)
 		site := copyMap(raw)
 		if truthy(view.Value("server_editable")) && req.Host != "" {
 			if list, isList := asList(raw.Value("servers")); isList && len(list) == 1 {
@@ -708,16 +751,31 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 			site.Set("backend_ssl", req.TLS)
 			site.Set("backend_ssl_verify", req.Verify)
 		}
-		if truthy(view.Value("access_editable")) {
-			if req.Access == "signin" {
-				if m := simpleAutheliaReady(); m != "" {
-					msg = m
-					return nil
-				}
-				site.Set("authelia_enabled", true)
-			} else {
-				site.Set("authelia_enabled", false)
+		if !truthy(view.Value("access_editable")) {
+			req.Access, req.TwoFactor = "", nil
+		}
+		current := orStr(view.Value("access"))
+		wanted := req.Access
+		if wanted == "" {
+			wanted = current
+		}
+		changed := wanted != current
+		if wanted != "signin" {
+			req.TwoFactor = nil
+		}
+		levelChanged := req.TwoFactor != nil && *req.TwoFactor != truthy(view.Value("two_factor"))
+		// A site nobody can sign in to has no rule yet: saving it as
+		// "after sign-in" adds the missing one.
+		missing := req.Access == "signin" && login != nil && login.State == loginStateNone
+		syncLogin = changed || levelChanged || missing
+		if syncLogin && wanted == "signin" {
+			if m := simpleAutheliaReady(); m != "" {
+				msg = m
+				return nil
 			}
+		}
+		if changed {
+			site.Set("authelia_enabled", wanted == "signin")
 		}
 		after, e := EffectiveSiteSettings(site)
 		if e != nil {
@@ -734,21 +792,30 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 		return false, msg, "", raw, err
 	}
 	note := ""
-	if _, _, saved, e := SiteRawAndEffective(name); e == nil && saved != nil {
-		var login *siteLoginRequest
-		if siteLoginApplies(saved) {
-			login = req.login()
+	if syncLogin {
+		if _, _, saved, e := SiteRawAndEffective(name); e == nil && saved != nil {
+			note = simpleSyncLogin(op, before, saved, req)
 		}
-		note = SyncSiteLoginAfterSave(op, before, saved, login)
 	}
 	return true, msg, note, raw, nil
 }
 
+// simpleSummary names what the request set, for the audit record.
 func simpleSummary(req *simpleSiteRequest) string {
-	scheme := "http"
-	if req.TLS {
-		scheme = "https"
+	var parts []string
+	if req.Host != "" {
+		scheme := "http"
+		if req.TLS {
+			scheme = "https"
+		}
+		parts = append(parts, fmt.Sprintf("backend: %s://%s", scheme,
+			net.JoinHostPort(strings.Trim(req.Host, "[]"), strconv.FormatInt(req.Port, 10))))
 	}
-	return fmt.Sprintf("backend: %s://%s, access: %s, two_factor: %t", scheme,
-		net.JoinHostPort(strings.Trim(req.Host, "[]"), strconv.FormatInt(req.Port, 10)), req.Access, req.TwoFactor)
+	if req.Access != "" {
+		parts = append(parts, "access: "+req.Access)
+	}
+	if req.TwoFactor != nil {
+		parts = append(parts, fmt.Sprintf("two_factor: %t", *req.TwoFactor))
+	}
+	return strings.Join(parts, ", ")
 }

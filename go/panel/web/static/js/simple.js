@@ -371,8 +371,8 @@
   }
 
   function accessValue(form) {
-    const chosen = form.querySelector('input[name="access"]:checked') || form.querySelector('input[name="access"][data-fixed]');
-    return chosen ? chosen.value : "everyone";
+    const chosen = form.querySelector('input[name="access"]:checked');
+    return chosen ? chosen.value : "";
   }
 
   async function waitForSite(name) {
@@ -546,11 +546,12 @@
       event.preventDefault();
       show(error, "");
       const host = document.getElementById("ss-host");
-      const body = {
-        revision: head.dataset.revision,
-        access: accessValue(form),
-        two_factor: !!(document.getElementById("ss-two-factor") || {}).checked,
-      };
+      const body = { revision: head.dataset.revision };
+      // A site whose access is not changed here sends nothing about it.
+      const access = accessValue(form);
+      const twoFactor = document.getElementById("ss-two-factor");
+      if (access) body.access = access;
+      if (access && twoFactor) body.two_factor = twoFactor.checked;
       if (host) {
         body.host = host.value.trim();
         body.port = Number(document.getElementById("ss-port").value);

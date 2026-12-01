@@ -70,10 +70,20 @@
     {% if state.geo.source == 'you' %}<span>Your country, by the address you are connected from:</span>{% else %}<span>The country of this gateway:</span>{% endif %}
     <strong class="sg-country" data-i18n-skip translate="no">{{ state.geo.suggested }}</strong>
   </p>
+  {% if state.geo.offer | length > 1 %}
+  <p>Other countries are already in this gateway's country list. With the filter on, visitors from all of these countries can open your sites:</p>
+  <p class="simple-countries" id="sg-countries" data-countries="{{ state.geo.offer | join(',') }}" data-i18n-skip translate="no">{{ state.geo.offer | join(', ') }}</p>
+  <p class="muted">Sites with a country filter of their own keep it. The country list can be changed in the advanced mode.</p>
+  {% else %}
   <p>Most attacks come from abroad. If all your visitors are in this country, you can let in only them: everyone else sees a page saying the site is not available in their country.</p>
+  {% endif %}
   <p class="muted">This panel and the sign-in page stay reachable from anywhere, so you can switch it off while travelling. Do not turn it on if your visitors live in other countries.</p>
   <div class="simple-actions">
+    {% if state.geo.offer | length > 1 %}
+    <button type="button" class="btn btn-primary" id="sg-on">Let in visitors from these countries</button>
+    {% else %}
     <button type="button" class="btn btn-primary" id="sg-on">Let in only visitors from this country</button>
+    {% endif %}
   </div>
   {% else %}
   <p class="muted">The country of this gateway could not be found, so the filter is not offered here. It can be set up in the advanced mode.</p>

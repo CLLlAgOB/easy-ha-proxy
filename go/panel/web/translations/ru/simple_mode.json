@@ -102,6 +102,11 @@
     "Most attacks come from abroad. If all your visitors are in this country, you can let in only them: everyone else sees a page saying the site is not available in their country.": "Большая часть атак идёт из-за рубежа. Если все ваши посетители в этой стране, можно пускать только их: остальные увидят страницу о том, что сайт недоступен в их стране.",
     "This panel and the sign-in page stay reachable from anywhere, so you can switch it off while travelling. Do not turn it on if your visitors live in other countries.": "Эта панель и страница входа остаются доступными откуда угодно, так что в поездке фильтр можно выключить. Не включайте его, если ваши посетители живут в других странах.",
     "Let in only visitors from this country": "Пускать только посетителей из этой страны",
+    "Other countries are already in this gateway's country list. With the filter on, visitors from all of these countries can open your sites:": "В списке стран этого шлюза уже есть другие страны. С включённым фильтром ваши сайты смогут открыть посетители из всех этих стран:",
+    "Sites with a country filter of their own keep it. The country list can be changed in the advanced mode.": "Сайты с собственным фильтром по странам его сохранят. Список стран можно изменить в расширенном режиме.",
+    "Let in visitors from these countries": "Пускать посетителей из этих стран",
+    "The site's sign-in rule could not be read, so it is left as it is.": "Правило входа этого сайта прочитать не удалось, поэтому оно оставлено как есть.",
+    "The site's sign-in rule could not be read, so it was not changed. Check it on the Authelia access rules page.": "Правило входа этого сайта прочитать не удалось, поэтому оно не изменено. Проверьте его на странице правил доступа Authelia.",
     "The country of this gateway could not be found, so the filter is not offered here. It can be set up in the advanced mode.": "Страну этого шлюза определить не удалось, поэтому фильтр здесь не предлагается. Его можно настроить в расширенном режиме.",
     "Choose a country.": "Выберите страну.",
 

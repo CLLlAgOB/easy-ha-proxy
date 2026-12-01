@@ -129,7 +129,7 @@ func TestParseSimpleSiteRequest(t *testing.T) {
 	if msg != "" || req.Domain != "blog.example.test" || req.Port != 8080 || req.Verify {
 		t.Fatalf("got %+v %q (verification needs TLS)", req, msg)
 	}
-	if req.login().Policy != "two_factor" {
+	if req.login(siteLogin{State: loginStateNone}).Policy != "two_factor" {
 		t.Fatalf("the second factor asks for two_factor")
 	}
 	for _, bad := range []*Map{

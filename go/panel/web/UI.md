@@ -80,7 +80,10 @@ same configuration. A simple save edits the raw site entry in place and keeps
 every field it does not show; a site with features the simple pages do not
 offer (several servers, a backend set, passthrough, client certificates, an
 address list, a hand-written sign-in rule) is shown as configured by hand and
-those parts stay read-only there. `_haproxy_nav.html` hands the sidebar to
+those parts stay read-only there. The server decides this, not the page: the
+sign-in rule is rewritten only when the access or its level changes, always
+with its groups, and never when it cannot be read. A save that leaves out
+`access` or `two_factor` keeps them. `_haproxy_nav.html` hands the sidebar to
 `_simple_nav.html` in simple mode, so the shell still includes one navigation.
 
 Every simple change is put into effect at once through the same confirmable

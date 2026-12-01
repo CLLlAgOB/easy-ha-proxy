@@ -66,7 +66,6 @@
     </label>
     {% else %}
     <p>{{ site.access_text }}</p>
-    <input type="hidden" name="access" value="{{ 'signin' if site.access != 'everyone' else 'everyone' }}" data-fixed>
     {% endif %}
   </fieldset>
 
