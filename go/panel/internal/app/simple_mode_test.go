@@ -236,10 +236,10 @@ func TestSimpleDNSCheck(t *testing.T) {
 		"ok.example.test": "ok", "other.example.test": "elsewhere", "new.example.test": "missing", "broken.example.test": "unknown",
 	} {
 		got := testDeps.simpleDNSCheck(host)
-		if got.Value("status") != want {
-			t.Errorf("%s: status %v, want %s", host, got.Value("status"), want)
+		if got.Status != want {
+			t.Errorf("%s: status %v, want %s", host, got.Status, want)
 		}
-		if got.Value("suggested_address") != "203.0.113.10" || got.Value("dns_required") != true {
+		if got.SuggestedAddress != "203.0.113.10" || !got.DNSRequired {
 			t.Errorf("%s: %v", host, got)
 		}
 	}
@@ -262,18 +262,18 @@ func TestSimpleBackendProbe(t *testing.T) {
 	t.Cleanup(func() { simpleDial = saved })
 
 	target = plain.Listener.Addr().String()
-	if r := simpleBackendProbe("192.0.2.10", 80); r.Value("reachable") != true || r.Value("tls") != false {
+	if r := simpleBackendProbe("192.0.2.10", 80); !r.Reachable || r.TLS {
 		t.Fatalf("plain HTTP: %v", r)
 	}
 	target = secure.Listener.Addr().String()
-	if r := simpleBackendProbe("192.0.2.10", 443); r.Value("tls") != true || r.Value("trusted") != false || r.Value("private") != false {
+	if r := simpleBackendProbe("192.0.2.10", 443); !r.TLS || r.Trusted || r.Private {
 		t.Fatalf("a self-signed HTTPS server: %v", r)
 	}
 	target = ""
-	if r := simpleBackendProbe("10.0.0.5", 80); r.Value("reachable") != false || r.Value("private") != true {
+	if r := simpleBackendProbe("10.0.0.5", 80); r.Reachable || !r.Private {
 		t.Fatalf("an unreachable server: %v", r)
 	}
-	if r := simpleBackendProbe("127.0.0.1", 8080); r.Value("checked") != false {
+	if r := simpleBackendProbe("127.0.0.1", 8080); r.Checked {
 		t.Fatalf("the gateway's own address cannot be checked from the panel: %v", r)
 	}
 }

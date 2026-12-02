@@ -148,7 +148,7 @@ func (a *App) registerSimpleMode() {
 		if err != nil {
 			return c.apiJSON(400, api.Error{Error: "Enter the site address, for example blog.example.com."})
 		}
-		return c.JSON(200, a.Deps.simpleDNSCheck(domain))
+		return c.apiJSON(200, a.Deps.simpleDNSCheck(domain))
 	})
 
 	a.Handle("simple.api_backend_probe", func(c *Ctx) error {
@@ -165,7 +165,7 @@ func (a *App) registerSimpleMode() {
 		if msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		return c.JSON(200, simpleBackendProbe(req.Host, req.Port))
+		return c.apiJSON(200, simpleBackendProbe(req.Host, req.Port))
 	})
 
 	a.Handle("simple.api_create", func(c *Ctx) error {
@@ -217,7 +217,7 @@ func (a *App) registerSimpleMode() {
 			if strings.Contains(msg, "another session") {
 				status = 409
 			}
-			return c.JSON(status, pycompat.NewMap("ok", false, "error", msg))
+			return c.apiJSON(status, api.Error{Error: msg})
 		}
 		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg, Detail: &note})
 	})

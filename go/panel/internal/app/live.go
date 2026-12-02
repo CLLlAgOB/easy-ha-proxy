@@ -382,7 +382,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 }
 
 // decisionFeed is decision_feed: every address's ban decisions, newest first.
-func (c *Ctx) decisionFeed() (*pycompat.Map, error) {
+func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 	kind, _ := c.queryOpt("kind")
 	if kind == "" {
 		kind = "all"
@@ -404,7 +404,7 @@ func (c *Ctx) decisionFeed() (*pycompat.Map, error) {
 	if err != nil {
 		sites = map[string]*pycompat.Map{}
 	}
-	rows := []any{}
+	rows := []api.LiveDecision{}
 	for _, item := range listOf(payload, "decisions") {
 		m, ok := pycompat.AsMap(item)
 		if !ok {
@@ -413,15 +413,15 @@ func (c *Ctx) decisionFeed() (*pycompat.Map, error) {
 		action, source := pycompat.StrOrEmpty(m.Value("action")), pycompat.StrOrEmpty(m.Value("source"))
 		ip := pycompat.StrOrEmpty(m.Value("ip"))
 		summary := asMapOr(pycompat.OrValue(m.Value("summary"), pycompat.NewMap()))
-		over := []any{}
+		over := []api.LiveCounter{}
 		for _, entry := range listOf(summary, "over") {
 			site := pycompat.StrOrEmpty(pycompat.Get(entry, "site"))
 			value, err := intOr0(pycompat.Get(entry, "value"))
 			if err != nil {
 				return nil, err
 			}
-			over = append(over, pycompat.NewMap("unknown", site == "other", "site", siteDomain(sites, site),
-				"counter", counterLabel(pycompat.StrOrEmpty(pycompat.Get(entry, "counter"))), "value", value, "limit", pycompat.Get(entry, "limit")))
+			over = append(over, api.LiveCounter{Unknown: site == "other", Site: siteDomain(sites, site),
+				Counter: counterLabel(pycompat.StrOrEmpty(pycompat.Get(entry, "counter"))), Value: value, Limit: pycompat.Get(entry, "limit")})
 		}
 		ints := map[string]int64{}
 		for _, key := range []string{"id", "ts", "code", "score", "strike"} {
@@ -435,53 +435,55 @@ func (c *Ctx) decisionFeed() (*pycompat.Map, error) {
 		if action != "lifted" && action != "ended" {
 			until = when(m.Value("until"))
 		}
-		categories := []any{}
+		categories := []string{}
 		for _, name := range listOf(summary, "categories") {
 			if len(categories) < 4 {
 				categories = append(categories, pyStr(name))
 			}
 		}
 		country := c.App.Deps.getCountryCode(ip)
-		rows = append(rows, pycompat.NewMap("id", ints["id"], "ts", ints["ts"], "when", when(m.Value("ts")), "ip", ip,
-			"country", country, "label", decisionLabel(action, source),
-			"outcome", decisionOutcomes[pycompat.StrOrEmpty(m.Value("outcome"))], "code", ints["code"], "until", until,
-			"score", ints["score"], "strike", ints["strike"], "categories", categories, "over", over))
+		rows = append(rows, api.LiveDecision{
+			ID: ints["id"], TS: ints["ts"], When: when(m.Value("ts")), IP: ip,
+			Country: country, Label: decisionLabel(action, source),
+			Outcome: decisionOutcomes[pycompat.StrOrEmpty(m.Value("outcome"))], Code: ints["code"], Until: until,
+			Score: ints["score"], Strike: ints["strike"], Categories: categories, Over: over,
+		})
 	}
 	next, err := intOr0(payload.Value("next"))
 	if err != nil {
 		return nil, err
 	}
-	sources := []any{}
+	sources := []string{}
 	for _, name := range listOf(payload, "sources") {
 		sources = append(sources, pyStr(name))
 	}
-	return pycompat.NewMap("ok", true, "kind", kind, "decisions", rows, "next", next, "sources", sources), nil
+	return &api.LiveDecisions{OK: true, Kind: kind, Decisions: rows, Next: next, Sources: sources}, nil
 }
 
 // banAddress is ban_address: one address banned by hand.
-func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*pycompat.Map, error) {
+func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.LiveBan, error) {
 	if !ipv4DottedRe.MatchString(ip) {
-		return pycompat.NewMap("ok", false, "error", "Only an IPv4 address can be banned"), nil
+		return &api.LiveBan{Error: "Only an IPv4 address can be banned"}, nil
 	}
 	if a, ok := validation.PyIPAddress(ip); !ok || !a.Is4() {
-		return pycompat.NewMap("ok", false, "error", "Invalid IP"), nil
+		return &api.LiveBan{Error: "Invalid IP"}, nil
 	}
 	if clientIP != "" && ip == clientIP {
-		return pycompat.NewMap("ok", false, "error", "That is your own address; banning it would lock you out"), nil
+		return &api.LiveBan{Error: "That is your own address; banning it would lock you out"}, nil
 	}
 	if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
 		if !dropAllowlist {
-			return pycompat.NewMap("ok", false, "allow_listed", true, "error", "The address is on the global allow list, so a ban would not apply"), nil
+			return &api.LiveBan{AllowListed: true, Error: "The address is on the global allow list, so a ban would not apply"}, nil
 		}
 		removed, errText := deps.removeHostFromGlobalWhitelist(ip)
 		if errText != "" {
-			return pycompat.NewMap("ok", false, "error", "Could not update the allow list: "+errText), nil
+			return &api.LiveBan{Error: "Could not update the allow list: " + errText}, nil
 		}
 		if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
-			return pycompat.NewMap("ok", false, "error", "The address is allowed by a network range, not its own entry. Remove or narrow that range first, then ban."), nil
+			return &api.LiveBan{Error: "The address is allowed by a network range, not its own entry. Remove or narrow that range first, then ban."}, nil
 		}
 		if !removed {
-			return pycompat.NewMap("ok", false, "error", "The address was not found as a single allow-list entry"), nil
+			return &api.LiveBan{Error: "The address was not found as a single allow-list entry"}, nil
 		}
 	}
 	note := ""
@@ -491,7 +493,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*pycompat
 	}
 	if err == nil {
 		if answer.Value("ok") == false {
-			return pycompat.NewMap("ok", false, "error", pycompat.TruncateRunes(pyStr(pycompat.OrValue(answer.Value("error"), "The ban was not placed")), 300)), nil
+			return &api.LiveBan{Error: pycompat.TruncateRunes(pyStr(pycompat.OrValue(answer.Value("error"), "The ban was not placed")), 300)}, nil
 		}
 		if answer.Value("remembered") == false {
 			note = "Banned, but the security engine could not remember it: it will not come back after HAProxy restarts."
@@ -504,16 +506,12 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*pycompat
 			return nil, err
 		}
 		if r := pycompat.StripSpace(reply); r != "" {
-			return pycompat.NewMap("ok", false, "error", "HAProxy refused: "+pycompat.TruncateRunes(r, 200)), nil
+			return &api.LiveBan{Error: "HAProxy refused: " + pycompat.TruncateRunes(r, 200)}, nil
 		}
 		note = "Banned in HAProxy, but the security engine did not answer: the ban will not come back after HAProxy restarts."
 	}
 	invalidateTableCache()
-	result := pycompat.NewMap("ok", true, "ip", ip, "code", int64(manualBanCode), "dropped_from_allowlist", dropAllowlist)
-	if note != "" {
-		result.Set("note", note)
-	}
-	return result, nil
+	return &api.LiveBan{OK: true, IP: ip, Code: manualBanCode, DroppedFromAllowlist: &dropAllowlist, Note: note}, nil
 }
 
 func (a *App) registerLive() {
@@ -538,7 +536,7 @@ func (a *App) registerLive() {
 			}
 			return err
 		}
-		return c.JSON(200, out)
+		return c.apiJSON(200, out)
 	})
 
 	a.Handle("routes.api_live_ban", func(c *Ctx) error {
@@ -557,17 +555,17 @@ func (a *App) registerLive() {
 		if err != nil {
 			return err
 		}
-		done := truthy(result.Value("ok"))
+		done := result.OK
 		summary := "by hand from the live activity page"
 		if drop {
 			summary = "dropped from the allow list and banned by hand from the live activity page"
 		}
 		detail := ""
 		if !done {
-			detail = pycompat.TruncateRunes(pyStr(result.Value("error")), 300)
+			detail = pycompat.TruncateRunes(result.Error, 300)
 		}
 		c.RecordRequest("ban.place", AuditEntry{ObjectType: "ip", ObjectID: pycompat.TruncateRunes(ip, 64), Result: recordResult(done),
 			Summary: summary, Detail: detail})
-		return c.JSON(okStatus(done, 400), result)
+		return c.apiJSON(okStatus(done, 400), result)
 	})
 }

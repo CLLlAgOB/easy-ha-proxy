@@ -455,7 +455,7 @@ func (deps *Deps) siteCertificateSource() string {
 // simpleDNSCheck says whether a domain already points at this gateway. Only
 // Let's Encrypt needs that before a certificate can be issued; an internal
 // certificate is issued either way.
-func (deps *Deps) simpleDNSCheck(domain string) *pycompat.Map {
+func (deps *Deps) simpleDNSCheck(domain string) api.SimpleDNSCheck {
 	gateway := deps.gatewayAddresses()
 	needs := deps.siteCertificateSource() == "letsencrypt"
 	addrs, missing, err := lookupSorted(domain)
@@ -493,8 +493,13 @@ func (deps *Deps) simpleDNSCheck(domain string) *pycompat.Map {
 	if addrs == nil {
 		addrs = []string{}
 	}
-	return pycompat.NewMap("ok", true, "domain", domain, "status", status, "addresses", pycompat.StrList(addrs...),
-		"gateway_addresses", pycompat.StrList(gateway...), "suggested_address", suggested, "dns_required", needs)
+	if gateway == nil {
+		gateway = []string{}
+	}
+	return api.SimpleDNSCheck{
+		OK: true, Domain: domain, Status: status, Addresses: addrs,
+		GatewayAddresses: gateway, SuggestedAddress: suggested, DNSRequired: needs,
+	}
 }
 
 var simpleDial = func(ctx context.Context, address string) (net.Conn, error) {
@@ -519,11 +524,10 @@ func simpleIsPrivate(host string) bool {
 
 // simpleBackendProbe connects to a site's server and finds out whether it
 // speaks HTTPS, and whether its certificate is one HAProxy can verify.
-func simpleBackendProbe(host string, port int64) *pycompat.Map {
-	out := pycompat.NewMap("ok", true, "host", host, "port", port, "reachable", false, "tls", false,
-		"trusted", false, "checked", true, "private", simpleIsPrivate(host), "error", "")
+func simpleBackendProbe(host string, port int64) api.SimpleBackendProbe {
+	out := api.SimpleBackendProbe{OK: true, Host: host, Port: port, Checked: true, Private: simpleIsPrivate(host)}
 	if simpleIsLoopback(host) {
-		out.Set("checked", false)
+		out.Checked = false
 		return out
 	}
 	address := net.JoinHostPort(strings.Trim(host, "[]"), strconv.FormatInt(port, 10))
@@ -531,10 +535,10 @@ func simpleBackendProbe(host string, port int64) *pycompat.Map {
 	defer cancel()
 	conn, err := simpleDial(ctx, address)
 	if err != nil {
-		out.Set("error", err.Error())
+		out.Error = err.Error()
 		return out
 	}
-	out.Set("reachable", true)
+	out.Reachable = true
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} // #nosec G402 -- only to read the certificate
 	if net.ParseIP(strings.Trim(host, "[]")) == nil {
@@ -546,7 +550,7 @@ func simpleBackendProbe(host string, port int64) *pycompat.Map {
 	if err != nil {
 		return out
 	}
-	out.Set("tls", true)
+	out.TLS = true
 	state := client.ConnectionState()
 	if len(state.PeerCertificates) > 0 {
 		pool := x509.NewCertPool()
@@ -554,7 +558,7 @@ func simpleBackendProbe(host string, port int64) *pycompat.Map {
 			pool.AddCert(ca)
 		}
 		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: strings.Trim(host, "[]"), Intermediates: pool})
-		out.Set("trusted", verr == nil)
+		out.Trusted = verr == nil
 	}
 	return out
 }
