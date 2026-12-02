@@ -270,7 +270,7 @@ func (deps *Deps) backupRecord(backupID string) (*pycompat.Map, error) {
 	if !truthy(result.Value("ok")) {
 		return nil, Abort(503, pyStr(pycompat.OrValue(result.Value("error"), "backup service error")))
 	}
-	for _, item := range listOf(result, "backups") {
+	for _, item := range pycompat.ListEntries(result, "backups") {
 		m, ok := pycompat.AsMap(item)
 		if !ok {
 			continue

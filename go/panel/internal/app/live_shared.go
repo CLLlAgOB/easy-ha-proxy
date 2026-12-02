@@ -6,6 +6,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
@@ -76,7 +77,7 @@ func counterLabel(counter string) string {
 
 // networksIn is _networks: the networks a list file names, comments dropped.
 func networksIn(path string) []netip.Prefix {
-	text, err := readTextUniversal(path)
+	text, err := proxyruntime.ReadTextUniversal(path)
 	if err != nil {
 		return nil
 	}
@@ -139,30 +140,30 @@ func strOrNone(s string) any {
 // currentBans is current_bans: addresses HAProxy refuses right now.
 func (deps *Deps) currentBans() *pycompat.Map {
 	bans := pycompat.NewMap()
-	table := pycompat.OrValue(deps.getTables(true).Value("ban"), pycompat.NewMap())
-	for _, row := range tableRows(table) {
-		if rowLen(row) < 4 || pyStr(rowAt(row, 1)) != "Blocked" {
+	table := pycompat.OrValue(deps.runtime.GetTables(true).Value("ban"), pycompat.NewMap())
+	for _, row := range proxyruntime.TableRows(table) {
+		if proxyruntime.RowLen(row) < 4 || pyStr(proxyruntime.RowAt(row, 1)) != "Blocked" {
 			continue
 		}
-		code := pyStr(rowAt(row, 2))
-		expires, err := pycompat.ParseInt(pyStr(rowAt(row, 3)))
+		code := pyStr(proxyruntime.RowAt(row, 2))
+		expires, err := pycompat.ParseInt(pyStr(proxyruntime.RowAt(row, 3)))
 		if err != nil {
 			expires = 0
 		}
-		bans.Set(pyStr(rowAt(row, 0)), pycompat.NewMap("code", code, "label", banLabel(code), "expires_in", expires))
+		bans.Set(pyStr(proxyruntime.RowAt(row, 0)), pycompat.NewMap("code", code, "label", banLabel(code), "expires_in", expires))
 	}
 	return bans
 }
 
 func (deps *Deps) addressStatus(ip string) *pycompat.Map {
 	entry := allowEntry(ip, networksIn(deps.WhitelistGlobalFile))
-	return pycompat.NewMap("ipv4", ipv4DottedRe.MatchString(ip), "allow_entry", strOrNone(entry),
+	return pycompat.NewMap("ipv4", proxyruntime.IsDottedIPv4(ip), "allow_entry", strOrNone(entry),
 		"ban", deps.currentBans().Value(ip), "ban_known", true, "allow_listed", entry != "")
 }
 
 // when is _when: a stored timestamp in the gateway's zone.
 func when(ts any) string {
-	value, err := intOr0(ts)
+	value, err := pycompat.IntOrZero(ts)
 	if err != nil || value <= 0 {
 		return ""
 	}
@@ -225,15 +226,15 @@ func (deps *Deps) observedBan(decision *pycompat.Map) (*pycompat.Map, error) {
 	if err != nil {
 		sites = map[string]*pycompat.Map{}
 	}
-	codeN, err := intOr0(decision.Value("code"))
+	codeN, err := pycompat.IntOrZero(decision.Value("code"))
 	if err != nil {
 		return nil, err
 	}
 	code := strconv.FormatInt(codeN, 10)
 	readings := []any{}
-	for _, entry := range listOf(asMapOr(recorded), "readings") {
+	for _, entry := range pycompat.ListEntries(asMapOr(recorded), "readings") {
 		site := pycompat.StrOrEmpty(pycompat.Get(entry, "site"))
-		value, err := intOr0(pycompat.Get(entry, "value"))
+		value, err := pycompat.IntOrZero(pycompat.Get(entry, "value"))
 		if err != nil {
 			return nil, err
 		}
@@ -258,22 +259,22 @@ func (deps *Deps) banHistory(ip string) (*pycompat.Map, error) {
 	if err != nil {
 		return nil, nil
 	}
-	decisions := listOf(payload, "decisions")
+	decisions := pycompat.ListEntries(payload, "decisions")
 	rows := []any{}
 	for _, item := range decisions {
 		if _, ok := pycompat.AsMap(item); !ok {
-			return nil, noAttr(item, "get")
+			return nil, pycompat.MissingAttribute(item, "get")
 		}
 		action, source := pycompat.StrOrEmpty(pycompat.Get(item, "action")), pycompat.StrOrEmpty(pycompat.Get(item, "source"))
-		code, err := intOr0(pycompat.Get(item, "code"))
+		code, err := pycompat.IntOrZero(pycompat.Get(item, "code"))
 		if err != nil {
 			return nil, err
 		}
-		strike, err := intOr0(pycompat.Get(item, "strike"))
+		strike, err := pycompat.IntOrZero(pycompat.Get(item, "strike"))
 		if err != nil {
 			return nil, err
 		}
-		score, err := intOr0(pycompat.Get(item, "score"))
+		score, err := pycompat.IntOrZero(pycompat.Get(item, "score"))
 		if err != nil {
 			return nil, err
 		}
@@ -306,7 +307,7 @@ func (deps *Deps) banHistory(ip string) (*pycompat.Map, error) {
 	if latest != nil {
 		recorded := asMapOr(pycompat.OrValue(latest.Value("reason"), pycompat.NewMap()))
 		evidence := []any{}
-		for _, entry := range listOf(recorded, "evidence") {
+		for _, entry := range pycompat.ListEntries(recorded, "evidence") {
 			finding := pycompat.StrOrEmpty(pycompat.Get(entry, "event_type"))
 			if truthy(pycompat.Get(entry, "category")) {
 				finding = fmt.Sprintf("%s (%s)", pyStr(pycompat.Get(entry, "event_type")), pyStr(pycompat.Get(entry, "category")))
@@ -314,15 +315,15 @@ func (deps *Deps) banHistory(ip string) (*pycompat.Map, error) {
 			evidence = append(evidence, pycompat.NewMap("when", when(pycompat.Get(entry, "ts")), "finding", finding,
 				"site", pycompat.StrOrEmpty(pycompat.Get(entry, "site")), "detail", pycompat.StrOrEmpty(pycompat.Get(entry, "detail")), "points", pycompat.Get(entry, "points")))
 		}
-		score, err := intOr0(latest.Value("score"))
+		score, err := pycompat.IntOrZero(latest.Value("score"))
 		if err != nil {
 			return nil, err
 		}
-		strike, err := intOr0(latest.Value("strike"))
+		strike, err := pycompat.IntOrZero(latest.Value("strike"))
 		if err != nil {
 			return nil, err
 		}
-		total, err := intOr0(recorded.Value("evidence_total"))
+		total, err := pycompat.IntOrZero(recorded.Value("evidence_total"))
 		if err != nil {
 			return nil, err
 		}
@@ -356,7 +357,7 @@ func (deps *Deps) autheliaSignInBan(ip string) *pycompat.Map {
 	if truthy(bans.Value("error")) {
 		return nil
 	}
-	for _, entry := range listOf(bans, "ips") {
+	for _, entry := range pycompat.ListEntries(bans, "ips") {
 		subject := pycompat.StrOrEmpty(pycompat.Get(entry, "subject"))
 		network, ok := validation.PyIPNetwork(subject)
 		if !ok {

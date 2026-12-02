@@ -464,21 +464,3 @@ func (c *Ctx) abortPage(code int, description string) {
 		code, name, name, string(jinja.Escape(description)))
 	_ = c.HTML(code, body)
 }
-
-// EnsureWhitelistFile is utils.ensure_whitelist_file, run at start-up.
-func (deps *Deps) EnsureWhitelistFile() {
-	dir := filepath.Dir(deps.WhitelistFile)
-	if err := os.MkdirAll(dir, 0o777); err != nil {
-		log.Printf("ensure_whitelist_file: cannot create dir %q: %v", dir, err)
-		return
-	}
-	if _, err := os.Stat(deps.WhitelistFile); err == nil {
-		return
-	}
-	if err := os.WriteFile(deps.WhitelistFile, []byte("# HAProxy whitelist\n"), 0o644); err != nil {
-		log.Printf("ensure_whitelist_file: cannot create file %q: %v", deps.WhitelistFile, err)
-		return
-	}
-	_ = os.Chmod(deps.WhitelistFile, 0o644)
-	log.Printf("Created whitelist file %s", deps.WhitelistFile)
-}

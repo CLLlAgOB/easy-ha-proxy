@@ -5,6 +5,7 @@ package app
 // authorization) and routes_runtime.py (server state and weight).
 
 import (
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
 	"errors"
@@ -36,18 +37,18 @@ func (c *Ctx) serverTarget(payload *pycompat.Map) string {
 
 func (a *App) registerRuntimeTables() {
 	a.Handle("routes.api_whitelists", func(c *Ctx) error {
-		return c.JSON(200, a.Deps.getWhitelists())
+		return c.JSON(200, a.Deps.runtime.GetWhitelists())
 	})
 
 	a.Handle("routes.api_tables", func(c *Ctx) error {
 		if c.queryDefault("view", "") == "bans" {
-			return c.JSON(200, a.Deps.getTables(false))
+			return c.JSON(200, a.Deps.runtime.GetTables(false))
 		}
-		return c.JSON(200, a.Deps.getTables(true))
+		return c.JSON(200, a.Deps.runtime.GetTables(true))
 	})
 
 	a.Handle("routes.api_tables_raw", func(c *Ctx) error {
-		out, err := a.Deps.getTablesRaw()
+		out, err := a.Deps.runtime.GetTablesRaw()
 		if err != nil {
 			log.Printf("Failed to read raw HAProxy tables: %v", err)
 			return c.JSON(500, pycompat.NewMap("error", "Failed to read HAProxy tables"))
@@ -64,7 +65,7 @@ func (a *App) registerRuntimeTables() {
 		if ip == "" {
 			return c.textResponse("IP is required", 400)
 		}
-		text, code, err := a.Deps.unbanIP(ip)
+		text, code, err := a.Deps.runtime.UnbanIP(ip)
 		if err != nil {
 			c.RecordRequest("ban.lift", AuditEntry{ObjectType: "ip", ObjectID: ip, Result: auditResultFailure, Detail: err.Error()})
 			return err
@@ -87,7 +88,7 @@ func (a *App) registerRuntimeTables() {
 			if ip == "" {
 				return c.textResponse("IP is required", 400)
 			}
-			text, code := a.Deps.toggleWhitelist(ip, global)
+			text, code := a.Deps.runtime.ToggleWhitelist(ip, global)
 			c.recordOutcome("whitelist.add", ip, text, code, "scope: "+scope)
 			return c.textResponse(text, code)
 		}
@@ -96,11 +97,11 @@ func (a *App) registerRuntimeTables() {
 	a.Handle("routes.api_whitelist_global", whitelist(true))
 
 	a.Handle("routes.api_attackers", func(c *Ctx) error {
-		return c.JSON(200, a.Deps.getAttackers())
+		return c.JSON(200, a.Deps.runtime.GetAttackers())
 	})
 
 	a.Handle("routes.api_connections", func(c *Ctx) error {
-		out, err := a.Deps.getConnections()
+		out, err := a.Deps.runtime.GetConnections()
 		if err != nil {
 			log.Printf("Failed to read HAProxy connections: %v", err)
 			return c.JSON(500, pycompat.NewMap("error", "Failed to load HAProxy connections"))
@@ -137,7 +138,7 @@ func (a *App) registerRuntimeTables() {
 		data := c.silentJSONMap()
 		dm, ok := pycompat.AsMap(data)
 		if !ok {
-			return noAttr(data, "get")
+			return pycompat.MissingAttribute(data, "get")
 		}
 		ipsV, has := dm.Get("ips")
 		if !has {
@@ -157,7 +158,7 @@ func (a *App) registerRuntimeTables() {
 				continue
 			}
 			if _, ok := validation.PyIPAddress(x); ok {
-				result.Set(x, a.Deps.getCountryCode(x))
+				result.Set(x, a.Deps.runtime.GetCountryCode(x))
 			} else {
 				result.Set(x, "")
 			}
@@ -166,11 +167,11 @@ func (a *App) registerRuntimeTables() {
 	})
 
 	a.Handle("routes.api_backends", func(c *Ctx) error {
-		return c.JSON(200, a.Deps.getBackendsStatus())
+		return c.JSON(200, a.Deps.runtime.GetBackendsStatus())
 	})
 
 	a.Handle("routes.api_ip_auth", func(c *Ctx) error {
-		out, err := a.Deps.getIPAuthTable()
+		out, err := a.Deps.runtime.GetIPAuthTable()
 		if err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
 			return c.JSON(500, pycompat.NewMap("error", err.Error()))
@@ -182,7 +183,7 @@ func (a *App) registerRuntimeTables() {
 		if !c.Superadmin() {
 			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
-		return c.JSON(200, pycompat.NewMap("ok", true, "backends", a.Deps.listRuntimeBackends()))
+		return c.JSON(200, pycompat.NewMap("ok", true, "backends", a.Deps.runtime.ListRuntimeBackends()))
 	})
 
 	change := func(action, field string, apply func(backend, server, value any) (*pycompat.Map, error)) HandlerFunc {
@@ -190,7 +191,7 @@ func (a *App) registerRuntimeTables() {
 			raw := c.silentJSONMap()
 			payload, ok := pycompat.AsMap(raw)
 			if !ok {
-				return noAttr(raw, "get")
+				return pycompat.MissingAttribute(raw, "get")
 			}
 			entry := AuditEntry{ObjectType: "server", ObjectID: c.serverTarget(payload)}
 			if !c.Superadmin() {
@@ -202,7 +203,7 @@ func (a *App) registerRuntimeTables() {
 			if err != nil {
 				entry.Result, entry.Detail = auditResultFailure, err.Error()
 				c.RecordRequest(action, entry)
-				var refusal *RuntimeRefusal
+				var refusal *proxyruntime.RuntimeRefusal
 				if errors.As(err, &refusal) {
 					return c.JSON(400, pycompat.NewMap("ok", false, "error", refusal.Msg))
 				}
@@ -215,7 +216,7 @@ func (a *App) registerRuntimeTables() {
 			return c.JSON(200, result)
 		}
 	}
-	a.Handle("routes.api_haproxy_backend_state", change("backend.state", "state", a.Deps.setServerState))
-	a.Handle("routes.api_haproxy_backend_weight", change("backend.weight", "weight", a.Deps.setServerWeight))
+	a.Handle("routes.api_haproxy_backend_state", change("backend.state", "state", a.Deps.runtime.SetServerState))
+	a.Handle("routes.api_haproxy_backend_weight", change("backend.weight", "weight", a.Deps.runtime.SetServerWeight))
 
 }

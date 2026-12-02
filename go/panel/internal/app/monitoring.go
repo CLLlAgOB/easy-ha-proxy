@@ -11,11 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -53,7 +50,7 @@ func (deps *Deps) metricsdGet(path string, params []router.QueryValue, timeout t
 	}
 	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return nil, noAttr(v, "get")
+		return nil, pycompat.MissingAttribute(v, "get")
 	}
 	return m, nil
 }
@@ -118,75 +115,6 @@ func windowParams(rangeKey, site string, w *monitoringWindow) []router.QueryValu
 	return params
 }
 
-// ---- display names (services._load_display_map_from_cfg) ----
-
-var (
-	displayMu        sync.Mutex
-	displayMtime     = time.Time{}
-	displayMapCached map[string]string
-	displayLoaded    bool
-	cfgBackendRe     = regexp.MustCompile(`^\s*backend\s+(\S+)`)
-	cfgDisplayTagRe  = regexp.MustCompile(`^\s*#\s*display-name:\s*(.+)\s*$`)
-)
-
-func haproxyCfgForDisplay() string {
-	return strings.TrimSpace(envOr("HAPROXY_CFG", "/etc/haproxy/haproxy.cfg"))
-}
-
-// cfgLines reads a text file the way Python's text mode iterates it:
-// UTF-8 with errors="ignore" and universal newlines.
-func cfgLines(path string) ([]string, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	text := strings.ToValidUTF8(string(raw), "")
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	lines := strings.Split(text, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines, nil
-}
-
-func loadDisplayMap() map[string]string {
-	path := haproxyCfgForDisplay()
-	var mtime time.Time
-	if fi, err := os.Stat(path); err == nil {
-		mtime = fi.ModTime()
-	}
-	displayMu.Lock()
-	defer displayMu.Unlock()
-	if displayLoaded && mtime.Equal(displayMtime) {
-		return displayMapCached
-	}
-	mapping := map[string]string{}
-	if lines, err := cfgLines(path); err == nil {
-		current := ""
-		for _, line := range lines {
-			if m := cfgBackendRe.FindStringSubmatch(line); m != nil {
-				current = pycompat.StripSpace(m[1])
-				continue
-			}
-			if m := cfgDisplayTagRe.FindStringSubmatch(line); m != nil && current != "" {
-				if _, taken := mapping[current]; !taken {
-					mapping[current] = pycompat.StripSpace(m[1])
-				}
-			}
-		}
-	}
-	displayMtime, displayMapCached, displayLoaded = mtime, mapping, true
-	return mapping
-}
-
-// monitoringDisplayName is display_name: a backend's readable name.
-func monitoringDisplayName(proxy string) string {
-	if tagged := loadDisplayMap()[proxy]; tagged != "" {
-		return tagged
-	}
-	return strings.ReplaceAll(strings.TrimPrefix(proxy, "be_"), "_", ".")
-}
-
 func componentLabel(name, group string) string {
 	if group == "service" {
 		for _, prefix := range componentPrefixes {
@@ -198,32 +126,18 @@ func componentLabel(name, group string) string {
 	return name
 }
 
-// listOf is (payload.get(key) or []) iterated as entries.
-func listOf(m *pycompat.Map, key string) []any {
-	l, _ := pycompat.AsList(pycompat.OrValue(m.Value(key), []any{}))
-	return l
-}
-
-// intOr0 is int(value or 0); a value int() refuses is the 500 it was.
-func intOr0(v any) (int64, error) {
-	if !truthy(v) {
-		return 0, nil
-	}
-	return pycompat.Int(v)
-}
-
 func (deps *Deps) listSites() ([]api.MonitoringSite, error) {
 	payload, err := deps.metricsdGet("/api/v1/metrics/sites", nil, 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	sites := []api.MonitoringSite{}
-	for _, entry := range listOf(payload, "sites") {
+	for _, entry := range pycompat.ListEntries(payload, "sites") {
 		proxy := pycompat.OrStr(pycompat.Get(entry, "proxy"))
 		if proxy == "" {
 			continue
 		}
-		sites = append(sites, api.MonitoringSite{Proxy: proxy, Label: monitoringDisplayName(proxy)})
+		sites = append(sites, api.MonitoringSite{Proxy: proxy, Label: deps.displayNames.Label(proxy)})
 	}
 	sort.SliceStable(sites, func(i, j int) bool {
 		return strings.ToLower(sites[i].Label) < strings.ToLower(sites[j].Label)
@@ -253,8 +167,8 @@ func labelEntries(list []any, label func(entry *pycompat.Map) string) {
 	}
 }
 
-func monitoringStates(payload *pycompat.Map) {
-	objects := listOf(payload, "objects")
+func (deps *Deps) monitoringStates(payload *pycompat.Map) {
+	objects := pycompat.ListEntries(payload, "objects")
 	serversPerProxy := map[string]int{}
 	hasBackendRow := map[string]bool{}
 	for _, entry := range objects {
@@ -273,48 +187,12 @@ func monitoringStates(payload *pycompat.Map) {
 			kept = append(kept, entry)
 		}
 	}
-	labelEntries(kept, func(m *pycompat.Map) string { return monitoringDisplayName(pycompat.StrOrEmpty(m.Value("proxy"))) })
+	labelEntries(kept, func(m *pycompat.Map) string { return deps.displayNames.Label(pycompat.StrOrEmpty(m.Value("proxy"))) })
 	payload.Set("objects", kept)
 	payload.Set("collapsed", int64(len(objects)-len(kept)))
 }
 
 // ---- uplinks ----
-
-var (
-	cfgServerRe = regexp.MustCompile(`^\s+server\s+(?P<name>\S+)\s+(?P<host>[^\s:]+|\[[^\]]+\]):(?P<port>\d+)(?P<rest>.*)$`)
-)
-
-type backendServer struct {
-	proxy, server, host string
-	backup              bool
-}
-
-func backendServers() []backendServer {
-	path := haproxyCfgForDisplay()
-	lines, err := cfgLines(path)
-	if err != nil {
-		log.Printf("cannot read %s for uplinks: %s", path, pyFileError(err, path))
-		return nil
-	}
-	var found []backendServer
-	current := ""
-	for _, line := range lines {
-		if m := cfgBackendRe.FindStringSubmatch(line); m != nil {
-			current = m[1]
-			continue
-		}
-		if current == "" {
-			continue
-		}
-		m := cfgServerRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		found = append(found, backendServer{proxy: current, server: m[1], host: strings.Trim(m[2], "[]"),
-			backup: strings.Contains(m[4], " backup")})
-	}
-	return found
-}
 
 func isLocalHost(host string) bool {
 	text := strings.Trim(host, "[]")
@@ -351,7 +229,7 @@ func rangeOf(payload *pycompat.Map, rangeKey string) api.MetricsWindow {
 }
 
 func (deps *Deps) monitoringChannels(rangeKey string, w *monitoringWindow) (*api.MonitoringChannels, error) {
-	servers := backendServers()
+	servers := deps.displayNames.BackendServers()
 	payload, err := deps.metricsdGet("/api/v1/metrics/servers", windowParams(rangeKey, "", w), 10*time.Second)
 	if err != nil {
 		return nil, err
@@ -361,13 +239,13 @@ func (deps *Deps) monitoringChannels(rangeKey string, w *monitoringWindow) (*api
 		labels = pycompat.NewMap()
 	}
 	hidden := map[string]bool{}
-	for _, h := range listOf(payload, "hidden") {
+	for _, h := range pycompat.ListEntries(payload, "hidden") {
 		if hs, ok := h.(string); ok {
 			hidden[hs] = true
 		}
 	}
 	measured := map[[2]string]*pycompat.Map{}
-	for _, row := range listOf(payload, "servers") {
+	for _, row := range pycompat.ListEntries(payload, "servers") {
 		if m, ok := pycompat.AsMap(row); ok {
 			measured[[2]string{pyStr(m.Value("proxy")), pyStr(m.Value("server"))}] = m
 		}
@@ -383,31 +261,31 @@ func (deps *Deps) monitoringChannels(rangeKey string, w *monitoringWindow) (*api
 	var order []*channel
 	grouped := map[string]*channel{}
 	for _, entry := range servers {
-		if isLocalHost(entry.host) {
+		if isLocalHost(entry.Host) {
 			continue
 		}
-		ch := grouped[entry.host]
+		ch := grouped[entry.Host]
 		if ch == nil {
-			label, found := labels.Get(entry.host)
+			label, found := labels.Get(entry.Host)
 			if !found {
 				label = ""
 			}
-			ch = &channel{host: entry.host, label: label, backup: true}
-			grouped[entry.host] = ch
+			ch = &channel{host: entry.Host, label: label, backup: true}
+			grouped[entry.Host] = ch
 			order = append(order, ch)
 		}
-		ch.names = append(ch.names, entry.server)
-		ch.backends = append(ch.backends, entry.proxy)
+		ch.names = append(ch.names, entry.Server)
+		ch.backends = append(ch.backends, entry.Proxy)
 		// A link is only a reserve if every server on it is one.
-		if !entry.backup {
+		if !entry.Backup {
 			ch.backup = false
 		}
-		if row := measured[[2]string{entry.proxy, entry.server}]; row != nil {
+		if row := measured[[2]string{entry.Proxy, entry.Server}]; row != nil {
 			for _, col := range []struct {
 				key string
 				dst *int64
 			}{{"bytes_in", &ch.bytesIn}, {"bytes_out", &ch.bytesOut}, {"sessions", &ch.sessions}} {
-				n, err := intOr0(row.Value(col.key))
+				n, err := pycompat.IntOrZero(row.Value(col.key))
 				if err != nil {
 					return nil, err
 				}
@@ -490,7 +368,7 @@ func (deps *Deps) monitoringBackendTraffic(rangeKey string, w *monitoringWindow)
 	}
 	var order []*entry
 	grouped := map[string]*entry{}
-	for _, row := range listOf(payload, "servers") {
+	for _, row := range pycompat.ListEntries(payload, "servers") {
 		proxy := pycompat.StrOrEmpty(pycompat.Get(row, "proxy"))
 		if proxy == "" {
 			continue
@@ -505,7 +383,7 @@ func (deps *Deps) monitoringBackendTraffic(rangeKey string, w *monitoringWindow)
 			key string
 			dst *int64
 		}{{"bytes_in", &e.bytesIn}, {"bytes_out", &e.bytesOut}, {"sessions", &e.sessions}} {
-			n, err := intOr0(pycompat.Get(row, col.key))
+			n, err := pycompat.IntOrZero(pycompat.Get(row, col.key))
 			if err != nil {
 				return nil, err
 			}
@@ -514,7 +392,7 @@ func (deps *Deps) monitoringBackendTraffic(rangeKey string, w *monitoringWindow)
 	}
 	var total int64
 	for _, e := range order {
-		e.label = monitoringDisplayName(e.proxy)
+		e.label = deps.displayNames.Label(e.proxy)
 		total += e.bytesIn + e.bytesOut
 	}
 	sort.SliceStable(order, func(i, j int) bool {
@@ -541,9 +419,9 @@ func (deps *Deps) monitoringBackendRequests(rangeKey string, w *monitoringWindow
 		return nil, err
 	}
 	items := []api.MonitoringRequestRow{}
-	for _, entry := range listOf(payload, "backends") {
+	for _, entry := range pycompat.ListEntries(payload, "backends") {
 		proxy := pycompat.StrOrEmpty(pycompat.Get(entry, "proxy"))
-		requests, err := intOr0(pycompat.Get(entry, "requests"))
+		requests, err := pycompat.IntOrZero(pycompat.Get(entry, "requests"))
 		if err != nil {
 			return nil, err
 		}
@@ -553,7 +431,7 @@ func (deps *Deps) monitoringBackendRequests(rangeKey string, w *monitoringWindow
 		classes := map[string]int64{}
 		var answered int64
 		for _, col := range []string{"resp_2xx", "resp_3xx", "resp_4xx", "resp_5xx"} {
-			n, err := intOr0(pycompat.Get(entry, col))
+			n, err := pycompat.IntOrZero(pycompat.Get(entry, col))
 			if err != nil {
 				return nil, err
 			}
@@ -576,16 +454,16 @@ func (deps *Deps) monitoringBackendRequests(rangeKey string, w *monitoringWindow
 		if err != nil {
 			return nil, err
 		}
-		bin, err := intOr0(pycompat.Get(entry, "bytes_in"))
+		bin, err := pycompat.IntOrZero(pycompat.Get(entry, "bytes_in"))
 		if err != nil {
 			return nil, err
 		}
-		bout, err := intOr0(pycompat.Get(entry, "bytes_out"))
+		bout, err := pycompat.IntOrZero(pycompat.Get(entry, "bytes_out"))
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, api.MonitoringRequestRow{
-			Proxy: proxy, Label: monitoringDisplayName(proxy), Requests: requests, Answered: answered,
+			Proxy: proxy, Label: deps.displayNames.Label(proxy), Requests: requests, Answered: answered,
 			Response4xx: classes["resp_4xx"], Response5xx: classes["resp_5xx"],
 			Share4xx: api.Percentage(share(classes["resp_4xx"], answered)), Share5xx: api.Percentage(share(classes["resp_5xx"], answered)),
 			ResponseMSAvg: avg, ResponseMSMax: peak, BytesTotal: bin + bout,
@@ -642,7 +520,7 @@ func (deps *Deps) alertdStateMap(limit int) (*pycompat.Map, error) {
 	}
 	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return nil, noAttr(v, "get")
+		return nil, pycompat.MissingAttribute(v, "get")
 	}
 	return m, nil
 }
@@ -666,14 +544,14 @@ func (deps *Deps) monitoringEvents(rangeKey string, w *monitoringWindow) (*api.M
 	}
 	found := []api.MonitoringEvent{}
 	changes := deps.Audit().Query(AuditQuery{Actions: actions, Result: auditResultSuccess, Since: since, Until: until, Limit: maxMonitoringEvents})
-	totalChanges, err := intOr0(changes.Value("total"))
+	totalChanges, err := pycompat.IntOrZero(changes.Value("total"))
 	if err != nil {
 		return nil, err
 	}
 	truncated := totalChanges > maxMonitoringEvents
-	for _, row := range listOf(changes, "events") {
+	for _, row := range pycompat.ListEntries(changes, "events") {
 		action := pycompat.StrOrEmpty(pycompat.Get(row, "action"))
-		ts, err := intOr0(pycompat.Get(row, "ts"))
+		ts, err := pycompat.IntOrZero(pycompat.Get(row, "ts"))
 		if err != nil {
 			return nil, err
 		}
@@ -698,7 +576,7 @@ func (deps *Deps) monitoringEvents(rangeKey string, w *monitoringWindow) (*api.M
 		available = false
 		history = pycompat.NewMap()
 	} else if history, _ = pycompat.AsMap(hv); history == nil {
-		return nil, noAttr(hv, "get")
+		return nil, pycompat.MissingAttribute(hv, "get")
 	}
 	titles := map[string]string{}
 	if available {
@@ -707,13 +585,13 @@ func (deps *Deps) monitoringEvents(rangeKey string, w *monitoringWindow) (*api.M
 			return nil, err
 		}
 		if err == nil {
-			titles = ruleTitles(listOf(state, "catalogue"), true)
+			titles = ruleTitles(pycompat.ListEntries(state, "catalogue"), true)
 		}
 	}
 	var alertRows []api.MonitoringEvent
-	for _, row := range listOf(history, "events") {
+	for _, row := range pycompat.ListEntries(history, "events") {
 		kind := eventTransitions[pycompat.StrOrEmpty(pycompat.Get(row, "transition"))]
-		ts, err := intOr0(pycompat.Get(row, "ts"))
+		ts, err := pycompat.IntOrZero(pycompat.Get(row, "ts"))
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +636,7 @@ func (deps *Deps) monitoringAttention() (*api.MonitoringAttention, error) {
 		}
 		return nil, err
 	}
-	titles := ruleTitles(listOf(state, "catalogue"), false)
+	titles := ruleTitles(pycompat.ListEntries(state, "catalogue"), false)
 	type item struct {
 		row  api.MonitoringAlert
 		rank int
@@ -768,7 +646,7 @@ func (deps *Deps) monitoringAttention() (*api.MonitoringAttention, error) {
 		key     string
 		pending bool
 	}{{"active", false}, {"pending", true}} {
-		for _, row := range listOf(state, group.key) {
+		for _, row := range pycompat.ListEntries(state, group.key) {
 			severity := pycompat.StrOrEmpty(pycompat.Get(row, "severity"))
 			sev := -1
 			for i, s := range attentionSeverities {
@@ -780,7 +658,7 @@ func (deps *Deps) monitoringAttention() (*api.MonitoringAttention, error) {
 				continue
 			}
 			rule := pycompat.StrOrEmpty(pycompat.Get(row, "rule"))
-			since, err := intOr0(pycompat.Get(row, "since_ts"))
+			since, err := pycompat.IntOrZero(pycompat.Get(row, "since_ts"))
 			if err != nil {
 				return nil, err
 			}
@@ -871,7 +749,7 @@ func (a *App) registerMonitoring() {
 		}
 		payload, ok := pycompat.AsMap(raw)
 		if !ok {
-			return noAttr(raw, "get")
+			return pycompat.MissingAttribute(raw, "get")
 		}
 		labels, isMap := pycompat.AsMap(payload.Value("labels"))
 		hiddenV := payload.Value("hidden")
@@ -914,7 +792,7 @@ func (a *App) registerMonitoring() {
 		}
 		payload, ok := pycompat.AsMap(raw)
 		if !ok {
-			return noAttr(raw, "get")
+			return pycompat.MissingAttribute(raw, "get")
 		}
 		changesV := payload.Value("monitors")
 		var result *pycompat.Map
@@ -993,20 +871,20 @@ func (a *App) registerMonitoring() {
 				health, _ := pycompat.AsMap(pycompat.OrValue(payload.Value("health"), pycompat.NewMap()))
 				if health != nil {
 					for _, group := range []string{"backends", "servers"} {
-						labelEntries(listOf(health, group), func(m *pycompat.Map) string { return monitoringDisplayName(pycompat.StrOrEmpty(m.Value("proxy"))) })
+						labelEntries(pycompat.ListEntries(health, group), func(m *pycompat.Map) string { return a.Deps.displayNames.Label(pycompat.StrOrEmpty(m.Value("proxy"))) })
 					}
 				}
 				label := ""
 				if site != "" {
-					label = monitoringDisplayName(site)
+					label = a.Deps.displayNames.Label(site)
 				}
 				payload.Set("site_label", label)
 			case "/api/v1/metrics/series":
-				labelEntries(listOf(payload, "components"), func(m *pycompat.Map) string {
+				labelEntries(pycompat.ListEntries(payload, "components"), func(m *pycompat.Map) string {
 					return componentLabel(pycompat.StrOrEmpty(m.Value("name")), pycompat.StrOrEmpty(m.Value("group")))
 				})
 			case "/api/v1/metrics/states":
-				monitoringStates(payload)
+				a.Deps.monitoringStates(payload)
 			}
 			return c.JSON(200, payload)
 		}

@@ -217,7 +217,7 @@ type simpleBackendState struct {
 
 func (deps *Deps) readSimpleBackendState() simpleBackendState {
 	st := simpleBackendState{byDomain: map[string]string{}}
-	items, ok := pycompat.AsList(deps.getBackendsStatus().Value("items"))
+	items, ok := pycompat.AsList(deps.runtime.GetBackendsStatus().Value("items"))
 	if !ok {
 		return st
 	}

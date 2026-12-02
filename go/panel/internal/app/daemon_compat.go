@@ -42,7 +42,7 @@ func asObject(v any, err error) (*pycompat.Map, error) {
 	}
 	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return nil, noAttr(v, "get")
+		return nil, pycompat.MissingAttribute(v, "get")
 	}
 	return m, nil
 }

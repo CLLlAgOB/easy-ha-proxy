@@ -13,10 +13,13 @@ import (
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/geoip"
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/proxyruntime"
 )
 
 // Deps owns configuration and process-local state for one panel.
 type Deps struct {
+	runtime                 *proxyruntime.Service
+	displayNames            proxyruntime.DisplayNames
 	portalHostsMu           sync.Mutex
 	portalHosts             map[string]portalHostsEntry
 	autheliaBansMaxResponse int64
@@ -130,6 +133,14 @@ func newDeps(cfg *config.Config) *Deps {
 		alertSocket:           envStrip("ALERTD_SOCKET_PATH", configured(cfg.AlertdSocket, "/run/easy-ha-proxy/easy-ha-proxy-alertd.sock")),
 		alertToken:            strings.TrimSpace(envOr("ALERTD_TOKEN", cfg.AlertdToken)),
 	}
+	deps.displayNames.Path = strings.TrimSpace(envOr("HAPROXY_CFG", "/etc/haproxy/haproxy.cfg"))
+	deps.runtime = proxyruntime.New(proxyruntime.Config{
+		Socket: deps.SOCKET, WhitelistFile: deps.WhitelistFile, WhitelistGlobalFile: deps.WhitelistGlobalFile,
+		ExcludeExact:  envOr("UI_EXCLUDE_EXACT", "be_admin,be_stats,be_http_challenge,be_tls_terminator,be_maintenance"),
+		ExcludePrefix: envOr("UI_EXCLUDE_PREFIX", "tbl_"),
+		CountryReader: deps.countryReader, Clients: deps.clients,
+		DisplayNames: deps.displayNames.Load, ReloadHAProxy: deps.ReloadHAProxy, ControldGetAttackers: deps.ControldGetAttackers,
+	})
 	deps.signInPortals = deps.defaultSignInPortals
 	deps.autheliaSetCookies = deps.defaultAutheliaSetCookies
 	deps.issueSignInPortalCert = deps.defaultIssueSignInPortalCert
@@ -144,3 +155,5 @@ func newDeps(cfg *config.Config) *Deps {
 	deps.initVarsEditor()
 	return deps
 }
+
+func (deps *Deps) EnsureWhitelistFile() { deps.runtime.EnsureWhitelistFile() }

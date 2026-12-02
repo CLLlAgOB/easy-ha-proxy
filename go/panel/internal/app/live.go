@@ -6,6 +6,7 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/internal/validation"
@@ -138,7 +139,7 @@ type connEntry struct{ rate, cur int64 }
 func (deps *Deps) connectionTable() ([]string, map[string]connEntry) {
 	raw := ""
 	for _, table := range []string{"tbl_conn_edge", "fe_https"} {
-		out, err := deps.runtimeCmd("show table " + table)
+		out, err := deps.runtime.RuntimeCmd("show table " + table)
 		if err != nil {
 			continue
 		}
@@ -192,10 +193,10 @@ func authorizedAddresses(table *pycompat.Map) map[string]bool {
 	if table == nil {
 		return out
 	}
-	for _, row := range tableRows(table) {
-		n, err := pycompat.Int(rowAt(row, 1))
+	for _, row := range proxyruntime.TableRows(table) {
+		n, err := pycompat.Int(proxyruntime.RowAt(row, 1))
 		if err == nil && n > 0 {
-			out[pyStr(rowAt(row, 0))] = true
+			out[pyStr(proxyruntime.RowAt(row, 0))] = true
 		}
 	}
 	return out
@@ -205,7 +206,7 @@ func (deps *Deps) liveCountry(ip string, cache map[string]string) string {
 	if code, ok := cache[ip]; ok {
 		return code
 	}
-	code := deps.getCountryCode(ip)
+	code := deps.runtime.GetCountryCode(ip)
 	if !liveCountryRe.MatchString(code) {
 		code = ""
 	}
@@ -229,7 +230,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 	limits := c.App.Deps.connectionLimits()
 	burst, concurrent := limits.Value("burst").(int64), limits.Value("concurrent").(int64)
 	allowed := networksIn(c.App.Deps.WhitelistGlobalFile)
-	authTable, err := c.App.Deps.getIPAuthTable()
+	authTable, err := c.App.Deps.runtime.GetIPAuthTable()
 	if err != nil {
 		authTable = pycompat.NewMap()
 	}
@@ -260,7 +261,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 	ipOf := func(row any) (string, error) {
 		m, ok := pycompat.AsMap(row)
 		if !ok {
-			return "", noAttr(row, "update")
+			return "", pycompat.MissingAttribute(row, "update")
 		}
 		v, found := m.Get("ip")
 		if !found {
@@ -268,7 +269,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 		}
 		return pyStr(v), nil
 	}
-	for _, row := range listOf(snapshot, "addresses") {
+	for _, row := range pycompat.ListEntries(snapshot, "addresses") {
 		ip, err := ipOf(row)
 		if err != nil {
 			return nil, err
@@ -276,7 +277,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 		mergeInto(row.(*pycompat.Map), state(ip))
 	}
 	for _, key := range []string{"events", "slow"} {
-		for _, event := range listOf(snapshot, key) {
+		for _, event := range pycompat.ListEntries(snapshot, key) {
 			ip, err := ipOf(event)
 			if err != nil {
 				return nil, err
@@ -287,7 +288,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 	if wanted := req.Country; wanted != "" {
 		keep := func(key string) {
 			kept := []any{}
-			for _, e := range listOf(snapshot, key) {
+			for _, e := range pycompat.ListEntries(snapshot, key) {
 				if pycompat.Get(e, "country") == wanted {
 					kept = append(kept, e)
 				}
@@ -299,7 +300,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 		keep("slow")
 	}
 	seen := map[string]*pycompat.Map{}
-	for _, row := range listOf(snapshot, "addresses") {
+	for _, row := range pycompat.ListEntries(snapshot, "addresses") {
 		if m, ok := pycompat.AsMap(row); ok {
 			seen[pyStr(m.Value("ip"))] = m
 		}
@@ -405,18 +406,18 @@ func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 		sites = map[string]*pycompat.Map{}
 	}
 	rows := []api.LiveDecision{}
-	for _, item := range listOf(payload, "decisions") {
+	for _, item := range pycompat.ListEntries(payload, "decisions") {
 		m, ok := pycompat.AsMap(item)
 		if !ok {
-			return nil, noAttr(item, "get")
+			return nil, pycompat.MissingAttribute(item, "get")
 		}
 		action, source := pycompat.StrOrEmpty(m.Value("action")), pycompat.StrOrEmpty(m.Value("source"))
 		ip := pycompat.StrOrEmpty(m.Value("ip"))
 		summary := asMapOr(pycompat.OrValue(m.Value("summary"), pycompat.NewMap()))
 		over := []api.LiveCounter{}
-		for _, entry := range listOf(summary, "over") {
+		for _, entry := range pycompat.ListEntries(summary, "over") {
 			site := pycompat.StrOrEmpty(pycompat.Get(entry, "site"))
-			value, err := intOr0(pycompat.Get(entry, "value"))
+			value, err := pycompat.IntOrZero(pycompat.Get(entry, "value"))
 			if err != nil {
 				return nil, err
 			}
@@ -425,7 +426,7 @@ func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 		}
 		ints := map[string]int64{}
 		for _, key := range []string{"id", "ts", "code", "score", "strike"} {
-			n, err := intOr0(m.Value(key))
+			n, err := pycompat.IntOrZero(m.Value(key))
 			if err != nil {
 				return nil, err
 			}
@@ -436,12 +437,12 @@ func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 			until = when(m.Value("until"))
 		}
 		categories := []string{}
-		for _, name := range listOf(summary, "categories") {
+		for _, name := range pycompat.ListEntries(summary, "categories") {
 			if len(categories) < 4 {
 				categories = append(categories, pyStr(name))
 			}
 		}
-		country := c.App.Deps.getCountryCode(ip)
+		country := c.App.Deps.runtime.GetCountryCode(ip)
 		rows = append(rows, api.LiveDecision{
 			ID: ints["id"], TS: ints["ts"], When: when(m.Value("ts")), IP: ip,
 			Country: country, Label: decisionLabel(action, source),
@@ -449,12 +450,12 @@ func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 			Score: ints["score"], Strike: ints["strike"], Categories: categories, Over: over,
 		})
 	}
-	next, err := intOr0(payload.Value("next"))
+	next, err := pycompat.IntOrZero(payload.Value("next"))
 	if err != nil {
 		return nil, err
 	}
 	sources := []string{}
-	for _, name := range listOf(payload, "sources") {
+	for _, name := range pycompat.ListEntries(payload, "sources") {
 		sources = append(sources, pyStr(name))
 	}
 	return &api.LiveDecisions{OK: true, Kind: kind, Decisions: rows, Next: next, Sources: sources}, nil
@@ -462,7 +463,7 @@ func (c *Ctx) decisionFeed() (*api.LiveDecisions, error) {
 
 // banAddress is ban_address: one address banned by hand.
 func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.LiveBan, error) {
-	if !ipv4DottedRe.MatchString(ip) {
+	if !proxyruntime.IsDottedIPv4(ip) {
 		return &api.LiveBan{Error: "Only an IPv4 address can be banned"}, nil
 	}
 	if a, ok := validation.PyIPAddress(ip); !ok || !a.Is4() {
@@ -475,7 +476,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 		if !dropAllowlist {
 			return &api.LiveBan{AllowListed: true, Error: "The address is on the global allow list, so a ban would not apply"}, nil
 		}
-		removed, errText := deps.removeHostFromGlobalWhitelist(ip)
+		removed, errText := deps.runtime.RemoveHostFromGlobalWhitelist(ip)
 		if errText != "" {
 			return &api.LiveBan{Error: "Could not update the allow list: " + errText}, nil
 		}
@@ -501,7 +502,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 	} else {
 		log.Printf("security engine not reachable while banning %s by hand: %v", ip, err)
 		// The engine is down: HAProxy alone, as before, and said so.
-		reply, err := deps.runtimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 1 data.gpt0 %d", ip, manualBanCode))
+		reply, err := deps.runtime.RuntimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 1 data.gpt0 %d", ip, manualBanCode))
 		if err != nil {
 			return nil, err
 		}
@@ -510,7 +511,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 		}
 		note = "Banned in HAProxy, but the security engine did not answer: the ban will not come back after HAProxy restarts."
 	}
-	invalidateTableCache()
+	deps.runtime.InvalidateTableCache()
 	return &api.LiveBan{OK: true, IP: ip, Code: manualBanCode, DroppedFromAllowlist: &dropAllowlist, Note: note}, nil
 }
 
@@ -547,7 +548,7 @@ func (a *App) registerLive() {
 		raw := c.silentJSONMap()
 		payload, ok := pycompat.AsMap(raw)
 		if !ok {
-			return noAttr(raw, "get")
+			return pycompat.MissingAttribute(raw, "get")
 		}
 		ip := pycompat.StripSpace(pycompat.StrOrEmpty(payload.Value("ip")))
 		drop := truthy(payload.Value("drop_allowlist"))

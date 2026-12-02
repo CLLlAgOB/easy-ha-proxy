@@ -5,6 +5,7 @@ package app
 
 import (
 	"crypto/subtle"
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"log"
@@ -33,7 +34,7 @@ func promNumber(v any) (float64, bool) {
 	if v == nil {
 		return 0, false
 	}
-	f, err := pyFloatStrict(v)
+	f, err := proxyruntime.PyFloatStrict(v)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
@@ -119,7 +120,7 @@ func flag(b bool) int64 {
 
 // The sources, as services_prometheus_sources.readers().
 func (deps *Deps) promHAProxy() (any, error) {
-	return pycompat.NewMap("backends", deps.listRuntimeBackends()), nil
+	return pycompat.NewMap("backends", deps.runtime.ListRuntimeBackends()), nil
 }
 
 func (deps *Deps) promStorage() (any, error) {
@@ -129,7 +130,7 @@ func (deps *Deps) promStorage() (any, error) {
 	}
 	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return nil, noAttr(v, "get")
+		return nil, pycompat.MissingAttribute(v, "get")
 	}
 	if inner, ok := pycompat.AsMap(m.Value("storage")); ok {
 		return inner, nil
@@ -219,14 +220,14 @@ func (deps *Deps) promCollect() string {
 
 	if haproxy := read("haproxy", deps.promHAProxy); haproxy != nil {
 		var total, healthy, sessions []promSample
-		for _, entry := range listOf(haproxy, "backends") {
+		for _, entry := range pycompat.ListEntries(haproxy, "backends") {
 			m, ok := pycompat.AsMap(entry)
 			if !ok || !truthy(m.Value("backend")) {
 				continue
 			}
 			labels := map[string]string{"backend": promLabel(m.Value("backend"))}
 			var servers []*pycompat.Map
-			for _, s := range listOf(m, "servers") {
+			for _, s := range pycompat.ListEntries(m, "servers") {
 				if sm, ok := pycompat.AsMap(s); ok {
 					servers = append(servers, sm)
 				}
@@ -237,7 +238,7 @@ func (deps *Deps) promCollect() string {
 				if strings.HasPrefix(st, "UP") || strings.HasPrefix(st, "NO CHECK") {
 					up++
 				}
-				n, _ := intOr0(s.Value("sessions"))
+				n, _ := pycompat.IntOrZero(s.Value("sessions"))
 				sess += n
 			}
 			total = append(total, promSample{labels, int64(len(servers))})

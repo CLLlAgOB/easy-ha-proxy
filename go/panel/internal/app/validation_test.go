@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,7 +9,7 @@ import (
 
 func TestCanonicalCIDRRejectsOverbroadPrefixes(t *testing.T) {
 	for _, bad := range []string{"0.0.0.0/0", "128.0.0.0/1", "10.0.0.0/7", "::/0", "2000::/3", "2001:db8::/31"} {
-		if got, ok := canonicalCIDR(bad); ok {
+		if got, ok := proxyruntime.CanonicalCIDR(bad); ok {
 			t.Errorf("expected %q to be rejected, got %q", bad, got)
 		}
 	}
@@ -18,8 +19,8 @@ func TestCanonicalCIDRRejectsOverbroadPrefixes(t *testing.T) {
 		"2001:db8::/32": "2001:db8::/32",
 		"2001:db8::1":   "2001:db8::1/128",
 	} {
-		if got, ok := canonicalCIDR(in); !ok || got != want {
-			t.Errorf("canonicalCIDR(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
+		if got, ok := proxyruntime.CanonicalCIDR(in); !ok || got != want {
+			t.Errorf("proxyruntime.CanonicalCIDR(%q) = (%q, %v), want (%q, true)", in, got, ok, want)
 		}
 	}
 }
@@ -43,11 +44,11 @@ func TestAllowListKeepsTooWideNetworksRemovable(t *testing.T) {
 		{"198.51.100.7", false, true, "# HAProxy whitelist\n192.0.2.0/24\n198.51.100.7/32\n"},
 		{"198.51.100.7", true, false, "# HAProxy whitelist\n192.0.2.0/24\n"},
 	} {
-		cidr, addable, ok := parseCIDR(step.value)
+		cidr, addable, ok := proxyruntime.ParseCIDR(step.value)
 		if !ok {
 			t.Fatalf("%s is not a network", step.value)
 		}
-		removed, added, err := toggleCIDRInFile(path, cidr, addable)
+		removed, added, err := proxyruntime.ToggleCIDRInFile(path, cidr, addable)
 		raw, _ := os.ReadFile(path)
 		if err != nil || removed != step.removed || added != step.added || string(raw) != step.content {
 			t.Fatalf("%s: removed %v, added %v, %v, file %q", step.value, removed, added, err, raw)

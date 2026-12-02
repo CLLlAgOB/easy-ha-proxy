@@ -31,3 +31,8 @@ func New(config Config) Clients {
 type OSError struct{ Msg string }
 
 func (e *OSError) Error() string { return e.Msg }
+
+// FormatFileError includes the path in the Python-compatible file error.
+func FormatFileError(err error, path string) string {
+	return FormatOSError(err) + ": '" + path + "'"
+}

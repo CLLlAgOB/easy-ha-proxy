@@ -597,7 +597,7 @@ func (a *App) registerUpdatesOps() {
 	a.Handle("ssh_security.unblock_history", func(c *Ctx) error {
 		history := a.Deps.Audit().Query(AuditQuery{Action: "ssh.unban", Result: auditResultSuccess, Limit: 25})
 		events := []any{}
-		for _, row := range listOf(history, "events") {
+		for _, row := range pycompat.ListEntries(history, "events") {
 			events = append(events, pycompat.NewMap("ts", pycompat.Get(row, "ts"), "actor", pycompat.Get(row, "actor"), "summary", pycompat.Get(row, "summary")))
 		}
 		return c.JSON(200, pycompat.NewMap("ok", true, "available", history.Value("available"), "events", events))

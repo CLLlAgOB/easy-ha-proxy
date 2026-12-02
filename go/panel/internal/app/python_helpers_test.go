@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/validation"
 	"math"
 	"testing"
@@ -56,8 +57,8 @@ func TestPyIsGlobal(t *testing.T) {
 		if !ok {
 			t.Fatalf("validation.PyIPAddress(%q) failed", tc.in)
 		}
-		if got := pyIsGlobal(a); got != tc.want {
-			t.Errorf("pyIsGlobal(%q) = %v, want %v", tc.in, got, tc.want)
+		if got := proxyruntime.PyIsGlobal(a); got != tc.want {
+			t.Errorf("proxyruntime.PyIsGlobal(%q) = %v, want %v", tc.in, got, tc.want)
 		}
 	}
 }

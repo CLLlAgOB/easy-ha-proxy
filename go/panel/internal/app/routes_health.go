@@ -88,11 +88,6 @@ func (deps *Deps) healthdCall(method, path string, params []router.QueryValue, b
 	return v, nil
 }
 
-// noAttr is the AttributeError a view hits calling a dict method on a non-dict.
-func noAttr(v any, attr string) error {
-	return fmt.Errorf("'%s' object has no attribute '%s'", pycompat.TypeName(v), attr)
-}
-
 // healthJSONError is the broad "except Exception" of each view: 502 with str(e).
 func (c *Ctx) healthJSONError(what string, err error) error {
 	log.Printf("healthd %s error: %v", what, err)
@@ -169,7 +164,7 @@ func strField(payload *pycompat.Map, key string) (string, error) {
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", noAttr(v, "strip")
+		return "", pycompat.MissingAttribute(v, "strip")
 	}
 	return s, nil
 }
@@ -264,7 +259,7 @@ func (a *App) registerHealth() {
 		}
 		m, isMap := pycompat.AsMap(data)
 		if !isMap {
-			return c.healthJSONError("recent systemd logs", noAttr(data, "get"))
+			return c.healthJSONError("recent systemd logs", pycompat.MissingAttribute(data, "get"))
 		}
 		status := 200
 		if m.Value("ok") == false && truthy(m.Value("invalid_units")) {
@@ -330,7 +325,7 @@ func (a *App) registerHealth() {
 		}
 		caps, isMap := pycompat.AsMap(capsV)
 		if !isMap {
-			return c.healthJSONError("capabilities validate", noAttr(capsV, "get"))
+			return c.healthJSONError("capabilities validate", pycompat.MissingAttribute(capsV, "get"))
 		}
 		if caps.Value("ok") != true {
 			return c.JSON(502, pycompat.NewMap("ok", false, "error", "healthd capabilities not ok"))
@@ -340,7 +335,7 @@ func (a *App) registerHealth() {
 		if truthy(allowedV) {
 			allowedMap, isMap := pycompat.AsMap(allowedV)
 			if !isMap {
-				return c.healthJSONError("capabilities validate", noAttr(allowedV, "items"))
+				return c.healthJSONError("capabilities validate", pycompat.MissingAttribute(allowedV, "items"))
 			}
 			if list, ok := allowedMap.Value(name).([]any); ok {
 				for _, x := range list {
@@ -382,7 +377,7 @@ func (a *App) registerHealth() {
 		}
 		data, isMap := pycompat.AsMap(dataV)
 		if !isMap {
-			return failed(noAttr(dataV, "get"))
+			return failed(pycompat.MissingAttribute(dataV, "get"))
 		}
 		if !pycompat.Has(data, "text") {
 			out := pyStr(pycompat.OrValue(data.Value("stdout"), ""))

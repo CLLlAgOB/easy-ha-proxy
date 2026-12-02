@@ -5,6 +5,7 @@ package app
 // from and written to guardd.
 
 import (
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
 	"fmt"
@@ -92,10 +93,10 @@ func (c *Ctx) simulatorParams() []router.QueryValue {
 func (deps *Deps) annotate(entry any) error {
 	m, ok := pycompat.AsMap(entry)
 	if !ok {
-		return noAttr(entry, "get")
+		return pycompat.MissingAttribute(entry, "get")
 	}
 	if addr := pycompat.StrOrEmpty(m.Value("ip")); addr != "" {
-		m.Set("country", deps.getCountryCode(addr))
+		m.Set("country", deps.runtime.GetCountryCode(addr))
 	}
 	return nil
 }
@@ -258,7 +259,7 @@ func (a *App) registerSecurity() {
 		if err != nil {
 			return nil, err
 		}
-		for _, e := range listOf(payload, "addresses") {
+		for _, e := range pycompat.ListEntries(payload, "addresses") {
 			if err := a.Deps.annotate(e); err != nil {
 				return nil, err
 			}
@@ -282,7 +283,7 @@ func (a *App) registerSecurity() {
 			log.Printf("cannot read site limits for the rate warnings: %v", err)
 			limits = map[string]*pycompat.Map{}
 		}
-		for _, row := range append(append([]any{}, listOf(payload, "open")...), listOf(payload, "recent")...) {
+		for _, row := range append(append([]any{}, pycompat.ListEntries(payload, "open")...), pycompat.ListEntries(payload, "recent")...) {
 			if err := a.Deps.annotate(row); err != nil {
 				return nil, err
 			}
@@ -310,11 +311,11 @@ func (a *App) registerSecurity() {
 			log.Printf("cannot read site limits for the findings: %v", err)
 			limits = map[string]*pycompat.Map{}
 		}
-		contributions := listOf(payload, "contributions")
+		contributions := pycompat.ListEntries(payload, "contributions")
 		for _, contribution := range contributions {
 			m, ok := pycompat.AsMap(contribution)
 			if !ok {
-				return noAttr(contribution, "get")
+				return pycompat.MissingAttribute(contribution, "get")
 			}
 			explain(m, limits)
 		}
@@ -560,7 +561,7 @@ func (a *App) registerSecurity() {
 			raw := c.silentJSONMap()
 			payload, isMap := pycompat.AsMap(raw)
 			if !isMap {
-				return noAttr(raw, "get")
+				return pycompat.MissingAttribute(raw, "get")
 			}
 			entry := AuditEntry{ObjectType: "adaptive_protection"}
 			if !c.Superadmin() {
@@ -676,7 +677,7 @@ func (a *App) registerSecurity() {
 		raw := c.silentJSONMap()
 		payload, isMap := pycompat.AsMap(raw)
 		if !isMap {
-			return noAttr(raw, "get")
+			return pycompat.MissingAttribute(raw, "get")
 		}
 		requested := pycompat.StrOrEmpty(payload.Value("mode"))
 		entry := AuditEntry{ObjectType: "adaptive_protection", ObjectID: requested}
@@ -766,7 +767,7 @@ func (a *App) registerSecurity() {
 				log.Printf("request log export stopped: %v", err)
 				break
 			}
-			rows := listOf(found, "requests")
+			rows := pycompat.ListEntries(found, "requests")
 			if len(rows) > exportRows-written {
 				rows = rows[:exportRows-written]
 			}
@@ -776,7 +777,7 @@ func (a *App) registerSecurity() {
 				if !ok {
 					return nil // the AttributeError ended the stream where it got to
 				}
-				ts, err := pyFloatStrict(pycompat.OrValue(m.Value("ts"), int64(0)))
+				ts, err := proxyruntime.PyFloatStrict(pycompat.OrValue(m.Value("ts"), int64(0)))
 				if err != nil {
 					return nil
 				}
@@ -804,7 +805,7 @@ func (a *App) registerSecurity() {
 		raw := c.silentJSONMap()
 		payload, isMap := pycompat.AsMap(raw)
 		if !isMap {
-			return noAttr(raw, "get")
+			return pycompat.MissingAttribute(raw, "get")
 		}
 		wanted := truthy(payload.Value("enabled"))
 		objectID := strings.ToLower(pyStr(wanted))
