@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
 
 const (
@@ -52,7 +54,6 @@ var (
 	durationPartRe       = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*(us|ms|min|s|h|d)`)
 	onCalendarRe         = regexp.MustCompile(`OnCalendar=([^;}]*)`)
 	busctlUint64Re       = regexp.MustCompile(`^t\s+([0-9]+)$`)
-	repoURLRe            = regexp.MustCompile(`https?://\S+`)
 	codenameRe           = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
 	hex32Re              = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	hex64Re              = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -338,7 +339,7 @@ var runCommand = func(argv []string, opts cmdOpts) (int, string, error) {
 		return rc, full, nil
 	}
 	tail := out.String()
-	redacted := repoURLRe.ReplaceAllString(tail, "[repository]")
+	redacted := tools.RedactRepositoryURLs(tail)
 	if opts.check && rc != 0 {
 		if opts.stdout != nil {
 			_, _ = fmt.Fprintln(opts.stdout, redacted)

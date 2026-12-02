@@ -61,7 +61,8 @@ exit 100
 		t.Fatalf("%v %v", result, err)
 	}
 	msg := result["error"].(string)
-	if !strings.Contains(msg, "exit 100") || strings.Contains(msg, "secret") || !strings.Contains(msg, "Failed to fetch [repository]  401 Unauthorized") {
+	if !strings.Contains(msg, "exit 100") || strings.Contains(msg, "secret") || strings.Contains(msg, "dists") ||
+		!strings.Contains(msg, "Failed to fetch https://repo.example  401 Unauthorized") {
 		t.Fatalf("error %q", msg)
 	}
 	raw, _ := os.ReadFile(state)
@@ -87,5 +88,18 @@ func TestADamagedAptRecordIsNotTrusted(t *testing.T) {
 	os.WriteFile(state, []byte("{not json"), 0o600)
 	if got := AssessAptMetadata(state, root, time.Now()); got["fresh"] != false || got["error"] != "APT metadata has not been verified" {
 		t.Fatalf("assess %v", got)
+	}
+}
+
+func TestRepositoryURLsKeepOnlySchemeAndHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"Err:3 http://apt.armbian.com bookworm InRelease 502":                "Err:3 http://apt.armbian.com bookworm InRelease 502",
+		"https://user:tok@mirror.example:8443/debian/dists/x?sig=abc failed": "https://mirror.example:8443 failed",
+		"http://[2001:db8::1]/debian 404":                                    "http://[2001:db8::1] 404",
+		"https://%zz bad":                                                    "[repository] bad",
+	} {
+		if got := RedactRepositoryURLs(in); got != want {
+			t.Errorf("RedactRepositoryURLs(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

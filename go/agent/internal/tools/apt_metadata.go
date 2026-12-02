@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +31,25 @@ const (
 )
 
 var aptRepositoryURL = regexp.MustCompile(`https?://\S+`)
+
+// RedactRepositoryURLs keeps each URL's scheme and host, so the operator can
+// tell which repository failed, and drops the parts that may carry
+// credentials or tokens: user info, path, query and fragment.
+func RedactRepositoryURLs(text string) string {
+	return aptRepositoryURL.ReplaceAllStringFunc(text, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return "[repository]"
+		}
+		host := u.Hostname()
+		if port := u.Port(); port != "" {
+			host = net.JoinHostPort(host, port)
+		} else if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return u.Scheme + "://" + host
+	})
+}
 
 // aptGetPath is apt-get; the tests put a stand-in there.
 var aptGetPath = "/usr/bin/apt-get"
@@ -130,7 +151,7 @@ func RefreshAptMetadata(path, root string, timeout time.Duration) (map[string]an
 					detail = last
 				}
 				if detail != "" {
-					detail = aptRepositoryURL.ReplaceAllString(detail, "[repository]")
+					detail = RedactRepositoryURLs(detail)
 					if len(detail) > 300 {
 						detail = detail[:300]
 					}

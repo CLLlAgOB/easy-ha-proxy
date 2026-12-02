@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
 
 var (
@@ -64,7 +65,7 @@ var guardRun = func(argv []string) (string, error) {
 		if len(argv) > 1 {
 			label += " " + argv[1]
 		}
-		detail := repoURLRe.ReplaceAllString(stderr.String(), "[repository]")
+		detail := tools.RedactRepositoryURLs(stderr.String())
 		detail = strings.Join(strings.Fields(detail), " ")
 		if len(detail) > 2000 {
 			detail = detail[:2000]

@@ -1,6 +1,7 @@
 package stages
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -288,6 +289,60 @@ func adminNativeCleanup(b *Builder) []engine.Step {
 	}
 }
 
+// unpackNativeBundle puts a tarball bundle's sbin/ and lib/ into the staging
+// directory, only when the bundle is not the one unpacked last time (a stamp
+// holds its SHA-256) or a staged binary is missing: unpacking on every run
+// showed every update and plan as changed. It also writes image.json, as the
+// OCI pull does, so the updates page shows the staged revision instead of the
+// one an earlier OCI delivery left there.
+func unpackNativeBundle(stage, bundle, mode string) engine.Resource {
+	stamp := stage + "/.bundle.sha256"
+	staged := []string{stage + "/sbin/easy-ha-proxy-agent", stage + "/sbin/guardd-core"}
+	return &engine.Func{Desc: "unpack " + bundle,
+		CheckFn: func(sys *engine.System) (engine.Change, error) {
+			sum, err := fileSHA256(sys.Path(bundle))
+			if err != nil {
+				// No bundle yet in a plan: the copy before would bring it.
+				return engine.Change{Needed: true, Summary: "unpack the bundle"}, nil
+			}
+			current, _ := os.ReadFile(sys.Path(stamp))
+			if strings.TrimSpace(string(current)) != sum {
+				return engine.Change{Needed: true, Summary: "unpack bundle " + sum[:12]}, nil
+			}
+			for _, p := range staged {
+				if fi, err := os.Stat(sys.Path(p)); err != nil || !fi.Mode().IsRegular() {
+					return engine.Change{Needed: true, Summary: "unpack: staged " + filepath.Base(p) + " is missing"}, nil
+				}
+			}
+			return engine.Change{}, nil
+		},
+		ApplyFn: func(sys *engine.System) error {
+			sum, err := fileSHA256(sys.Path(bundle))
+			if err != nil {
+				return err
+			}
+			// The stamp goes first: an unpack cut short is redone next time.
+			for _, p := range []string{stamp, stage + "/sbin", stage + "/lib"} {
+				if err := os.RemoveAll(sys.Path(p)); err != nil {
+					return err
+				}
+			}
+			if out, code, err := sys.Exec("tar", "-xzf", sys.Path(bundle), "-C", sys.Path(stage)); err != nil || code != 0 {
+				return fmt.Errorf("tar -xzf %s failed (exit %d): %v %s", bundle, code, err, strings.TrimSpace(out))
+			}
+			revision, _, _ := sys.Exec(sys.Path(staged[0]), "cli", "--revision")
+			meta, err := json.Marshal(map[string]string{"image": mode + " bundle", "digest": "sha256:" + sum,
+				"revision": strings.TrimSpace(revision)})
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(sys.Path(stage+"/image.json"), append(meta, '\n'), 0o644); err != nil {
+				return err
+			}
+			return os.WriteFile(sys.Path(stamp), []byte(sum+"\n"), 0o600)
+		}}
+}
+
 // adminNative transcribes native.yml: the release bundle (a local tarball,
 // HTTPS with a pinned checksum, or the OCI image CI tagged with this
 // revision), smoke checks, the two binaries replaced together (the first put
@@ -383,14 +438,10 @@ func adminNative(b *Builder) []engine.Step {
 			return err == nil && sum == strings.ToLower(checksum)
 		}, "Prepare the verified native release bundle on this host before offline restore."),
 	}
-	for _, dir := range []string{"sbin", "lib"} {
-		steps = append(steps, engine.Step{Name: "native-daemons | Clear previous staged files before unpacking tarball bundle",
-			When: is("local", "https"), Resource: &engine.Absent{Path: stage + "/" + dir}})
-	}
 	pull := &engine.Command{ChangedWhen: func(out string, _ int) bool { return strings.Contains(out, "NATIVE_BUNDLE_CHANGED") }}
 	steps = append(steps,
-		engine.Step{Name: "native-daemons | Unpack tarball bundle into staging directory", When: is("local", "https"),
-			Resource: &engine.Command{Argv: []string{"tar", "-xzf", bundle, "-C", stage}, Changes: true}},
+		engine.Step{Name: "native-daemons | Unpack the tarball bundle into staging when it changed", When: is("local", "https"),
+			Resource: unpackNativeBundle(stage, bundle, mode)},
 		engine.Step{Name: "native-daemons | Read the source revision being installed",
 			When: func(*engine.Run) bool { return mode == "oci" && pin }, Resource: revision},
 		engine.Step{Name: "native-daemons | Pull and verify native binary bundle from OCI image", When: is("oci"),
