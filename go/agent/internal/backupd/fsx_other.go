@@ -39,6 +39,8 @@ func fstatInfo(f *os.File) (statInfo, error) {
 
 const oNoFollow = 0
 
+func openRealDirectory(path string) (*os.File, error) { return os.Open(path) }
+
 func geteuid() int                          { return 0 }
 func setOwner(_ string, _, _ int) error     { return nil }
 func setOwnerFd(_ *os.File, _, _ int) error { return nil }

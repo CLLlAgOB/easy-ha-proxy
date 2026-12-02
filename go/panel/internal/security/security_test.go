@@ -412,25 +412,42 @@ func TestBoundaryCanonicalizesPathForRBAC(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	for _, rawPath := range []string{
-		"//api/unban",
-		"/./api/unban",
-		"/api/unban/",
-		"/foo/../api/unban",
-		"//haproxy/sites",
-		"/./system/backups/api/status",
-		"/x/../authelia/users",
-	} {
+	request := func(rawPath, groups string) int {
 		req := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
 		req.URL.Path = rawPath
 		req.Header.Set(ProxySecretHeader, "top-secret")
 		req.Header.Set("Remote-User", "alice")
-		req.Header.Set("Remote-Groups", "admins")
+		req.Header.Set("Remote-Groups", groups)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Errorf("non-canonical path %q returned %d for regular admin; want 403", rawPath, rec.Code)
+		return rec.Code
+	}
+	// Refused outright, whatever the caller may do: authorising the cleaned
+	// path while the router matches the raw one would let them disagree
+	// (/haproxy/<name>/.. cleans to a path outside every superadmin prefix).
+	for _, rawPath := range []string{
+		"//api/unban",
+		"/./api/unban",
+		"/foo/../api/unban",
+		"//haproxy/sites",
+		"/./system/backups/api/status",
+		"/x/../authelia/users",
+		"/haproxy/sites/..",
+		"/haproxy/x/../../ip/1.2.3.4",
+		"/static/../api/unban",
+	} {
+		for _, groups := range []string{"admins", "superadmin"} {
+			if code := request(rawPath, groups); code != http.StatusBadRequest {
+				t.Errorf("non-canonical path %q returned %d for %s; want 400", rawPath, code, groups)
+			}
 		}
+	}
+	// A trailing slash is canonical and still needs the superadmin group.
+	if code := request("/api/unban/", "admins"); code != http.StatusForbidden {
+		t.Errorf("/api/unban/ returned %d for a regular admin; want 403", code)
+	}
+	if code := request("/api/health/status", "admins"); code != http.StatusOK {
+		t.Errorf("canonical path returned %d; want 200", code)
 	}
 }
 

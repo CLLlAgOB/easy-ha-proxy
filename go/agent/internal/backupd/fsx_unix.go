@@ -47,6 +47,12 @@ func fstatInfo(f *os.File) (statInfo, error) {
 
 const oNoFollow = syscall.O_NOFOLLOW
 
+// openRealDirectory opens path as a directory and refuses a symbolic link as
+// its last component; the components above it resolve as usual.
+func openRealDirectory(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+}
+
 func geteuid() int { return os.Geteuid() }
 
 // setOwner is _set_owner: fatal only when running as root.

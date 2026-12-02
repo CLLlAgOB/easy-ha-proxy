@@ -560,7 +560,7 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 		return
 	}
 	sidecar := staged + ".sha256"
-	if err := hostfile.WriteAtomic(sidecar, []byte(fmt.Sprintf("%s  %s\n", checksum, filepath.Base(staged))), 0o600); err != nil {
+	if err := writeJobSidecar(sidecar, []byte(fmt.Sprintf("%s  %s\n", checksum, filepath.Base(staged)))); err != nil {
 		fail(err)
 		return
 	}
@@ -835,4 +835,19 @@ func (d *Daemon) statusResponse(req map[string]any) (map[string]any, error) {
 		"ok": true, "jobs": jobs, "backups": listed, "local": d.localStorage(backups),
 		"uploads": d.listUploads(), "active_job": active,
 	}, nil
+}
+
+// writeJobSidecar publishes a file next to a staged copy in the jobs
+// directory, atomically and without following a link at the file itself.
+// The jobs directory was checked to be a real directory at start-up and only
+// its last component is pinned here: the spool root above it is
+// configuration and may sit behind a symbolic link (a mounted data volume),
+// as it may for the staged copy written beside it.
+func writeJobSidecar(path string, data []byte) error {
+	dir, err := openRealDirectory(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return hostfile.WriteAtomicAt(dir, filepath.Base(path), data, 0o600)
 }

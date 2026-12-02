@@ -40,6 +40,13 @@ esac
 
 func newTestDaemon(t *testing.T) *Daemon {
 	t.Helper()
+	return newTestDaemonWith(t, nil)
+}
+
+// newTestDaemonWith lets a test adjust the options (paths under root) before
+// the spool directories are created.
+func newTestDaemonWith(t *testing.T, adjust func(root string, opts *Options)) *Daemon {
+	t.Helper()
 	root := t.TempDir()
 	source := filepath.Join(root, "source")
 	for _, rel := range []string{"install-local.sh", "installer/easy-ha-proxy", "installer/agent-fetch.sh",
@@ -67,6 +74,9 @@ func newTestDaemon(t *testing.T) *Daemon {
 		UploadTTLSeconds: 86400, MaxConnections: 4, SFTPTimeoutSeconds: 5, S3TimeoutSeconds: 5,
 		ScheduledTimeoutSeconds: 60, VerifyDownloadMaxBytes: 1 << 20,
 		AppUID: os.Getuid(), AppPrimaryGID: -1, AppGroupGID: -1,
+	}
+	if adjust != nil {
+		adjust(root, &opts)
 	}
 	for _, dir := range []string{opts.JobsDir(), opts.UploadsDir(), opts.BackupsDir(), filepath.Dir(opts.SocketPath)} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -200,7 +210,46 @@ func TestScheduledBackupReturnsBeforeArchiveAndTracksDelivery(t *testing.T) {
 }
 
 func TestBackupInspectRestoreRoundTrip(t *testing.T) {
-	d := newTestDaemon(t)
+	backupInspectRestoreRoundTrip(t, newTestDaemon(t))
+}
+
+// The spool root is configuration and may live on a data volume reached
+// through a symbolic link; the restore wrote its checksum sidecar with a
+// helper that refused any link in the path and failed every restore there.
+func TestBackupInspectRestoreRoundTripThroughLinkedSpoolRoot(t *testing.T) {
+	d := newTestDaemonWith(t, func(root string, opts *Options) {
+		volume := filepath.Join(root, "volume")
+		if err := os.MkdirAll(volume, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(volume, filepath.Join(root, "linked")); err != nil {
+			t.Fatal(err)
+		}
+		opts.SpoolRoot = filepath.Join(root, "linked", "spool")
+	})
+	backupInspectRestoreRoundTrip(t, d)
+}
+
+func TestJobSidecarRefusesALinkedJobsDirectory(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "jobs")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJobSidecar(filepath.Join(link, "x.sha256"), []byte("x")); err == nil {
+		t.Fatal("wrote through a jobs directory that is a symbolic link")
+	}
+	if _, err := os.Lstat(filepath.Join(realDir, "x.sha256")); !os.IsNotExist(err) {
+		t.Fatalf("file appeared behind the link: %v", err)
+	}
+}
+
+func backupInspectRestoreRoundTrip(t *testing.T, d *Daemon) {
+	t.Helper()
 	pass := "correct horse battery staple"
 	started := mustCall(t, d, map[string]any{"action": "start_backup", "passphrase": pass, "include_ssh": false, "quiesce": true})
 	job := waitJob(t, d, started["job_id"].(string))

@@ -6,17 +6,10 @@ const path = require("node:path");
 const vm = require("node:vm");
 const dir = path.join(__dirname, "../../go/panel/web/static/js");
 const {russianCatalogue} = require("./catalogue.js");
+const {fakeDocument} = require("./fake_dom.js");
 
 function page(script, expose, payload = {}) {
-  const elements = new Map();
-  const document = {
-    documentElement: {lang: "en"},
-    addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
-    getElementById(id) {
-      if (!elements.has(id)) elements.set(id, {innerHTML: "", textContent: "", value: "", querySelectorAll: () => []});
-      return elements.get(id);
-    }
-  };
+  const {document, elements} = fakeDocument();
   const window = {fetch: async () => ({ok: true, json: async () => payload}), location: {origin: "http://fixture.test", href: "http://fixture.test/"},
     EasyHaProxyLive: require(path.join(dir, "live_activity_core.js")),
     EasyHaProxyTime: {time: () => "12:00", formatter: () => new Intl.DateTimeFormat("en")}};
@@ -29,7 +22,7 @@ function page(script, expose, payload = {}) {
   return {window, document, elements};
 }
 
-const live = () => page("live_activity.js", source => source.replace(/\}\)\(\);\s*$/, "window.testView = {stateBadges, renderRequestRows};})();"));
+const live = () => page("live_activity.js", source => source.replace(/\}\)\(\);\s*$/, "window.testView = {stateBadges: (row) => { const box = document.createElement(\"div\"); appendStateBadges(box, row); return box.innerHTML; }, renderRequestRows};})();"));
 
 test("current IP grant and recent identities are labelled separately; names are escaped", () => {
   const {window} = live();
@@ -39,6 +32,7 @@ test("current IP grant and recent identities are labelled separately; names are 
   assert.match(html, /alice/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img/);
+  assert.match(html, /<span data-i18n-skip="" translate="no">alice<\/span>/);
 });
 
 test("expired grant does not become signed in because historical names exist", () => {
@@ -64,9 +58,21 @@ test("dashboard renders several observed users safely without changing the IP/TT
   const html = document.getElementById("ip-auth").innerHTML;
   assert.match(html, /Users observed \(last 24 hours\)/);
   assert.match(html, /alice, &lt;bob&gt;/);
+  assert.doesNotMatch(html, /<bob>/);
   assert.match(html, /203.0.113.9/);
   assert.match(html, /1 min/);
   assert.equal((html.match(/<td/g) || []).length, 4);
+});
+
+test("live tables keep hostile request data as text in rows, buttons and attributes", () => {
+  const {window, document} = live();
+  window.testView.renderRequestRows("rows", "empty", [{ip: "203.0.113.9\"><b>x", ts: 1, status: 200, method: "GET",
+    path: "/<img src=x onerror=alert(1)>", host: "evil\"><script>.test", refusal: "ban", ban_reason: "<i>rule</i>"}]);
+  const html = document.getElementById("rows").innerHTML;
+  assert.doesNotMatch(html, /<img src=x|<script>|<b>x|<i>rule/);
+  assert.match(html, /data-filter-ip="203\.0\.113\.9&quot;&gt;&lt;b&gt;x"/);
+  assert.match(html, /data-filter-host="evil&quot;&gt;&lt;script&gt;\.test"/);
+  assert.match(html, /GET \/&lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
 test("new monitoring labels are translated into Russian", () => {

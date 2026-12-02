@@ -5,6 +5,10 @@ After=network.target haproxy.service rsyslog.service
 Wants=network.target
 
 [Service]
+# The API accepts connections from root, itself and this account only
+# (SO_PEERCRED): the panel container runs as app_user, like for every other
+# helper socket.
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
 Type=simple
 User=root
 Group={{ app_group | default('hadmin') }}

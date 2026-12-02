@@ -248,7 +248,11 @@ pub fn apply_overrides(shipped: &SignatureEngine, overrides: &Value) -> Signatur
     shipped.with_overrides(&added, &disabled)
 }
 
-pub fn signature_summary(sigs: &SignatureEngine, overrides: &Value) -> Value {
+pub fn signature_summary(
+    sigs: &SignatureEngine,
+    overrides: &Value,
+    configured_path: &str,
+) -> Value {
     let mut grouped: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
     for (seg, cat) in sigs.segment_map() {
         grouped.entry(cat.clone()).or_default().0.push(seg.clone());
@@ -269,7 +273,7 @@ pub fn signature_summary(sigs: &SignatureEngine, overrides: &Value) -> Value {
     let mut agents = sigs.user_agents();
     agents.sort();
     let source = if sigs.source.is_empty() {
-        signature_path()
+        configured_path.to_string()
     } else {
         sigs.source.clone()
     };
@@ -293,6 +297,17 @@ pub fn signature_summary(sigs: &SignatureEngine, overrides: &Value) -> Value {
 pub fn signature_path() -> String {
     std::env::var("GUARDD_SIGNATURES")
         .unwrap_or_else(|_| "/usr/local/sbin/scanner-signatures.json".into())
+}
+
+/// The signature file this daemon was started with (`serve --signatures`); the
+/// environment default only for a state built without one. The summary names
+/// it even when the file was unusable and the built-ins are in force.
+fn configured_signature_path(s: &Shared) -> String {
+    if s.signatures_path.is_empty() {
+        signature_path()
+    } else {
+        s.signatures_path.clone()
+    }
 }
 
 /// Read the shipped list, falling back to the built-ins when it is unusable.
@@ -675,7 +690,11 @@ fn get(s: &Shared, r: &Request<'_>) -> (u16, Value) {
             200,
             merge(
                 json!({"ok": true}),
-                signature_summary(&current_sigs(s), &overrides_now(s)),
+                signature_summary(
+                    &current_sigs(s),
+                    &overrides_now(s),
+                    &configured_signature_path(s),
+                ),
             ),
         ),
         "/api/v1/guard/detection-context" => (200, s.engine().detection_state()),
@@ -713,7 +732,11 @@ fn get(s: &Shared, r: &Request<'_>) -> (u16, Value) {
             let e = s.engine();
             let policy = policy_from_query(&r.query_multi, &e.scoring_policy());
             let limit = clamp_str(Some(q(r, "limit")), 200, 1, 500);
-            let sigs = signature_summary(&current_sigs(s), &overrides_now(s));
+            let sigs = signature_summary(
+                &current_sigs(s),
+                &overrides_now(s),
+                &configured_signature_path(s),
+            );
             match e.shadow_review(None, limit, Some(&policy), sigs) {
                 Ok(mut p) => {
                     p["ok"] = json!(true);
@@ -972,11 +995,7 @@ fn post(s: &Shared, r: &Request<'_>) -> (u16, Value) {
             ) {
                 return err(500, x);
             }
-            let path = if s.signatures_path.is_empty() {
-                signature_path()
-            } else {
-                s.signatures_path.clone()
-            };
+            let path = configured_signature_path(s);
             if let Ok(current) = SignatureEngine::from_file(&path) {
                 *shipped = Arc::new(current);
             }
@@ -985,7 +1004,10 @@ fn post(s: &Shared, r: &Request<'_>) -> (u16, Value) {
             *s.overrides.lock().unwrap_or_else(|p| p.into_inner()) = checked.clone();
             (
                 200,
-                merge(json!({"ok": true}), signature_summary(&merged, &checked)),
+                merge(
+                    json!({"ok": true}),
+                    signature_summary(&merged, &checked, &path),
+                ),
             )
         }
         "/api/v1/guard/ban-durations" => {
@@ -1578,6 +1600,18 @@ mod tests {
         assert!(constant_time_eq("abc", "abc"));
         assert!(!constant_time_eq("abc", "abd"));
         assert!(!constant_time_eq("abc", "ab"));
+    }
+
+    #[test]
+    fn builtin_signatures_name_the_configured_file() {
+        // An unreadable --signatures file leaves the built-ins in force; the
+        // summary still names the file this daemon was told to read.
+        let summary = signature_summary(
+            &SignatureEngine::builtin(),
+            &json!({}),
+            "/etc/guardd/configured.json",
+        );
+        assert_eq!(summary["source"], "/etc/guardd/configured.json");
     }
 
     #[cfg(target_os = "linux")]

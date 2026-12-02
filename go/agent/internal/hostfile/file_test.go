@@ -33,6 +33,54 @@ func TestReadRegularRefusesOversizeAndSymlinks(t *testing.T) {
 	}
 }
 
+func TestWriteAtomicAtTrustsTheOpenedDirectoryOnly(t *testing.T) {
+	root := t.TempDir()
+	volume := filepath.Join(root, "volume")
+	if err := os.MkdirAll(filepath.Join(volume, "jobs"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(volume, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	dirPath := filepath.Join(root, "linked", "jobs")
+	if err := WriteAtomic(filepath.Join(dirPath, "a"), []byte("x"), 0o600); err == nil {
+		t.Fatal("WriteAtomic followed a linked ancestor")
+	}
+	dir, err := os.Open(dirPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := WriteAtomicAt(dir, "a.sha256", []byte("sum"), 0o600); err != nil {
+		t.Fatalf("WriteAtomicAt: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(volume, "jobs", "a.sha256")); err != nil || string(got) != "sum" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{"", ".", "..", "../escape", "sub/file"} {
+		if err := WriteAtomicAt(dir, bad, []byte("x"), 0o600); err == nil {
+			t.Errorf("accepted name %q", bad)
+		}
+	}
+	// A link planted at the name is replaced, never written through.
+	outside := filepath.Join(root, "outside")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(volume, "jobs", "planted")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAtomicAt(dir, "planted", []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "keep" {
+		t.Fatalf("wrote through the planted link: %q", got)
+	}
+	if info, err := os.Lstat(filepath.Join(volume, "jobs", "planted")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("planted name is not a regular file now: %v %v", info, err)
+	}
+}
+
 func TestWriteAtomicPublishesAndReplaces(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "state.json")

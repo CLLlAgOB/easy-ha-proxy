@@ -251,12 +251,21 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
+		// The checks below and the router must judge the same path. A path
+		// with dot-segments or repeated slashes is never produced by a
+		// browser or by the panel's own links, and authorising its cleaned
+		// form while routing the raw one would let the two disagree: refuse
+		// it rather than guess.
+		reqPath := r.URL.Path
+		if reqPath != canonicalPath(reqPath) {
+			b.writeError(sw, r, http.StatusBadRequest, "malformed request path")
+			return
+		}
+
 		username := strings.TrimSpace(r.Header.Get("Remote-User"))
 		groups := NormalizedGroups(r.Header.Get("Remote-Groups"))
 		id.User = username
 		id.Groups = groups
-
-		reqPath := canonicalPath(r.URL.Path)
 
 		// 2. Dedicated least-privilege control-plane healthcheck identity.
 		if r.Method == http.MethodGet &&

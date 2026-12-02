@@ -860,6 +860,7 @@
     "login": "логин",
     "longer": "дольше",
     "low-level": "низкоуровневые",
+    "malformed request path": "Некорректный путь запроса",
     "management": "управлением",
     "manages": "управляет",
     "manual": "ручной",

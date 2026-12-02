@@ -79,14 +79,25 @@ func ReadRegular(path string, maxBytes int64) ([]byte, error) {
 }
 
 // WriteAtomic publishes a complete file through a private, unique sibling.
+// Every directory component of path must be a real directory, not a link.
 func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	dir, err := OpenDirectory(filepath.Dir(path), 0)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
+	return WriteAtomicAt(dir, filepath.Base(path), data, mode)
+}
+
+// WriteAtomicAt is WriteAtomic inside a directory the caller has already
+// opened and checked, for a caller whose configured root may legitimately sit
+// behind a symbolic link. name must be a single path component; the file
+// itself is never followed through a link.
+func WriteAtomicAt(dir *os.File, name string, data []byte, mode os.FileMode) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return fmt.Errorf("invalid file name %q", name)
+	}
 	dirFD := int(dir.Fd())
-	name := filepath.Base(path)
 	tmp := "." + name + "-" + rand.Text()
 	fd, err := unix.Openat(dirFD, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
