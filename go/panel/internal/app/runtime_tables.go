@@ -642,30 +642,36 @@ const (
 	minWhitelistIPv6Prefix = 32
 )
 
+// canonicalCIDR is the network as the allow lists store it, if it may be added.
 func canonicalCIDR(value string) (string, bool) {
+	cidr, addable, ok := parseCIDR(value)
+	return cidr, ok && addable
+}
+
+// parseCIDR is the network as the allow lists store it, and whether it is
+// narrow enough to be added. An earlier release may have stored a wider one,
+// and that still has to be removable.
+func parseCIDR(value string) (cidr string, addable, ok bool) {
 	text := pyStripSpace(value)
 	if text == "" {
-		return "", false
+		return "", false, false
 	}
 	if strings.Contains(text, "/") {
 		p, ok := pyIPNetwork(text)
 		if !ok {
-			return "", false
+			return "", false, false
 		}
+		minimum := minWhitelistIPv6Prefix
 		if p.Addr().Is4() {
-			if p.Bits() < minWhitelistIPv4Prefix {
-				return "", false
-			}
-		} else if p.Bits() < minWhitelistIPv6Prefix {
-			return "", false
+			minimum = minWhitelistIPv4Prefix
 		}
-		return p.String(), true
+		return p.String(), p.Bits() >= minimum, true
 	}
 	a, ok := pyIPAddress(text)
 	if !ok {
-		return "", false
+		return "", false, false
 	}
-	return fmt.Sprintf("%s/%d", a.String(), a.BitLen()), true
+	return fmt.Sprintf("%s/%d", a.String(), a.BitLen()), true, true
 }
 
 func ensureFile(path, header, label string) {
@@ -736,9 +742,10 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 	return f.Sync()
 }
 
-func toggleCIDRInFile(path, cidr string) (bool, error) {
-	removed := false
-	err := rewriteLocked(path, func(lines []string) ([]string, bool) {
+// toggleCIDRInFile removes the network if the file has it, and otherwise adds
+// it when it may be added. Neither means it was refused.
+func toggleCIDRInFile(path, cidr string, addable bool) (removed, added bool, err error) {
+	err = rewriteLocked(path, func(lines []string) ([]string, bool) {
 		for _, l := range lines {
 			if pyStripSpace(l) == cidr {
 				removed = true
@@ -751,7 +758,7 @@ func toggleCIDRInFile(path, cidr string) (bool, error) {
 					kept = append(kept, l)
 				}
 			}
-		} else {
+		} else if addable {
 			for _, l := range lines {
 				if !strings.HasSuffix(l, "\n") {
 					l += "\n"
@@ -759,14 +766,15 @@ func toggleCIDRInFile(path, cidr string) (bool, error) {
 				kept = append(kept, l)
 			}
 			kept = append(kept, cidr+"\n")
+			added = true
 		}
-		return kept, true
+		return kept, removed || added
 	})
-	return removed, err
+	return removed, added, err
 }
 
 func toggleWhitelist(ip string, global bool) (string, int) {
-	cidr, ok := canonicalCIDR(ip)
+	cidr, addable, ok := parseCIDR(ip)
 	if !ok {
 		return "Invalid IP/network", 400
 	}
@@ -778,12 +786,15 @@ func toggleWhitelist(ip string, global bool) (string, int) {
 	} else {
 		EnsureWhitelistFile()
 	}
-	removed, err := toggleCIDRInFile(path, cidr)
+	removed, added, err := toggleCIDRInFile(path, cidr, addable)
 	if err != nil {
 		if global {
 			return "Global allow-list file write error: " + err.Error(), 500
 		}
 		return "Allow-list file write error: " + err.Error(), 500
+	}
+	if !removed && !added {
+		return "Invalid IP/network", 400
 	}
 	if removed {
 		rt := safeRuntimeACL("remove"+action, path, "del", cidr)

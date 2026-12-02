@@ -1524,8 +1524,9 @@ backend be_{{ id }}
     http-response set-header Referrer-Policy strict-origin-when-cross-origin unless { res.hdr(Referrer-Policy) -m found }
 {% endif %}
 
+{# HAProxy would put an environment variable in place of "$NAME". #}
 {% for k, v in (s.add_headers | default({})).items() %}
-    http-response set-header {{ k }} "{{ v }}"
+    http-response set-header {{ k }} "{{ v | string | replace('$', '\\$') }}"
 {% endfor %}
 
 {% endif %}

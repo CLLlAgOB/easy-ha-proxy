@@ -62,6 +62,33 @@ func TestTheConfigBackupTakesTheOwnerOfItsDirectory(t *testing.T) {
 	}
 }
 
+// After an installation the first apply creates the directory itself. Left to
+// root, it passed root on to every copy.
+func TestANewConfigBackupDirectoryTakesTheOwnerOfItsParent(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "haproxy")
+	var names []string
+	saved := backupFchown
+	backupFchown = func(f *os.File, uid, gid int) error {
+		if wantUID, wantGID, ok := directoryOwner(parent); !ok || uid != wantUID || gid != wantGID {
+			t.Errorf("%s was given to %d:%d", f.Name(), uid, gid)
+		}
+		names = append(names, f.Name())
+		return nil
+	}
+	t.Cleanup(func() { backupFchown = saved })
+	d := backupDaemon(dir)
+	for _, sha := range []string{"d", "e"} {
+		if _, err := d.createGuardedConfigBackup([]byte("global\n"), strings.Repeat(sha, 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The directory once, when it is created, and each copy.
+	if len(names) != 3 || names[0] != dir || filepath.Dir(names[1]) != dir || filepath.Dir(names[2]) != dir {
+		t.Fatalf("owners were set on %q", names)
+	}
+}
+
 func TestTheConfigBackupTakesNoOwnerFromALinkedDirectory(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "elsewhere")

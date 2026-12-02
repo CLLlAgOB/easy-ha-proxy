@@ -380,8 +380,8 @@ func (d *Daemon) publicDestination(record map[string]any) map[string]any {
 		"endpoint":              getOr(record, "endpoint", ""), "region": getOr(record, "region", ""),
 		"bucket": getOr(record, "bucket", ""), "prefix": getOr(record, "prefix", ""),
 		"access_key": getOr(record, "access_key", ""), "has_secret": truthy(record["secret_installed"]),
-		"allow_insecure": truthy(record["allow_insecure"]), "allow_private": truthy(record["allow_private"]),
-		"keep_daily":     getOr(record, "keep_daily", 7), "keep_weekly": getOr(record, "keep_weekly", 4),
+		"allow_insecure": truthy(record["allow_insecure"]), "allow_private": s3AllowPrivate(record),
+		"keep_daily": getOr(record, "keep_daily", 7), "keep_weekly": getOr(record, "keep_weekly", 4),
 		"keep_monthly": getOr(record, "keep_monthly", 6), "updated_at": getOr(record, "updated_at", ""),
 	}
 }
@@ -581,23 +581,45 @@ var ipv6Reserved = func() []*net.IPNet {
 
 var (
 	ipv4SharedSpace = func() *net.IPNet { _, n, _ := net.ParseCIDR("100.64.0.0/10"); return n }()
+	alibabaIMDS     = net.ParseIP("100.100.100.200")
 	awsIPv6IMDS     = net.ParseIP("fd00:ec2::254")
 )
 
-func forbiddenS3IP(ip net.IP, allowPrivate bool) bool {
+// s3AllowPrivate tells whether a stored destination may use a private
+// address. Releases before this setting accepted such addresses, so a
+// destination they saved keeps working until somebody saves it again.
+func s3AllowPrivate(record map[string]any) bool {
+	value, set := record["allow_private"]
+	if !set {
+		return record["type"] == "s3"
+	}
+	return truthy(value)
+}
+
+// privateS3IP is an address of a private network, which needs the setting.
+// The shared space (100.64.0.0/10) is where overlay networks live.
+func privateS3IP(ip net.IP) bool {
+	return ip.IsPrivate() || ipv4SharedSpace.Contains(ip)
+}
+
+func s3AddressError(ip net.IP, allowPrivate bool) error {
+	if forbiddenS3IP(ip) {
+		return bErr("invalid", "the S3 endpoint resolves to a forbidden address")
+	}
+	if !allowPrivate && privateS3IP(ip) {
+		return bErr("invalid", "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage")
+	}
+	return nil
+}
+
+// forbiddenS3IP is an address no setting allows.
+func forbiddenS3IP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 	if v4 := ip.To4(); v4 != nil {
-		if v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() ||
-			v4.IsMulticast() || v4.IsUnspecified() || v4[0] == 0 || v4[0] >= 240 ||
-			ipv4SharedSpace.Contains(v4) {
-			return true
-		}
-		if !allowPrivate && v4.IsPrivate() {
-			return true
-		}
-		return false
+		return v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() ||
+			v4.IsMulticast() || v4.IsUnspecified() || v4[0] == 0 || v4[0] >= 240 || v4.Equal(alibabaIMDS)
 	}
 	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsMulticast() || ip.IsUnspecified() || ip.Equal(awsIPv6IMDS) {
@@ -607,9 +629,6 @@ func forbiddenS3IP(ip net.IP, allowPrivate bool) bool {
 		if n.Contains(ip) {
 			return true
 		}
-	}
-	if !allowPrivate && ip.IsPrivate() {
-		return true
 	}
 	return false
 }
@@ -627,11 +646,8 @@ func validateS3EndpointHost(hostname string, allowPrivate bool) error {
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return bErr("invalid", "the S3 endpoint cannot target localhost")
 	}
-	if ip := net.ParseIP(host); ip != nil && forbiddenS3IP(ip, allowPrivate) {
-		if !allowPrivate && ip.IsPrivate() && !ip.Equal(awsIPv6IMDS) {
-			return bErr("invalid", "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage")
-		}
-		return bErr("invalid", "the S3 endpoint resolves to a forbidden address")
+	if ip := net.ParseIP(host); ip != nil {
+		return s3AddressError(ip, allowPrivate)
 	}
 	return nil
 }
@@ -646,11 +662,8 @@ func resolveS3Address(ctx context.Context, hostname string, allowPrivate bool) (
 	}
 	selected := ""
 	for _, a := range addrs {
-		if forbiddenS3IP(a.IP, allowPrivate) {
-			if !allowPrivate && a.IP.IsPrivate() && !a.IP.Equal(awsIPv6IMDS) {
-				return "", bErr("invalid", "the S3 endpoint resolves to a private network address; tick 'Allow a private network address' only for local storage")
-			}
-			return "", bErr("invalid", "the S3 endpoint resolves to a forbidden address")
+		if err := s3AddressError(a.IP, allowPrivate); err != nil {
+			return "", err
 		}
 		if selected == "" {
 			selected = a.IP.String()
@@ -683,7 +696,10 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 			return nil, bErr("invalid", "the endpoint port is out of range")
 		}
 	}
-	allowPrivate := truthy(existing["allow_private"])
+	allowPrivate := s3AllowPrivate(existing)
+	if _, set := existing["allow_private"]; !set && existing["endpoint"] != endpoint {
+		allowPrivate = false // nobody has allowed it for this endpoint
+	}
 	if rawAllowPrivate, has := req["allow_private"]; has {
 		allowPrivate = truthy(rawAllowPrivate)
 	}
@@ -1250,7 +1266,7 @@ func (d *Daemon) s3Request(record map[string]any, method, key string, query map[
 	if endpoint.User != nil {
 		return 0, nil, bErr("invalid", "the endpoint URL must not include credentials")
 	}
-	allowPrivate := truthy(record["allow_private"])
+	allowPrivate := s3AllowPrivate(record)
 	if err := validateS3EndpointHost(endpoint.Hostname(), allowPrivate); err != nil {
 		return 0, nil, err
 	}
@@ -1399,8 +1415,6 @@ func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected s
 		return nil, err
 	}
 	if status != 200 && status != 201 {
-		detail := truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(body), "�")), 400)
-		_ = detail
 		return nil, bErr("upstream", "the upload failed (%d): %s", status, s3UpstreamFailureDetail(body))
 	}
 	payload := remoteChecksumBody(expected, remoteName)
@@ -1413,8 +1427,6 @@ func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected s
 	// Refused, the checksum file is missing at the destination; the copy is
 	// not reported as verified.
 	if status != 200 && status != 201 {
-		detail := truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(body), "�")), 400)
-		_ = detail
 		return nil, bErr("upstream", "the checksum upload failed (%d): %s", status, s3UpstreamFailureDetail(body))
 	}
 	return map[string]any{"bytes": size, "verified": true, "verified_by": "signed-put"}, nil
@@ -1652,6 +1664,8 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 	if record["type"] == "s3" {
 		outcome, err := d.s3Upload(record, archive, remoteName, expected)
 		if err != nil {
+			d.reportAlert("backup.failed", backupID+"@"+pyStr(record["name"]),
+				"The off-host copy of the backup failed", truncRunes(err.Error(), 500))
 			return nil, err
 		}
 		response := map[string]any{"ok": true, "backup_id": backupID, "destination": record["name"], "pruned": []string{}}
@@ -1694,8 +1708,8 @@ func (d *Daemon) testDestination(req map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		if status != 200 {
-			return map[string]any{"ok": false, "error": fmt.Sprintf("the storage service answered %d: ", status) +
-				truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(body), "�")), 300)}, nil
+			return map[string]any{"ok": false, "error": fmt.Sprintf("the storage service answered %d: %s",
+				status, s3UpstreamFailureDetail(body))}, nil
 		}
 		return map[string]any{"ok": true, "destination": record["name"]}, nil
 	}

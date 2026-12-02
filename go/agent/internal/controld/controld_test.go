@@ -3,6 +3,7 @@ package controld
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -89,12 +90,113 @@ frontend fe2
 		goodConfig + "\nfrontend x\n    http-request return status 200 lf-file \"\\x2fetc\\x2fshadow\"\n",
 		goodConfig + "\nfrontend x\n    acl leak src -f \"${HOME}/secret\"\n",
 		goodConfig + "\ncrt-store s\n    load crt /etc/shadow\n",
+		// HAProxy does not join lines, so this is a comment and a directive.
+		goodConfig + "\nfrontend x\n    # comment \\\n    bind unix@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    # comment \\\r\n    bind unix@/etc/cron.d/pwned\r\n",
+		// Characters that are a space, or the end of the line, only for one of the two parsers.
+		goodConfig + "\nfrontend x\n    bind\vunix@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind\funix@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    # comment\rbind unix@/etc/cron.d/pwned\n",
+		// "#" starts a comment inside a word too.
+		goodConfig + "\nbackend b\n    option external-check#x\n",
+		strings.Replace(goodConfig, "    chroot", "    ca-base /etc/haproxy/..#x\n    chroot", 1),
+		// Every address of a bind line, and every way to write a Unix socket.
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8090,unix@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8090,/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind uxst@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind stream+unix@/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind stream+/etc/cron.d/pwned\n",
+		goodConfig + "\nfrontend x\n    bind abnsz@name\n",
+		goodConfig + "\nfrontend x\n    bind rhttp@server\n",
+		goodConfig + "\nlog-forward x\n    dgram-bind uxdg@/etc/cron.d/pwned\n",
+		goodConfig + "\npeers x\n    peer ha-local unix@/etc/cron.d/pwned\n",
+		goodConfig + "\npeers x\n    server ha-local /etc/cron.d/pwned\n",
+		// Other directives that open or create a file.
+		goodConfig + "\nring r\n    backing-file /etc/cron.d/ring\n",
+		goodConfig + "\nfrontend x\n    filter spoe engine e config /etc/shadow\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl crt /etc/haproxy/certs/a.pem tls-ticket-keys /etc/shadow\n",
+		goodConfig + "\nfrontend x\n    bind 127.0.0.1:8443 ssl crt /etc/haproxy/certs/a.pem ca-verify-file /etc/shadow\n",
+		goodConfig + "\nacme x\n    account-key /etc/cron.d/key\n",
+		// A header value is text, but not the expression in it, nor the rest of the rule.
+		goodConfig + "\nfrontend x\n    http-response set-header X-A \"%{+Q}[hdr(host),map_str(/etc/shadow)]\"\n",
+		goodConfig + "\nfrontend x\n    http-response set-header X-A b if { hdr(host) -f /etc/shadow }\n",
+		goodConfig + "\nfrontend x\n    http-response set-header X-A \"$HAPROXY_ADMIN_PROXY_SECRET\"\n",
+		goodConfig + "\nfrontend x\n    http-response set-header X-A \"${HOME}\"\n",
 		strings.Replace(goodConfig, "user haproxy", "user root\n    user haproxy", 1),
 		strings.Replace(goodConfig, "    chroot", "    ca-base /etc/easy-ha-proxy\n    chroot", 1),
 	}
 	for _, cfg := range attacks {
 		if err := enforceConfigPolicy([]byte(cfg)); err == nil {
 			t.Errorf("accepted attack config:\n%s", cfg)
+		}
+	}
+}
+
+// What HAProxy takes as plain text is not a variable and not a file. A refused
+// line would stop every later change from the panel, whatever it is about.
+func TestConfigPolicyLeavesTextAlone(t *testing.T) {
+	legit := goodConfig + `
+frontend fe2
+    bind ipv4@*:443,ipv6@:::443 ssl crt /etc/haproxy/certs
+    bind 192.0.2.1:9000,[2001:db8::1]:9000,:9001
+    bind quic4@:443 ssl crt /etc/haproxy/certs
+    bind uxst@/run/haproxy/extra.sock
+    acl php path_reg \.php$
+    acl traversal path_sub ../
+    acl either path_reg ^/(a|b)$name
+    http-response set-header X-A "../login"
+    http-response set-header X-A "/a/../b"
+    http-response set-header X-A "crt"
+    http-response add-header X-A -f
+    http-response set-header X-A errorfile if { path /x }
+    http-response set-header X-A "see map(x)"
+    http-response set-header X-A "price \$USD # not a comment"
+    http-request replace-value X-A file crt
+
+peers cluster
+    peer ha-local 127.0.0.1:10240
+    peer other 192.0.2.7:10240
+
+backend b
+    filter compression
+    server s1 192.0.2.8:80
+
+userlist stats-auth
+    # a comment that ends with a backslash \
+    user one password $6$saltsalt$abc/def.ghi
+    user two password $5$rounds=5000$saltsalt$abc
+`
+	for _, cfg := range []string{legit, strings.ReplaceAll(legit, "\n", "\r\n")} {
+		if err := enforceConfigPolicy([]byte(cfg)); err != nil {
+			t.Fatalf("plain text refused: %v", err)
+		}
+	}
+	err := enforceConfigPolicy([]byte(goodConfig + "\nbackend be_shop\n    errorfile 503 /etc/shadow\n"))
+	if want := "HAProxy errorfile must stay under /etc/haproxy (in 'backend be_shop')"; err == nil || err.Error() != want {
+		t.Fatalf("want %q, got %v", want, err)
+	}
+}
+
+// The vectors follow parse_line() in HAProxy's src/tools.c.
+func TestPolicyTokensFollowHAProxy(t *testing.T) {
+	for line, want := range map[string][]string{
+		`a b#c d`:             {"a", "b"},
+		`a "b#c" 'd#e' f\#g`:  {"a", "b#c", "d#e", "f#g"},
+		`a b$c ${d} '$e' $`:   {"a", "b$c", "${d}", "$e", "$"},
+		`a "\$b" \$c '\$d'`:   {"a", "$b", `\$c`, `\$d`},
+		`a \. \1 "\d" \\ \ b`: {"a", `\.`, `\1`, `\d`, `\`, " b"},
+		`a \x2fb "\x2f" '\x'`: {"a", "/b", "/", `\x`},
+		`a "it's" 'a "b"' ""`: {"a", "it's", `a "b"`, ""},
+		`a \" \' "\""`:        {"a", `"`, "'", `"`},
+	} {
+		got, err := haproxyPolicyTokens(line)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %q, %v; want %q", line, got, err, want)
+		}
+	}
+	for _, line := range []string{`a "$b"`, `a "x${b}"`, `a "^b$"`, `a "b`, `a 'b`, `a \xzz`, `a \x2`, `a \x00`, `a \`} {
+		if got, err := haproxyPolicyTokens(line); err == nil {
+			t.Errorf("accepted %s as %q", line, got)
 		}
 	}
 }
@@ -122,7 +224,9 @@ func TestConfigPolicyAcceptsTheRenderedTemplate(t *testing.T) {
 		"sites": []any{map[string]any{
 			"name": "site", "domain": "site.example.test", "backend_ip": "127.0.0.1", "backend_port": 8080,
 			"max_req_rate": int64(3), "rate_ban": true,
+			"add_headers": map[string]any{"X-Price": "5 $USD or $5", "X-Back": "../login", "X-Number": int64(7)},
 		}},
+		"admin_domain": "ha.example.test", "admin_password": "$6$saltsalt$abc/def.ghi",
 		"tcp_proxies": []any{}, "ansible_processor_vcpus": int64(1),
 	})
 	if err != nil {
@@ -130,6 +234,16 @@ func TestConfigPolicyAcceptsTheRenderedTemplate(t *testing.T) {
 	}
 	if !strings.Contains(rendered, "file /etc/haproxy/errors/default-favicon.ico") {
 		t.Fatal("the template fixture did not render the default favicon rule")
+	}
+	for _, want := range []string{
+		`http-response set-header X-Price "5 \$USD or \$5"`, // HAProxy sends it without the backslashes
+		`http-response set-header X-Back "../login"`,
+		`http-response set-header X-Number "7"`,
+		"user admin password $6$saltsalt$abc/def.ghi",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("the rendered config lacks: %s", want)
+		}
 	}
 	if err := enforceConfigPolicy([]byte(rendered)); err != nil {
 		t.Fatalf("the rendered template config is refused by the policy: %v", err)
@@ -242,12 +356,5 @@ func TestTransactionStateRoundTrip(t *testing.T) {
 	status := d.sanitizedStatus(loaded)
 	if status["pending"] != true || status["ok"] != true || status["remaining_seconds"] != 0 {
 		t.Fatalf("status: %v", status)
-	}
-}
-
-func TestUnfoldLines(t *testing.T) {
-	got := unfoldHAProxyLines("a \\\nb\nc\\\\\nd\\")
-	if strings.Join(got, "|") != "a b|c\\\\|d" {
-		t.Fatalf("%q", got)
 	}
 }

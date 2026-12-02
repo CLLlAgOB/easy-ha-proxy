@@ -3,11 +3,16 @@ package backupd
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/alerts"
 )
 
 // fakeHelper stands in for "easy-ha-proxy-agent full-backup"; run as `sh helper ...`.
@@ -361,8 +366,9 @@ func TestRemoteHelpers(t *testing.T) {
 
 func TestS3EndpointPolicyAndErrorSanitization(t *testing.T) {
 	// Cloud metadata, loopback, link-local and NAT64 are always blocked, even with allowPrivate=true.
+	// 100.100.100.200 is metadata inside the shared space, whose other addresses may be allowed.
 	for _, alwaysBad := range []string{
-		"127.0.0.1", "169.254.169.254", "100.100.100.200", "100.64.0.1",
+		"127.0.0.1", "169.254.169.254", "100.100.100.200", "::ffff:100.100.100.200",
 		"0.0.0.0", "240.0.0.1", "::1", "fe80::1", "fd00:ec2::254", "64:ff9b::a9fe:a9fe",
 	} {
 		for _, allowPrivate := range []bool{false, true} {
@@ -371,8 +377,8 @@ func TestS3EndpointPolicyAndErrorSanitization(t *testing.T) {
 			}
 		}
 	}
-	// RFC 1918 and non-IMDS ULA are blocked by default, and permitted only when allowPrivate=true.
-	for _, priv := range []string{"10.0.0.5", "172.16.10.2", "192.168.1.20", "fd12:3456:789a::1"} {
+	// RFC 1918, the shared space and non-IMDS ULA are blocked by default, and permitted only when allowPrivate=true.
+	for _, priv := range []string{"10.0.0.5", "172.16.10.2", "192.168.1.20", "100.64.0.1", "100.127.255.254", "fd12:3456:789a::1"} {
 		if err := validateS3EndpointHost(priv, false); err == nil {
 			t.Errorf("expected private host %s to be blocked when allowPrivate=false", priv)
 		}
@@ -390,6 +396,139 @@ func TestS3EndpointPolicyAndErrorSanitization(t *testing.T) {
 	}
 	if got := s3UpstreamFailureDetail([]byte("SENSITIVE_INTERNAL_METADATA_TOKEN")); got != "rejected by storage endpoint" {
 		t.Errorf("s3UpstreamFailureDetail leaked body: %q", got)
+	}
+}
+
+// Releases before allow_private accepted private addresses. A destination
+// they saved keeps working after an update; a new one needs the setting.
+func TestS3DestinationsFromBeforeAllowPrivateKeepWorking(t *testing.T) {
+	for _, c := range []struct {
+		record map[string]any
+		want   bool
+	}{
+		{map[string]any{"type": "s3"}, true},
+		{map[string]any{"type": "s3", "allow_private": false}, false},
+		{map[string]any{"type": "s3", "allow_private": true}, true},
+		{map[string]any{"type": "sftp"}, false},
+		{map[string]any{}, false},
+	} {
+		if got := s3AllowPrivate(c.record); got != c.want {
+			t.Errorf("%v: %v", c.record, got)
+		}
+	}
+
+	d := newTestDaemon(t)
+	save := func(name, endpoint string, extra map[string]any) (map[string]any, error) {
+		req := map[string]any{"action": "destination_save", "name": name, "type": "s3", "endpoint": endpoint,
+			"bucket": "backups", "access_key": "TESTKEY", "secret_key": "made-up"}
+		for k, v := range extra {
+			req[k] = v
+		}
+		return call(t, d, req)
+	}
+	if _, err := save("new", "https://10.0.0.5", nil); err == nil || !strings.Contains(err.Error(), "private network address") {
+		t.Fatalf("a new destination on a private address: %v", err)
+	}
+	if _, err := save("old", "https://10.0.0.5", map[string]any{"allow_private": true}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := d.loadDestination("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := func() {
+		t.Helper()
+		delete(record, "allow_private")
+		if err := d.atomicJSON(filepath.Join(d.Opts.DestinationsDir, "old.json"), record, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy()
+	stored, err := d.loadDestination("old")
+	if _, set := stored["allow_private"]; err != nil || set || d.publicDestination(stored)["allow_private"] != true {
+		t.Fatalf("the page must show that a private address is allowed: %v %v", stored, err)
+	}
+	if _, err := save("old", "https://10.0.0.6", nil); err == nil {
+		t.Fatal("another private endpoint was accepted without the setting")
+	}
+	if _, err := save("old", "https://10.0.0.5", map[string]any{"allow_private": false}); err == nil {
+		t.Fatal("the setting was switched off and the address still accepted")
+	}
+	if _, err := save("old", "https://10.0.0.5", nil); err != nil {
+		t.Fatalf("saving the same endpoint: %v", err)
+	}
+	if stored, err := d.loadDestination("old"); err != nil || stored["allow_private"] != true {
+		t.Fatalf("the choice was not stored: %v %v", stored, err)
+	}
+}
+
+// A refused upload reports an alert, and neither it nor the test of the
+// destination shows what the server answered: that could be any service.
+func TestS3FailureIsReportedWithoutTheAnswer(t *testing.T) {
+	// The endpoint cannot be loopback, so listen on an address of this machine.
+	address := ""
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && s3AddressError(n.IP, true) == nil {
+			address = n.IP.String()
+			break
+		}
+	}
+	if address == "" {
+		t.Skip("this machine has only loopback addresses")
+	}
+	const secret = "INTERNAL-BODY-MUST-NOT-LEAK"
+	listener, err := net.Listen("tcp", net.JoinHostPort(address, "0"))
+	if err != nil {
+		t.Skip(err)
+	}
+	storage := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, secret)
+	})}
+	go func() { _ = storage.Serve(listener) }()
+	defer storage.Close()
+
+	d := newTestDaemon(t)
+	observed := make(chan alerts.Observation, 4)
+	socket := filepath.Join(t.TempDir(), "a.sock")
+	alertListener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alertd := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var o alerts.Observation
+		_ = json.NewDecoder(r.Body).Decode(&o)
+		observed <- o
+	})}
+	go func() { _ = alertd.Serve(alertListener) }()
+	defer alertd.Close()
+	d.Alerts = alerts.NewClient(socket, "test")
+
+	mustCall(t, d, map[string]any{"action": "destination_save", "name": "nas", "type": "s3",
+		"endpoint": "http://" + listener.Addr().String(), "bucket": "backups", "access_key": "TESTKEY",
+		"secret_key": "made-up", "allow_insecure": true, "allow_private": true})
+	tested, err := d.testDestination(map[string]any{"name": "nas"})
+	if err != nil || tested["ok"] != false || tested["error"] != "the storage service answered 403: rejected by storage endpoint" {
+		t.Fatalf("test of the destination: %v %v", tested, err)
+	}
+
+	id := strings.Repeat("a", 32)
+	if err := os.WriteFile(d.backupArchivePath(id), []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.uploadBackup(map[string]any{"backup_id": id, "destination": "nas"})
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("upload: %v", err)
+	}
+	select {
+	case o := <-observed:
+		if o.Rule != "backup.failed" || o.Subject != id+"@nas" || o.Detail != err.Error() {
+			t.Fatalf("alert: %+v", o)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no alert about the failed copy")
 	}
 }
 

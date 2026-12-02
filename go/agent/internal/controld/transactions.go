@@ -80,29 +80,6 @@ func (d *Daemon) haproxyCheckConfigFromB64(value string) (int, string, string, e
 	return res.rc, res.stdout, res.stderr, nil
 }
 
-func unfoldHAProxyLines(text string) []string {
-	logical := []string{}
-	pending := ""
-	for _, rawLine := range pySplitlines(text) {
-		combined := rawLine
-		if pending != "" {
-			combined = pending + rawLine
-		}
-		strippedR := strings.TrimRight(combined, "\r")
-		trailing := len(strippedR) - len(strings.TrimRight(strippedR, `\`))
-		if trailing%2 == 1 {
-			pending = strippedR[:len(strippedR)-1]
-			continue
-		}
-		logical = append(logical, strippedR)
-		pending = ""
-	}
-	if pending != "" {
-		logical = append(logical, pending)
-	}
-	return logical
-}
-
 // firstNonEmptyStr is the first value that is not empty.
 func firstNonEmptyStr(values ...string) string {
 	for _, v := range values {
@@ -179,8 +156,10 @@ func hexValByte(b byte) (byte, bool) {
 }
 
 // haproxyPolicyTokens splits a configuration line the same way HAProxy's
-// parse_line unquotes and unescapes words, while rejecting shell/env expansion
-// and quoted or escaped directive names.
+// parse_line unquotes and unescapes words: "#" starts a comment anywhere
+// outside quotes, "$" expands a variable only inside double quotes, and a
+// backslash before any other character stays. Expansion and quoted or escaped
+// directive names are refused.
 func haproxyPolicyTokens(line string) ([]string, error) {
 	rawFields := pyFields(line)
 	if len(rawFields) > 0 && strings.ContainsAny(rawFields[0], "\"'\\$") {
@@ -208,7 +187,7 @@ func haproxyPolicyTokens(line string) ([]string, error) {
 				}
 				continue
 			}
-			if c == '#' && !inToken {
+			if c == '#' {
 				break
 			}
 			if c == '\'' {
@@ -222,11 +201,8 @@ func haproxyPolicyTokens(line string) ([]string, error) {
 			inToken = true
 			continue
 		}
-		if c == '$' && i+1 < len(line) {
-			next := line[i+1]
-			if next == '{' || (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '_' {
-				return nil, vErr("HAProxy environment variable expansion is not allowed")
-			}
+		if c == '$' && inDouble {
+			return nil, vErr("HAProxy environment variable expansion is not allowed")
 		}
 		if c == '\\' {
 			inToken = true
@@ -251,15 +227,19 @@ func haproxyPolicyTokens(line string) ([]string, error) {
 				i += 3
 				continue
 			}
-			switch next {
-			case 'r':
+			switch {
+			case next == 'r':
 				cur = append(cur, '\r')
-			case 'n':
+			case next == 'n':
 				cur = append(cur, '\n')
-			case 't':
+			case next == 't':
 				cur = append(cur, '\t')
-			default:
+			case strings.IndexByte(" \\#'\"", next) >= 0, next == '$' && inDouble:
 				cur = append(cur, next)
+			default:
+				// Not an escape sequence: the next character is read on its own.
+				cur = append(cur, c)
+				continue
 			}
 			i++
 			continue
@@ -276,15 +256,70 @@ func haproxyPolicyTokens(line string) ([]string, error) {
 	return tokens, nil
 }
 
+// policyFreeText reports whether argument i is the name or the value of a
+// header that the rule sets. It is text, never a file.
+func policyFreeText(token string, parts []string, i int) bool {
+	if len(parts) < 2 || (token != "http-request" && token != "http-response" && token != "http-after-response") {
+		return false
+	}
+	switch parts[1] {
+	case "set-header", "add-header":
+		return i == 2 || i == 3
+	case "replace-header", "replace-value":
+		return i >= 2 && i <= 4
+	}
+	return false
+}
+
+var policyNetworkFamilies = map[string]bool{"ip": true, "ipv4": true, "ipv6": true, "tcp": true, "tcp4": true, "tcp6": true,
+	"udp": true, "udp4": true, "udp6": true, "mptcp": true, "mptcp4": true, "mptcp6": true, "quic4": true, "quic6": true}
+
+// policyListenAddress allows network addresses, and Unix sockets under
+// /run/haproxy. HAProxy accepts several addresses separated by commas and
+// spells a Unix socket in several ways, so an unknown family is refused.
+func policyListenAddress(value string) error {
+	for _, addr := range strings.Split(value, ",") {
+		for _, kind := range []string{"stream+", "dgram+", "quic+"} {
+			if rest, ok := strings.CutPrefix(addr, kind); ok {
+				addr = rest
+				break
+			}
+		}
+		family, rest, named := strings.Cut(addr, "@")
+		switch {
+		case named && policyNetworkFamilies[family]:
+			continue
+		case named && (family == "unix" || family == "uxst" || family == "uxdg"):
+			addr = rest
+		case named:
+			return vErr("HAProxy bind address family is not allowed")
+		case !strings.HasPrefix(addr, "/"):
+			continue
+		}
+		if !policyPathUnder(addr, "/run/haproxy/") {
+			return vErr("HAProxy unix bind socket must stay under /run/haproxy")
+		}
+	}
+	return nil
+}
+
 // policyFilePaths guards file-bearing directives in EVERY section. HAProxy
 // starts as UID 0 and opens files / creates Unix sockets before the chroot and
 // privilege drop, so a path outside the host-owned directories in any section
 // lets a compromised panel container read arbitrary root files (errorfile,
 // acl -f, crt, ca-file, map, return ... file) or overwrite host files (unix bind).
-func policyFilePaths(token string, parts []string, rawLine string) error {
-	// No path argument or converter argument may climb out with "..".
-	for _, p := range parts[1:] {
-		if (strings.HasPrefix(p, "/") || strings.HasPrefix(p, "unix@") || strings.Contains(p, "../") || strings.HasSuffix(p, "/..") || p == "..") && hasDotDotSegment(p) {
+func policyFilePaths(section, token string, parts []string, rawLine string) error {
+	// No path argument or converter argument may climb out with "..". The
+	// directives that take a relative path check it themselves below.
+	for i, p := range parts {
+		if i == 0 {
+			continue
+		}
+		if policyFreeText(token, parts, i) {
+			if !strings.Contains(p, "%") {
+				continue // only a "%[...]" expression in it could name a map
+			}
+		} else if (strings.HasPrefix(p, "/") || strings.HasPrefix(p, "unix@")) && hasDotDotSegment(p) {
 			return vErr("HAProxy file path may not contain '..'")
 		}
 		for _, m := range mapConverterPathRe.FindAllStringSubmatch(p, -1) {
@@ -308,30 +343,33 @@ func policyFilePaths(token string, parts []string, rawLine string) error {
 		if len(parts) != 2 || !policyPathUnder(parts[1], "/var/lib/haproxy/") {
 			return vErr("HAProxy server state file must stay under /var/lib/haproxy")
 		}
-	case "bind":
+	case "bind", "dgram-bind":
 		// Only the bind address can be a Unix socket; crt/ca-file options are
 		// file paths checked by the embedded-keyword scan below.
 		if len(parts) >= 2 {
-			addr := parts[1]
-			lowerAddr := strings.ToLower(addr)
-			if strings.HasPrefix(lowerAddr, "abns@") || strings.HasPrefix(lowerAddr, "abnsz@") ||
-				strings.HasPrefix(lowerAddr, "fd@") || strings.HasPrefix(lowerAddr, "sockpair@") {
-				return vErr("HAProxy bind address family is not allowed")
+			if err := policyListenAddress(parts[1]); err != nil {
+				return err
 			}
-			if strings.HasPrefix(addr, "/") || strings.HasPrefix(lowerAddr, "unix@") {
-				sockPath := addr
-				if strings.HasPrefix(lowerAddr, "unix@") {
-					sockPath = addr[len("unix@"):]
-				}
-				if !policyPathUnder(sockPath, "/run/haproxy/") {
-					return vErr("HAProxy unix bind socket must stay under /run/haproxy")
-				}
+		}
+	case "peer", "server":
+		// The local peer's address is one HAProxy listens on.
+		if section == "peers" && len(parts) >= 3 {
+			if err := policyListenAddress(parts[2]); err != nil {
+				return err
 			}
+		}
+	case "filter":
+		// Its configuration file could be any file; parse errors quote it.
+		if len(parts) >= 2 && strings.ToLower(parts[1]) == "spoe" {
+			return vErr("HAProxy filter 'spoe' is not allowed")
 		}
 	}
 	// File-bearing keywords also appear as options inside bind/server/
 	// default-server/acl/return lines, not only as the leading directive.
 	for i, p := range parts {
+		if policyFreeText(token, parts, i) {
+			continue
+		}
 		lp := strings.ToLower(p)
 		switch lp {
 		case "crt", "ca-file", "crl-file", "issuers-chain-path":
@@ -350,9 +388,9 @@ func policyFilePaths(token string, parts []string, rawLine string) error {
 				!policyPathUnder(arg, "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
 				return vErr("HAProxy %s must stay under /etc/haproxy or /etc/ssl", lp)
 			}
-		case "crt-list":
+		case "crt-list", "tls-ticket-keys", "ca-verify-file", "ca-sign-file":
 			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
-				return vErr("HAProxy crt-list must stay under /etc/haproxy")
+				return vErr("HAProxy %s must stay under /etc/haproxy", lp)
 			}
 		case "-f":
 			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
@@ -386,7 +424,8 @@ var (
 	policyForbidden = map[string]bool{"program": true, "pidfile": true, "module-load": true, "setuid": true, "setgid": true,
 		"uid": true, "gid": true, "external-check": true, "external-check-path": true, "external-check-command": true,
 		"lua-load-per-thread": true, "setenv": true, "presetenv": true, "ssl-engine": true, "insecure-fork-wanted": true,
-		"insecure-setuid-wanted": true, "crt-store": true, "fcgi-app": true}
+		"insecure-setuid-wanted": true, "crt-store": true, "fcgi-app": true,
+		"acme": true, "backing-file": true}
 	policySections = map[string]bool{"defaults": true, "frontend": true, "backend": true, "listen": true, "resolvers": true,
 		"mailers": true, "peers": true, "userlist": true, "cache": true, "program": true, "ring": true, "log-forward": true,
 		"fcgi-app": true, "crt-store": true, "traces": true, "http-errors": true, "acme": true}
@@ -420,19 +459,38 @@ func enforceConfigPolicy(raw []byte) error {
 	if err := utf8Check(raw); err != nil {
 		return err
 	}
+	for _, c := range raw {
+		if (c < ' ' && c != '\t' && c != '\n' && c != '\r') || c == 0x7f {
+			return vErr("control characters are not allowed in HAProxy configuration")
+		}
+	}
+	if strings.Contains(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r") {
+		// HAProxy stops reading the line there.
+		return vErr("control characters are not allowed in HAProxy configuration")
+	}
 	inGlobal, inHTTPS, sawGlobal := false, false, false
+	section, sectionLine := "", ""
+	// The line may hold a secret; the section is enough to find it.
+	inSection := func(err error) error {
+		if sectionLine == "" {
+			return err
+		}
+		return vErr("%v (in '%s')", err, sectionLine)
+	}
 	required := map[string]bool{"user": false, "group": false, "chroot": false}
 	seenPrivDrop := map[string]bool{}
 	conditionalBody, conditionalOpen, bodySeen := "", false, false
 	var rateRule *regexp.Regexp
-	for _, rawLine := range unfoldHAProxyLines(string(raw)) {
+	// Only "\n" ends a line for HAProxy, and a backslash before it does not
+	// join the next line: joined here, a directive could hide in a comment.
+	for _, rawLine := range strings.Split(string(raw), "\n") {
 		line := pyStrip(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		parts, err := haproxyPolicyTokens(line)
 		if err != nil {
-			return err
+			return inSection(err)
 		}
 		if len(parts) == 0 {
 			continue
@@ -472,8 +530,11 @@ func enforceConfigPolicy(raw []byte) error {
 		if token == "option" && len(parts) >= 2 && strings.ToLower(parts[1]) == "external-check" {
 			return vErr("HAProxy directive 'option external-check' is not allowed")
 		}
-		if err := policyFilePaths(token, parts, line); err != nil {
-			return err
+		if token == "global" || policySections[token] {
+			section, sectionLine = token, strings.Join(parts, " ")
+		}
+		if err := policyFilePaths(section, token, parts, line); err != nil {
+			return inSection(err)
 		}
 		if token == "global" {
 			if sawGlobal {
@@ -767,12 +828,35 @@ func directoryOwner(dir string) (uid, gid int, ok bool) {
 	return int(st.Uid), int(st.Gid), true
 }
 
+// ensureConfigBackupDir creates the backup directory for the first apply
+// after an installation. The directory around it is the panel's, and so must
+// this one be: the copies take their owner from it.
+func ensureConfigBackupDir(dir string) error {
+	_, statErr := os.Lstat(dir)
+	if err := os.MkdirAll(dir, 0o777); err != nil || !os.IsNotExist(statErr) {
+		return err
+	}
+	uid, gid, ok := directoryOwner(filepath.Dir(dir))
+	if !ok {
+		return nil
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err == nil {
+		err = backupFchown(f, uid, gid)
+		f.Close()
+	}
+	if err != nil {
+		log.Printf("Could not give the HAProxy config backup directory %s to the owner of its parent: %v", dir, err)
+	}
+	return nil
+}
+
 func (d *Daemon) createGuardedConfigBackup(raw []byte, candidateSHA string) (string, error) {
 	if len(raw) == 0 || len(raw) > d.Opts.MaxConfigBytes {
 		return "", vErr("the current HAProxy configuration cannot be backed up")
 	}
 	dir := d.Opts.ConfigBackupDir
-	if err := os.MkdirAll(dir, 0o777); err != nil {
+	if err := ensureConfigBackupDir(dir); err != nil {
 		return "", err
 	}
 	backup := filepath.Join(dir, "haproxy.cfg.pre-apply."+compactStamp(time.Now())+"."+candidateSHA[:12])
