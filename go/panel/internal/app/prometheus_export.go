@@ -147,7 +147,7 @@ func (deps *Deps) promAlerts() (any, error) {
 }
 
 func (deps *Deps) promCertificates() (any, error) {
-	_, sites, err := deps.SitesAndDefaultsForUI()
+	_, sites, err := deps.sitesService().SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}

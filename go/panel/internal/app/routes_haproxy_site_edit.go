@@ -5,6 +5,7 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
+	websites "easy-ha-proxy/panel/internal/sites"
 	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
@@ -97,7 +98,7 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *pycompat.Map) (*pycomp
 			site.Delete("mtls_ca_id")
 		}
 	}
-	for _, f := range pauseKeys {
+	for _, f := range websites.PauseKeys() {
 		if !inForm(f) {
 			continue
 		}
@@ -174,7 +175,7 @@ func (a *App) registerSiteEdit() {
 	a.Handle("routes.haproxy_site_edit", func(c *Ctx) error {
 		name := c.Args["name"]
 		var errMsg, message any
-		defaults, raw, eff, err := a.Deps.SiteRawAndEffective(name)
+		defaults, raw, eff, err := a.Deps.sitesService().SiteRawAndEffective(name)
 		if err != nil {
 			return err
 		}
@@ -195,7 +196,7 @@ func (a *App) registerSiteEdit() {
 			}
 			switch action {
 			case "delete":
-				ok, msg := a.Deps.DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
+				ok, msg := a.Deps.sitesService().DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 				c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				if ok {
 					c.Flash(msg, "message")
@@ -228,7 +229,7 @@ func (a *App) registerSiteEdit() {
 					if errMsg != nil {
 						return
 					}
-					defaults, raw, eff, err = a.Deps.SiteRawAndEffective(name)
+					defaults, raw, eff, err = a.Deps.sitesService().SiteRawAndEffective(name)
 					if err != nil {
 						abortErr = err
 						return
@@ -257,10 +258,10 @@ func (a *App) registerSiteEdit() {
 						errMsg = refusal
 						return
 					}
-					ok, msg = a.Deps.saveSiteRaw(op, name, newSite)
+					ok, msg = a.Deps.sitesService().SaveSiteRawLocked(op, name, newSite)
 				}()
 				if abortErr == nil && errMsg == nil && ok {
-					if _, _, savedEff, err := a.Deps.SiteRawAndEffective(name); err == nil && savedEff != nil {
+					if _, _, savedEff, err := a.Deps.sitesService().SiteRawAndEffective(name); err == nil && savedEff != nil {
 						if note := a.Deps.SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq); note != "" {
 							msg += " " + note
 						}
@@ -271,7 +272,7 @@ func (a *App) registerSiteEdit() {
 				}
 				if errMsg == nil {
 					if ok && !validation.PyEqual(raw.Value("cert_renewal_paused"), newSite.Value("cert_renewal_paused")) {
-						a.Deps.SyncRenewalPauses()
+						a.Deps.sitesService().SyncRenewalPauses()
 					}
 					summary := ""
 					if ok {
@@ -280,7 +281,7 @@ func (a *App) registerSiteEdit() {
 					c.RecordRequest("site.update", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg + " JavaScript was unavailable, so only the fields this form carries were saved; the backend servers, certificate source, key types and error-exclusion rules were kept as they were."
-						if defaults, raw, eff, err = a.Deps.SiteRawAndEffective(name); err != nil {
+						if defaults, raw, eff, err = a.Deps.sitesService().SiteRawAndEffective(name); err != nil {
 							return err
 						}
 					} else {
@@ -298,14 +299,14 @@ func (a *App) registerSiteEdit() {
 			"site": raw, "eff": eff, "site_defaults": defaults, "error": errMsg, "message": message,
 			"original_name": name, "site_revision": haproxy.EntryRevision(raw), "is_new": false,
 			"internal_ca": authorities.Value("internal"), "external_cas": pycompat.OrValue(authorities.Value("external"), []any{}),
-			"dns_profiles": a.Deps.availableDNSProfiles(), "geoip_country_codes": pycompat.StrList(a.Deps.ConfiguredGeoIPCountries()...),
+			"dns_profiles": a.Deps.availableDNSProfiles(), "geoip_country_codes": pycompat.StrList(a.Deps.sitesService().ConfiguredGeoIPCountries()...),
 			"site_login": a.Deps.siteLoginForEditor(eff),
 		})
 	})
 	a.Handle("routes.haproxy_site_issue_cert", func(c *Ctx) error {
 		name := c.Args["name"]
 		res, err := func() (*pycompat.Map, error) {
-			_, raw, eff, err := a.Deps.SiteRawAndEffective(name)
+			_, raw, eff, err := a.Deps.sitesService().SiteRawAndEffective(name)
 			if err != nil {
 				return nil, err
 			}

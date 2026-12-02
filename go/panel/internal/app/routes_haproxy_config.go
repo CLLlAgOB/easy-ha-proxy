@@ -352,7 +352,7 @@ func (a *App) registerConfigRoutes() {
 			log.Printf("Unhandled exception in route: %v", err)
 			warnings = append(warnings, "The configuration is confirmed and remains active, but its applied-state snapshot could not be saved: "+err.Error())
 		} else {
-			sync := a.Deps.SyncRenewalPauses()
+			sync := a.Deps.sitesService().SyncRenewalPauses()
 			if truthy(sync.Value("site_certificate_error")) {
 				warnings = append(warnings, pycompat.StrOrEmpty(sync.Value("site_certificate_error")))
 			}
@@ -521,10 +521,10 @@ func configApply(c *Ctx) (*pycompat.Map, int, error) {
 			"stdout", pycompat.OrValue(pre.Value("stdout"), ""), "stderr", pycompat.OrValue(pre.Value("stderr"), ""),
 			"external_drift_confirmation_required", drift, "active_cfg_sha256", pre.Value("active_cfg_sha256")), status, nil
 	}
-	if sync := c.App.Deps.SyncRenewalPauses(); truthy(sync.Value("site_certificate_error")) {
+	if sync := c.App.Deps.sitesService().SyncRenewalPauses(); truthy(sync.Value("site_certificate_error")) {
 		return pycompat.NewMap("ok", false, "error", sync.Value("site_certificate_error")), 400, nil
 	}
-	certRes, err := c.App.Deps.EnsureCertsBeforeApply()
+	certRes, err := c.App.Deps.sitesService().EnsureCertsBeforeApply()
 	if err != nil {
 		return nil, 0, err
 	}

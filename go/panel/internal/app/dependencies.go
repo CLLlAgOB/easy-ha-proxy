@@ -2,6 +2,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/pycompat"
+	websites "easy-ha-proxy/panel/internal/sites"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,7 +149,7 @@ func newDeps(cfg *config.Config) *Deps {
 	deps.signInPending = deps.ConfigTransactionIsPending
 	deps.autheliaConfigView = deps.defaultAutheliaConfigView
 	deps.trashRestorers = map[string]func(*Op, *pycompat.Map, *pycompat.Map) (bool, string, *pycompat.Map){
-		"site": deps.RestoreSite, "tcp": deps.RestoreTCPProxy, "udp": deps.RestoreUDPForward,
+		"site": deps.restoreSite, "tcp": deps.RestoreTCPProxy, "udp": deps.RestoreUDPForward,
 	}
 	deps.initAccessPortal()
 	deps.initAutheliaACL()
@@ -157,3 +158,21 @@ func newDeps(cfg *config.Config) *Deps {
 }
 
 func (deps *Deps) EnsureWhitelistFile() { deps.runtime.EnsureWhitelistFile() }
+
+func (deps *Deps) sitesService() *websites.Service {
+	return websites.New(websites.Config{
+		ApplyBackendSet: func(site, vars *pycompat.Map) error {
+			return ApplyPresetToSite(site, presetsFrom(vars))
+		},
+		Proxy: deps.haproxyService(), Clients: deps.clients, Trash: deps.trashStore(), MTLSDirectory: deps.mtlsDir,
+		PortalConflict: deps.signInPortalConflict, DiscardPortal: deps.accessPortalDiscard,
+		RestorePortal: deps.accessPortalRestore, RestoreTrashedPortal: deps.TrashRestoreAccessPage,
+		SignInCertificates: deps.signInPortalCertsBeforeApply,
+		AutheliaLoadRules:  deps.autheliaLoadRulesYAML, AutheliaSaveRules: deps.autheliaSaveRulesFromYAML,
+		AutheliaRequest: deps.autheliaConfigdRequest,
+	})
+}
+
+func (deps *Deps) restoreSite(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
+	return deps.sitesService().RestoreSite(op, entry, extra)
+}

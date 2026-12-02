@@ -176,7 +176,7 @@ const simpleSitesYAML = `sites:
 
 func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 	simpleFixture(t, "root_domain: example.test\nsite_defaults: {}\n", simpleSitesYAML)
-	_, raw, _, err := testDeps.SiteRawAndEffective("app.example.test")
+	_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 	if err != nil || raw == nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("update failed: %v %s", err, msg)
 	}
-	_, saved, _, _ := testDeps.SiteRawAndEffective("app.example.test")
+	_, saved, _, _ := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 	if saved.Value("hsts") != int64(0) || saved.Value("max_req_rate") != int64(50) || !truthy(saved.Value("geo_countries")) {
 		t.Fatalf("settings from the advanced editor were lost: %v", saved)
 	}
@@ -202,12 +202,12 @@ func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 		t.Fatalf("a stale page must not overwrite a newer change: %v %s", ok, msg)
 	}
 
-	_, multi, _, _ := testDeps.SiteRawAndEffective("multi.example.test")
+	_, multi, _, _ := testDeps.sitesService().SiteRawAndEffective("multi.example.test")
 	req = &simpleSiteRequest{Host: "192.0.2.99", Port: 81, Access: "everyone"}
 	if ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "multi.example.test", req, haproxy.EntryRevision(multi)); err != nil || !ok {
 		t.Fatalf("update failed: %v %s", err, msg)
 	}
-	_, after, _, _ := testDeps.SiteRawAndEffective("multi.example.test")
+	_, after, _, _ := testDeps.sitesService().SiteRawAndEffective("multi.example.test")
 	if servers := after.Value("servers").([]any); len(servers) != 2 || asMapOr(servers[0]).Value("host") != "192.0.2.5" || after.Value("backend_ip") != nil {
 		t.Fatalf("several servers must stay as they were: %v", after)
 	}

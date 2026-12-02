@@ -70,7 +70,7 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			simpleFixture(t, accessBaseYML+tc.vars, "sites:\n- "+tc.site+"\n")
 			f := newLoginFixture(t, tc.rules, "example.test")
-			_, raw, _, err := testDeps.SiteRawAndEffective("app.example.test")
+			_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 			if err != nil || raw == nil {
 				t.Fatal(err)
 			}
@@ -82,7 +82,7 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("update: %v %s", err, msg)
 			}
-			_, saved, _, _ := testDeps.SiteRawAndEffective("app.example.test")
+			_, saved, _, _ := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 			if got := truthy(saved.Value("authelia_enabled")); got != tc.signIn {
 				t.Errorf("authelia_enabled = %v, want %v", got, tc.signIn)
 			}
@@ -111,7 +111,7 @@ func TestSimpleSaveLeavesAnUnreadableRuleAlone(t *testing.T) {
 			simpleFixture(t, accessBaseYML, "sites:\n- "+accessSignIn+"}\n")
 			f := newLoginFixture(t, groupRule, "example.test")
 			testDeps.autheliaLoadRulesYAML = func() (string, error) { return "", errors.New("configd is down") }
-			_, raw, _, err := testDeps.SiteRawAndEffective("app.example.test")
+			_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestSimpleSaveLeavesAnUnreadableRuleAlone(t *testing.T) {
 			if ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", req, haproxy.EntryRevision(raw)); err != nil || !ok {
 				t.Fatalf("update: %v %s", err, msg)
 			}
-			_, saved, _, _ := testDeps.SiteRawAndEffective("app.example.test")
+			_, saved, _, _ := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 			if saved.Value("authelia_enabled") != true || saved.Value("backend_port") != int64(81) || len(f.saved) != 0 {
 				t.Fatalf("saved %v, rules written %v", saved, f.saved)
 			}
@@ -146,7 +146,7 @@ func TestSimpleSaveDoesNotRewriteARuleThatBecameUnreadable(t *testing.T) {
 		}
 		return f.rules, nil
 	}
-	_, raw, _, _ := testDeps.SiteRawAndEffective("app.example.test")
+	_, raw, _, _ := testDeps.sitesService().SiteRawAndEffective("app.example.test")
 	req, _ := parseSimpleSiteFixture(pycompat.NewMap("access", "signin", "two_factor", false), false)
 	ok, _, note, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", req, haproxy.EntryRevision(raw))
 	if err != nil || !ok || note != simpleLoginUnread || len(f.saved) != 0 {

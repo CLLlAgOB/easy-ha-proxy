@@ -183,7 +183,7 @@ func (deps *Deps) siteLimits() (map[string]*pycompat.Map, error) {
 	if defaults == nil {
 		defaults = pycompat.NewMap()
 	}
-	sites, err := deps.GetWebsitesList()
+	sites, err := deps.sitesService().GetWebsitesList()
 	if err != nil {
 		return nil, err
 	}

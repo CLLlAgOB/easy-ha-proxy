@@ -3,6 +3,7 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
+	websites "easy-ha-proxy/panel/internal/sites"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,23 +22,23 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 		save        func() (bool, string)
 	}{
 		{"created", "", func() (bool, string) {
-			return testDeps.AddSiteMinimal(testDeps.NewOp(), taken, taken, "192.0.2.1", int64(80), pycompat.NewMap("alt_names", pycompat.StrList(alias)))
+			return testDeps.sitesService().AddSiteMinimal(testDeps.NewOp(), taken, taken, "192.0.2.1", int64(80), pycompat.NewMap("alt_names", pycompat.StrList(alias)))
 		}},
 		{"restored from the trash", "", func() (bool, string) {
-			ok, msg, _ := testDeps.RestoreSite(testDeps.NewOp(), pycompat.NewMap("name", taken, "domain", taken, "alt_names", pycompat.StrList(alias),
+			ok, msg, _ := testDeps.sitesService().RestoreSite(testDeps.NewOp(), pycompat.NewMap("name", taken, "domain", taken, "alt_names", pycompat.StrList(alias),
 				"backend_ip", "192.0.2.1", "backend_port", int64(80), "paused", true), nil)
 			return ok, msg
 		}},
 		{"renamed in the raw entry", existing("old.example.test"), func() (bool, string) {
-			return testDeps.SaveSiteRaw(testDeps.NewOp(), "site", pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
+			return testDeps.sitesService().SaveSiteRaw(testDeps.NewOp(), "site", pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
 				"backend_ip", "192.0.2.1", "backend_port", int64(80)))
 		}},
 		{"renamed in the editor", existing("old.example.test"), func() (bool, string) {
-			_, raw, _, err := testDeps.SiteRawAndEffective("site")
+			_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("site")
 			if err != nil {
 				return false, err.Error()
 			}
-			ok, msg, err := testDeps.SaveSiteFromJSON(testDeps.NewOp(), pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
+			ok, msg, err := testDeps.sitesService().SaveSiteFromJSON(testDeps.NewOp(), pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
 				"backend_ip", "192.0.2.1", "backend_port", int64(80)), "site", haproxy.EntryRevision(raw))
 			if err != nil {
 				return false, err.Error()
@@ -76,7 +77,7 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			left, _ := pycompat.AsList(data.Value(disabledSiteCertificatesKey))
+			left, _ := pycompat.AsList(data.Value(websites.DisabledSiteCertificatesKey))
 			if len(left) != 1 || left[0] != other {
 				t.Fatalf("the list should keep only the site that is still deleted: %v", left)
 			}

@@ -28,7 +28,7 @@ func (c *Ctx) File(name string) (string, []byte, bool, error) {
 }
 
 func (a *App) registerSiteRoutes() {
-	a.Deps.trashRestorers["site"] = a.Deps.RestoreSite
+	a.Deps.trashRestorers["site"] = a.Deps.sitesService().RestoreSite
 	a.Handle("routes.haproxy_site_save", func(c *Ctx) error {
 		payloadV, err := c.JSONBody()
 		if err != nil {
@@ -70,7 +70,7 @@ func (a *App) registerSiteRoutes() {
 		func() {
 			defer release()
 			if orig != "" {
-				_, previous, eff, err := a.Deps.SiteRawAndEffective(orig)
+				_, previous, eff, err := a.Deps.sitesService().SiteRawAndEffective(orig)
 				if err != nil {
 					serr = err
 					return
@@ -97,9 +97,9 @@ func (a *App) registerSiteRoutes() {
 				early = c.JSON(400, pycompat.NewMap("ok", false, "error", refusal, "authelia_uncovered", true))
 				return
 			}
-			okSave, msg, serr = a.Deps.SaveSiteFromJSON(op, site, orig, expected)
+			okSave, msg, serr = a.Deps.sitesService().SaveSiteFromJSON(op, site, orig, expected)
 			if serr == nil && okSave {
-				revision = a.Deps.SiteRevision(name)
+				revision = a.Deps.sitesService().SiteRevision(name)
 			}
 		}()
 		if c.written {
@@ -125,7 +125,7 @@ func (a *App) registerSiteRoutes() {
 		if okSave {
 			// Outside the websites lock: the rule change talks to configd and
 			// restarts Authelia.
-			if _, _, savedEff, err := a.Deps.SiteRawAndEffective(name); err == nil && savedEff != nil {
+			if _, _, savedEff, err := a.Deps.sitesService().SiteRawAndEffective(name); err == nil && savedEff != nil {
 				loginNote = a.Deps.SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq)
 				if loginNote != "" {
 					c.RecordRequest("site.authelia_rule", AuditEntry{ObjectType: "site", ObjectID: name,
@@ -137,7 +137,7 @@ func (a *App) registerSiteRoutes() {
 				now = before.Value("cert_renewal_paused")
 			}
 			if (before.Value("cert_renewal_paused") == true) != (now == true) {
-				synced := a.Deps.SyncRenewalPauses()
+				synced := a.Deps.sitesService().SyncRenewalPauses()
 				if !truthy(synced.Value("ok")) {
 					msg = fmt.Sprintf("%s The certificate service could not be told about the renewal pause yet (%s); it will be told on the next apply.", msg, pyStr(pycompat.OrValue(synced.Value("error"), "unknown error")))
 				}
@@ -164,7 +164,7 @@ func (a *App) registerSiteRoutes() {
 		if !ok || filename == "" {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "No file supplied"))
 		}
-		_, raw, eff, err := a.Deps.SiteRawAndEffective(siteName)
+		_, raw, eff, err := a.Deps.sitesService().SiteRawAndEffective(siteName)
 		if err != nil {
 			return err
 		}
@@ -208,7 +208,7 @@ func (a *App) registerSiteRoutes() {
 	a.Handle("routes.haproxy_site_delete", func(c *Ctx) error {
 		name := c.Args["name"]
 		payload := c.silentJSONMap()
-		ok, msg := a.Deps.DeleteSiteByName(c.op(), name, pycompat.Get(payload, "disable_certificate") == true)
+		ok, msg := a.Deps.sitesService().DeleteSiteByName(c.op(), name, pycompat.Get(payload, "disable_certificate") == true)
 		res, detail := auditResultFailure, pycompat.TruncateRunes(msg, 500)
 		if ok {
 			res, detail = auditResultSuccess, ""

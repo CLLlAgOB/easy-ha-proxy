@@ -13,6 +13,7 @@ import (
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
+	websites "easy-ha-proxy/panel/internal/sites"
 	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"fmt"
@@ -323,7 +324,7 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 // simpleSites lists the ordinary sites (service sites stay in the advanced
 // pages) as the simple pages show them.
 func (deps *Deps) simpleSites(withLogin bool) ([]any, error) {
-	_, sites, err := deps.SitesAndDefaultsForUI()
+	_, sites, err := deps.sitesService().SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +369,7 @@ func (deps *Deps) simpleSites(withLogin bool) ([]any, error) {
 }
 
 func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
-	_, raw, eff, err := deps.SiteRawAndEffective(name)
+	_, raw, eff, err := deps.sitesService().SiteRawAndEffective(name)
 	if err != nil || raw == nil {
 		return nil, err
 	}
@@ -442,11 +443,11 @@ func (deps *Deps) siteCertificateSource() string {
 	}
 	sd, _ := pycompat.AsMap(cv.Value("site_defaults"))
 	if sd != nil {
-		if src := pycompat.OrStr(sd.Value("certificate_source")); validCertificateSource(src) {
+		if src := pycompat.OrStr(sd.Value("certificate_source")); websites.ValidCertificateSource(src) {
 			return src
 		}
 	}
-	if src := pycompat.OrStr(cv.Value("easy_ha_proxy_certificate_source")); validCertificateSource(src) {
+	if src := pycompat.OrStr(cv.Value("easy_ha_proxy_certificate_source")); websites.ValidCertificateSource(src) {
 		return src
 	}
 	return "letsencrypt"
@@ -693,13 +694,13 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 			}
 		}
 	}
-	ok, msg := deps.AddSiteMinimal(op, req.Domain, req.Domain, req.Host, req.Port, extra)
+	ok, msg := deps.sitesService().AddSiteMinimal(op, req.Domain, req.Domain, req.Host, req.Port, extra)
 	if !ok {
 		return false, msg, ""
 	}
 	note := ""
 	if req.Access == "signin" {
-		if _, _, eff, err := deps.SiteRawAndEffective(req.Domain); err == nil && eff != nil {
+		if _, _, eff, err := deps.sitesService().SiteRawAndEffective(req.Domain); err == nil && eff != nil {
 			note = deps.simpleSyncLogin(op, nil, eff, req)
 		}
 	}
@@ -722,7 +723,7 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 	err = func() error {
 		defer release()
 		var e error
-		_, raw, before, e = deps.SiteRawAndEffective(name)
+		_, raw, before, e = deps.sitesService().SiteRawAndEffective(name)
 		if e != nil {
 			return e
 		}
@@ -788,7 +789,7 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 			msg = refusal
 			return nil
 		}
-		ok, msg = deps.saveSiteRaw(op, name, site)
+		ok, msg = deps.sitesService().SaveSiteRawLocked(op, name, site)
 		return nil
 	}()
 	if err != nil || !ok {
@@ -796,7 +797,7 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 	}
 	note := ""
 	if syncLogin {
-		if _, _, saved, e := deps.SiteRawAndEffective(name); e == nil && saved != nil {
+		if _, _, saved, e := deps.sitesService().SiteRawAndEffective(name); e == nil && saved != nil {
 			note = deps.simpleSyncLogin(op, before, saved, req)
 		}
 	}

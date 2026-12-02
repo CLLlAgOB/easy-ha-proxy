@@ -32,7 +32,7 @@ var portalDownloadSlots = make(chan struct{}, 4)
 
 // portalSite is _site: the raw site, or 404 unless it is an access gate.
 func (deps *Deps) portalSite(name string) (*pycompat.Map, error) {
-	_, raw, eff, err := deps.SiteRawAndEffective(name)
+	_, raw, eff, err := deps.sitesService().SiteRawAndEffective(name)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (a *App) registerAccessPortal() {
 			if err != nil {
 				errMsg = err.Error()
 			} else {
-				ok, message := a.Deps.AddSiteMinimal(c.op(), domain, domain, "", "", nil)
+				ok, message := a.Deps.sitesService().AddSiteMinimal(c.op(), domain, domain, "", "", nil)
 				detail := "Service access site"
 				if !ok {
 					detail = pycompat.TruncateRunes(message, 500)
@@ -195,7 +195,7 @@ func (a *App) registerAccessPortal() {
 				errMsg = message
 			}
 		}
-		_, items, err := a.Deps.SitesAndDefaultsForUI()
+		_, items, err := a.Deps.sitesService().SitesAndDefaultsForUI()
 		if err != nil {
 			return err
 		}
@@ -248,7 +248,7 @@ func (a *App) registerAccessPortal() {
 				revision = v
 			}
 			del := action == "delete"
-			ok, message, serr := a.Deps.SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
+			ok, message, serr := a.Deps.sitesService().SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
 			if serr != nil {
 				var stale *StaleEntry
 				if !errors.As(serr, &stale) {
@@ -280,7 +280,7 @@ func (a *App) registerAccessPortal() {
 		}
 		return c.Render("access_portal_settings.html", map[string]any{
 			"site": site, "error": errMsg, "messages": messages,
-			"site_revision": haproxy.EntryRevision(site), "cert": a.Deps.CertStatusForSite(site),
+			"site_revision": haproxy.EntryRevision(site), "cert": a.Deps.sitesService().CertStatusForSite(site),
 		})
 	})
 

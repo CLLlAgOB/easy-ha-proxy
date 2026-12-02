@@ -74,7 +74,7 @@ func (a *App) registerSimpleMode() {
 		if list, err := a.Deps.GetUDPForwardsList(); err == nil {
 			others["udp"] = len(list)
 		}
-		if _, all, err := a.Deps.SitesAndDefaultsForUI(); err == nil {
+		if _, all, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil {
 			n := 0
 			for _, s := range all {
 				if pycompat.Get(pycompat.Get(s, "effective"), "access_gate") == true {
@@ -229,7 +229,7 @@ func (a *App) registerSimpleMode() {
 		name := c.Args["name"]
 		p, _ := pycompat.AsMap(c.silentJSONMap())
 		paused := p != nil && simpleBool(p.Value("paused"))
-		ok, msg := a.Deps.SetSitePause(c.op(), name, "paused", paused, false)
+		ok, msg := a.Deps.sitesService().SetSitePause(c.op(), name, "paused", paused, false)
 		action := "site.resume"
 		if paused {
 			action = "site.pause"
@@ -246,7 +246,7 @@ func (a *App) registerSimpleMode() {
 			return c.simpleJSONDenied()
 		}
 		name := c.Args["name"]
-		ok, msg := a.Deps.DeleteSiteByName(c.op(), name, false)
+		ok, msg := a.Deps.sitesService().DeleteSiteByName(c.op(), name, false)
 		c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		if !ok {
 			return c.apiJSON(400, api.Error{Error: msg})

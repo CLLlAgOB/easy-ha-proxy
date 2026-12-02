@@ -224,7 +224,7 @@ func signInEffectiveSource(d signInDomain, vars *pycompat.Map) string {
 // or expired (or an internal one is close to its end).
 func (deps *Deps) defaultIssueSignInPortalCert(d signInDomain, vars *pycompat.Map, force bool) *pycompat.Map {
 	source := signInEffectiveSource(d, vars)
-	state := deps.CertStatusForSite(pycompat.NewMap("domain", d.Portal)).Value("state")
+	state := deps.sitesService().CertStatusForSite(pycompat.NewMap("domain", d.Portal)).Value("state")
 	if !force && state != "missing" && state != "expired" && !(source == "internal" && state == "warning") {
 		return nil
 	}
@@ -349,7 +349,7 @@ func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []st
 		return false, signInErrOverlap, nil
 	}
 	taken := map[string]bool{autDomain: true, strings.ToLower(pycompat.StrOrEmpty(vars.Value("admin_domain"))): true}
-	sites, _ := deps.GetWebsitesList()
+	sites, _ := deps.sitesService().GetWebsitesList()
 	for _, s := range sites {
 		if m, ok := pycompat.AsMap(s); ok {
 			for n := range validation.RoutingNames(m) {
@@ -445,7 +445,7 @@ func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []st
 // signInDomainUsers are the names of serving sites under domain that send
 // their visitors to Authelia (access gates included).
 func (deps *Deps) signInDomainUsers(domain string) []string {
-	sites, _ := deps.GetWebsitesList()
+	sites, _ := deps.sitesService().GetWebsitesList()
 	var out []string
 	for _, s := range sites {
 		m, ok := pycompat.AsMap(s)
@@ -652,7 +652,7 @@ func (deps *Deps) SignInDomainsView() map[string]any {
 				dnsState = "resolves"
 			}
 		}
-		cert := deps.CertStatusForSite(pycompat.NewMap("domain", d.Portal))
+		cert := deps.sitesService().CertStatusForSite(pycompat.NewMap("domain", d.Portal))
 		items = append(items, map[string]any{
 			"domain": d.Domain, "portal": d.Portal, "prefix": strings.TrimSuffix(d.Portal, "."+d.Domain),
 			"in_authelia":        known && cookieMatches(cookies, d),

@@ -1,8 +1,9 @@
-package app
+package sites
 
 // Port of services_haproxy_sites.py: websites.yml editing.
 
 import (
+	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
@@ -12,18 +13,41 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
+type Config struct {
+	ApplyBackendSet      func(site, vars *pycompat.Map) error
+	Proxy                *haproxy.Service
+	Clients              daemon.Clients
+	Trash                trash.Store
+	MTLSDirectory        string
+	PortalConflict       func(*pycompat.Map) string
+	DiscardPortal        func(string) (string, error)
+	RestorePortal        func(string, string) (bool, error)
+	RestoreTrashedPortal func(string, string) string
+	SignInCertificates   func() []any
+	AutheliaLoadRules    func() (string, error)
+	AutheliaSaveRules    func(*haproxy.Op, string) (bool, string)
+	AutheliaRequest      func(*pycompat.Map) (*pycompat.Map, error)
+}
+
+type Service struct {
+	config Config
+}
+
+func New(config Config) *Service { return &Service{config: config} }
+
 var (
 	allowSplitRe    = regexp.MustCompile(`[,;\s]+`)
 	nameListSplitRe = regexp.MustCompile(`[,\s]+`)
-	pauseKeys       = []string{"paused", "cert_renewal_paused", "certificate_disabled"}
 )
+
+func PauseKeys() [3]string { return [3]string{"paused", "cert_renewal_paused", "certificate_disabled"} }
 
 const gateRuleWarning = "The site is back, but its Authelia login rule could not be added; add a one_factor rule for it on the Authelia access rules page."
 
@@ -48,10 +72,10 @@ func normalizeAllowIPs(value any) ([]any, error) {
 		if value == nil {
 			return []any{}, nil
 		}
-		return nil, &ValueError{Msg: "The access list must be a list of addresses or networks"}
+		return nil, &validation.ValueError{Msg: "The access list must be a list of addresses or networks"}
 	}
 	if len(list) > 64 {
-		return nil, &ValueError{Msg: "The access list may hold at most 64 addresses"}
+		return nil, &validation.ValueError{Msg: "The access list may hold at most 64 addresses"}
 	}
 	seen := []any{}
 	for i, e := range list {
@@ -72,13 +96,13 @@ func normalizeAllowIPs(value any) ([]any, error) {
 	return seen, nil
 }
 
-// clientAuthCAIDs is client_auth_ca_ids (nil when unknown).
-func (deps *Deps) clientAuthCAIDs() map[string]bool {
-	info, err := os.Stat(deps.mtlsDir)
+// ClientAuthCAIDs is client_auth_ca_ids (nil when unknown).
+func (service *Service) ClientAuthCAIDs() map[string]bool {
+	info, err := os.Stat(service.config.MTLSDirectory)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	matches, err := filepath.Glob(filepath.Join(deps.mtlsDir, "issuers-*.list"))
+	matches, err := filepath.Glob(filepath.Join(service.config.MTLSDirectory, "issuers-*.list"))
 	if err != nil {
 		return nil
 	}
@@ -95,12 +119,12 @@ func emptyCertStatus(state, short, tooltip string) *pycompat.Map {
 }
 
 // CertStatusForSite is get_cert_status_for_site.
-func (deps *Deps) CertStatusForSite(eff *pycompat.Map) *pycompat.Map {
+func (service *Service) CertStatusForSite(eff *pycompat.Map) *pycompat.Map {
 	domain := pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name")))
 	if domain == "" {
 		return emptyCertStatus("no_domain", "no domain", "Cannot check certificate: the site has no domain.")
 	}
-	status := deps.clients.CertdStatusForDomain(domain)
+	status := service.config.Clients.CertdStatusForDomain(domain)
 	if status.Len() == 0 {
 		return emptyCertStatus("unknown", "unknown", "Certificate checking service is unavailable.")
 	}
@@ -108,8 +132,8 @@ func (deps *Deps) CertStatusForSite(eff *pycompat.Map) *pycompat.Map {
 }
 
 // GetWebsitesList is get_websites_list.
-func (deps *Deps) GetWebsitesList() ([]any, error) {
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+func (service *Service) GetWebsitesList() ([]any, error) {
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return nil, err
 	}
@@ -124,11 +148,11 @@ func siteIsPaused(site any) bool    { return pycompat.Get(site, "paused") == tru
 func renewalIsPaused(site any) bool { return pycompat.Get(site, "cert_renewal_paused") == true }
 
 // RenewalPausedDomains is renewal_paused_domains.
-func (deps *Deps) RenewalPausedDomains() []string {
+func (service *Service) RenewalPausedDomains() []string {
 	set := map[string]bool{}
-	list, _ := deps.GetWebsitesList()
+	list, _ := service.GetWebsitesList()
 	for _, s := range list {
-		if renewalIsPaused(s) && truthy(pycompat.Get(s, "domain")) {
+		if renewalIsPaused(s) && jinja.Truthy(pycompat.Get(s, "domain")) {
 			set[strings.ToLower(pycompat.Strip(pycompat.Get(s, "domain")))] = true
 		}
 	}
@@ -136,9 +160,9 @@ func (deps *Deps) RenewalPausedDomains() []string {
 }
 
 // SetSitePause is set_site_pause.
-func (deps *Deps) SetSitePause(op *Op, name, key string, paused, disableCertificate bool) (bool, string) {
+func (service *Service) SetSitePause(op *haproxy.Op, name, key string, paused, disableCertificate bool) (bool, string) {
 	valid := false
-	for _, k := range pauseKeys {
+	for _, k := range PauseKeys() {
 		if k == key {
 			valid = true
 		}
@@ -151,7 +175,7 @@ func (deps *Deps) SetSitePause(op *Op, name, key string, paused, disableCertific
 		return false, err.Error()
 	}
 	defer release()
-	list, err := deps.GetWebsitesList()
+	list, err := service.GetWebsitesList()
 	if err != nil {
 		return false, err.Error()
 	}
@@ -181,18 +205,18 @@ func (deps *Deps) SetSitePause(op *Op, name, key string, paused, disableCertific
 				}
 				others = append(others, o)
 			}
-			if c := deps.SiteIdentityConflict(updated, others); c != "" {
+			if c := service.siteIdentityConflict(updated, others); c != "" {
 				return false, c
 			}
 		}
-		return deps.SaveSiteRaw(op, name, updated)
+		return service.SaveSiteRaw(op, name, updated)
 	}
 	return false, fmt.Sprintf("Site %s was not found", pycompat.Repr(name))
 }
 
 // SiteRevision is site_revision ("" when absent).
-func (deps *Deps) SiteRevision(name string) string {
-	list, _ := deps.GetWebsitesList()
+func (service *Service) SiteRevision(name string) string {
+	list, _ := service.GetWebsitesList()
 	for _, s := range list {
 		if m, ok := pycompat.AsMap(s); ok && pycompat.OrStr(m.Value("name")) == name {
 			return haproxy.EntryRevision(m)
@@ -202,8 +226,8 @@ func (deps *Deps) SiteRevision(name string) string {
 }
 
 // SyncRenewalPauses is sync_renewal_pauses.
-func (deps *Deps) SyncRenewalPauses() *pycompat.Map {
-	res, err := deps.clients.CertdSetRenewalPauses(deps.RenewalPausedDomains())
+func (service *Service) SyncRenewalPauses() *pycompat.Map {
+	res, err := service.config.Clients.CertdSetRenewalPauses(service.RenewalPausedDomains())
 	if err != nil {
 		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
@@ -211,8 +235,8 @@ func (deps *Deps) SyncRenewalPauses() *pycompat.Map {
 }
 
 // ConfiguredGeoIPCountries is get_configured_geoip_countries.
-func (deps *Deps) ConfiguredGeoIPCountries() []string {
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
+func (service *Service) ConfiguredGeoIPCountries() []string {
+	cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 	if err != nil {
 		return nil
 	}
@@ -224,7 +248,7 @@ func (deps *Deps) ConfiguredGeoIPCountries() []string {
 	for _, v := range list {
 		if s, ok := v.(string); ok {
 			code := strings.ToUpper(strings.TrimSpace(s))
-			if isoCountryRe.MatchString(code) {
+			if haproxy.IsoCountryRe.MatchString(code) {
 				set[code] = true
 			}
 		}
@@ -232,32 +256,32 @@ func (deps *Deps) ConfiguredGeoIPCountries() []string {
 	return haproxy.SortedKeys(set)
 }
 
-func (deps *Deps) normalizeSiteGeoCountries(value any) ([]any, error) {
+func (service *Service) normalizeSiteGeoCountries(value any) ([]any, error) {
 	if value == nil || value == "" {
 		return []any{}, nil
 	}
 	list, ok := pycompat.AsList(value)
 	if !ok {
-		return nil, &ValueError{Msg: "geo_countries must be a list of ISO alpha-2 country codes"}
+		return nil, &validation.ValueError{Msg: "geo_countries must be a list of ISO alpha-2 country codes"}
 	}
 	if len(list) > 249 {
-		return nil, &ValueError{Msg: "geo_countries must contain at most 249 country codes"}
+		return nil, &validation.ValueError{Msg: "geo_countries must contain at most 249 country codes"}
 	}
 	set := map[string]bool{}
 	for _, r := range list {
 		s, ok := r.(string)
 		if !ok {
-			return nil, &ValueError{Msg: "geo_countries must contain only strings"}
+			return nil, &validation.ValueError{Msg: "geo_countries must contain only strings"}
 		}
 		code := strings.ToUpper(strings.TrimSpace(s))
-		if !isoCountryRe.MatchString(code) {
+		if !haproxy.IsoCountryRe.MatchString(code) {
 			return nil, validation.ValueErr("Invalid GeoIP country code: %s", pycompat.Repr(s))
 		}
 		set[code] = true
 	}
 	normalized := haproxy.SortedKeys(set)
 	available := map[string]bool{}
-	for _, c := range deps.ConfiguredGeoIPCountries() {
+	for _, c := range service.ConfiguredGeoIPCountries() {
 		available[c] = true
 	}
 	var unavailable []string
@@ -267,7 +291,7 @@ func (deps *Deps) normalizeSiteGeoCountries(value any) ([]any, error) {
 		}
 	}
 	if len(unavailable) > 0 {
-		return nil, &ValueError{Msg: "Select these countries on the global GeoIP page first: " + strings.Join(unavailable, ", ")}
+		return nil, &validation.ValueError{Msg: "Select these countries on the global GeoIP page first: " + strings.Join(unavailable, ", ")}
 	}
 	return pycompat.StrList(normalized...), nil
 }
@@ -314,21 +338,12 @@ func normalizeSiteAltNames(value any, domain string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if name == domain || contains(seen, name) {
+		if name == domain || slices.Contains(seen, name) {
 			continue
 		}
 		seen = append(seen, name)
 	}
 	return seen, nil
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeSiteCertAltNames(value any, allowWildcard bool, taken []string) ([]string, error) {
@@ -342,7 +357,7 @@ func normalizeSiteCertAltNames(value any, allowWildcard bool, taken []string) ([
 		if err != nil {
 			return nil, err
 		}
-		if contains(taken, name) || contains(seen, name) {
+		if slices.Contains(taken, name) || slices.Contains(seen, name) {
 			continue
 		}
 		seen = append(seen, name)
@@ -355,7 +370,7 @@ func sitesFromData(data *pycompat.Map) ([]any, bool) {
 }
 
 // AddSiteMinimal is add_site_minimal.
-func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backendPort any, extra *pycompat.Map) (bool, string) {
+func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP string, backendPort any, extra *pycompat.Map) (bool, string) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, err.Error()
@@ -364,14 +379,14 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 	backendIP = strings.TrimSpace(backendIP)
 	portText := pycompat.OrStr(backendPort)
 	if backendIP == "" && portText == "" {
-		cv, err := haproxy.LoadYAML(deps.ConfigYAML)
+		cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 		if err != nil {
 			return false, err.Error()
 		}
 		if v, has := cv.Get("authelia_enabled"); has && v == false {
 			return false, "Enable Authelia before creating a service site"
 		}
-		data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+		data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -382,10 +397,10 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 		gate := pycompat.NewMap("name", name, "domain", domain, "access_gate", true, "authelia_enabled", true, "allow_ips", []any{},
 			"tcp_passthrough", false, "zero_trust", false, "redirect_to_https", true, "access_portal_enabled", true)
 		startWithDefaultCertificateSource(gate, cv)
-		if c := deps.SiteIdentityConflict(gate, sites); c != "" {
+		if c := service.siteIdentityConflict(gate, sites); c != "" {
 			return false, c
 		}
-		deps.discardAccessPage(name)
+		service.discardAccessPage(name)
 		sites = append(sites, gate)
 		data.Set("sites", sites)
 		setDeletedSiteCertificateState(data, gate, false)
@@ -393,9 +408,9 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 		if err != nil {
 			return false, "Failed to serialize YAML: " + err.Error()
 		}
-		ok, msg := deps.haproxyService().UpdateYAMLFile(op, "websites", dumped)
+		ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 		if ok {
-			ruleOK, ruleMsg := deps.ensureAccessGateAutheliaRule(op, []string{domain})
+			ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{domain})
 			return true, withGateRuleOutcome(msg, domain, ruleOK, ruleMsg)
 		}
 		return ok, msg
@@ -407,7 +422,7 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 	if port < 1 || port > 65535 {
 		return false, "backend_port must be between 1 and 65535"
 	}
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -423,14 +438,14 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 			}
 		})
 	}
-	if truthy(site.Value("servers")) {
+	if jinja.Truthy(site.Value("servers")) {
 		site.Delete("backend_ip")
 		site.Delete("backend_port")
 	}
-	if cv, err := haproxy.LoadYAML(deps.ConfigYAML); err == nil {
+	if cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML); err == nil {
 		startWithDefaultCertificateSource(site, cv)
 	}
-	if c := deps.SiteIdentityConflict(site, sites); c != "" {
+	if c := service.siteIdentityConflict(site, sites); c != "" {
 		return false, c
 	}
 	sites = append(sites, site)
@@ -440,7 +455,7 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 	if err != nil {
 		return false, "Failed to serialize YAML: " + err.Error()
 	}
-	return deps.haproxyService().UpdateYAMLFile(op, "websites", dumped)
+	return service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 }
 
 // startWithDefaultCertificateSource gives a new site without a certificate
@@ -448,7 +463,7 @@ func (deps *Deps) AddSiteMinimal(op *Op, name, domain, backendIP string, backend
 // issued by the site's own source, and a site without one gets Let's
 // Encrypt, which an internal-CA installation cannot use.
 func startWithDefaultCertificateSource(site, config *pycompat.Map) {
-	if source, _ := site.Value("certificate_source").(string); validCertificateSource(source) {
+	if source, _ := site.Value("certificate_source").(string); ValidCertificateSource(source) {
 		return
 	}
 	defaults, _ := pycompat.AsMap(pycompat.OrValue(config.Value("site_defaults"), pyyaml.NewMap()))
@@ -456,35 +471,35 @@ func startWithDefaultCertificateSource(site, config *pycompat.Map) {
 		return
 	}
 	source, _ := defaults.Value("certificate_source").(string)
-	if !validCertificateSource(source) {
+	if !ValidCertificateSource(source) {
 		return
 	}
 	site.Set("certificate_source", source)
 	site.Set("le_managed", source == "letsencrypt")
 }
 
-func validCertificateSource(source string) bool {
+func ValidCertificateSource(source string) bool {
 	return source == "letsencrypt" || source == "external" || source == "internal"
 }
 
 // DeleteSiteByName is delete_site_by_name.
-func (deps *Deps) DeleteSiteByName(op *Op, name string, disableCertificate bool) (bool, string) {
+func (service *Service) DeleteSiteByName(op *haproxy.Op, name string, disableCertificate bool) (bool, string) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	return deps.deleteSiteByName(op, name, disableCertificate)
+	return service.deleteSiteByName(op, name, disableCertificate)
 }
 
-const disabledSiteCertificatesKey = "disabled_site_certificates"
+const DisabledSiteCertificatesKey = "disabled_site_certificates"
 
 // setDeletedSiteCertificateState keeps the list of names whose certificates
 // stay disabled after their site is deleted. An entry ends when a site takes
 // the name again: from then on that site's own setting decides.
 func setDeletedSiteCertificateState(data *pycompat.Map, site any, disabled bool) {
 	set := map[string]bool{}
-	old, _ := pycompat.AsList(data.Value(disabledSiteCertificatesKey))
+	old, _ := pycompat.AsList(data.Value(DisabledSiteCertificatesKey))
 	for _, value := range old {
 		set[pycompat.OrStr(value)] = true
 	}
@@ -506,14 +521,14 @@ func setDeletedSiteCertificateState(data *pycompat.Map, site any, disabled bool)
 		}
 	}
 	if len(set) == 0 {
-		data.Delete(disabledSiteCertificatesKey)
+		data.Delete(DisabledSiteCertificatesKey)
 	} else {
-		data.Set(disabledSiteCertificatesKey, pycompat.StrList(haproxy.SortedKeys(set)...))
+		data.Set(DisabledSiteCertificatesKey, pycompat.StrList(haproxy.SortedKeys(set)...))
 	}
 }
 
-func (deps *Deps) deleteSiteByName(op *Op, name string, disableCertificate bool) (bool, string) {
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+func (service *Service) deleteSiteByName(op *haproxy.Op, name string, disableCertificate bool) (bool, string) {
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -539,37 +554,41 @@ func (deps *Deps) deleteSiteByName(op *Op, name string, disableCertificate bool)
 	if err != nil {
 		return false, "Failed to serialize YAML: " + err.Error()
 	}
-	kept, err := deps.TrashKeep(op, "site", name, removed, nil)
+	actor := ""
+	if op != nil {
+		actor = op.Actor
+	}
+	kept, err := service.config.Trash.TrashKeep(actor, "site", name, removed, nil)
 	if err != nil {
 		return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
 	}
-	stored := deps.discardAccessPage(name)
+	stored := service.discardAccessPage(name)
 	if stored != "" {
-		if err := deps.trashStore().TrashAnnotate(kept, pycompat.NewMap("access_page", stored)); err != nil {
-			deps.putAccessPageBack(name, stored)
-			deps.trashStore().TrashDrop(kept)
+		if err := service.config.Trash.TrashAnnotate(kept, pycompat.NewMap("access_page", stored)); err != nil {
+			service.putAccessPageBack(name, stored)
+			service.config.Trash.TrashDrop(kept)
 			return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
 		}
 	}
-	ok, msg := deps.haproxyService().UpdateYAMLFile(op, "websites", content)
+	ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", content)
 	if !ok {
-		if deps.trashStore().TrashSettle(kept, deps.siteInSource(name)) {
+		if service.config.Trash.TrashSettle(kept, service.siteInSource(name)) {
 			return false, msg + " The site is gone from websites.yml all the same; it was kept in the trash."
 		}
-		if stored != "" && !deps.putAccessPageBack(name, stored) {
+		if stored != "" && !service.putAccessPageBack(name, stored) {
 			return false, msg + " Its access page could not be put back automatically."
 		}
 		return ok, msg
 	}
-	deps.trashStore().TrashCommit(kept)
+	service.config.Trash.TrashCommit(kept)
 	if disableCertificate {
 		return ok, msg + " The site was moved to the trash. Apply the configuration to disable its unused certificate and stop renewal."
 	}
 	return ok, msg + " The site was moved to the trash and can be restored there."
 }
 
-func (deps *Deps) siteInSource(name string) bool {
-	list, err := deps.GetWebsitesList()
+func (service *Service) siteInSource(name string) bool {
+	list, err := service.GetWebsitesList()
 	if err != nil {
 		return false
 	}
@@ -581,8 +600,8 @@ func (deps *Deps) siteInSource(name string) bool {
 	return false
 }
 
-func (deps *Deps) putAccessPageBack(name, stored string) bool {
-	ok, err := deps.accessPortalRestore(name, stored)
+func (service *Service) putAccessPageBack(name, stored string) bool {
+	ok, err := service.config.RestorePortal(name, stored)
 	if err != nil {
 		log.Printf("The access page of site %s could not be put back", pycompat.Repr(name))
 		return false
@@ -591,7 +610,7 @@ func (deps *Deps) putAccessPageBack(name, stored string) bool {
 }
 
 // RestoreSite is restore_site.
-func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
+func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
 	info := pyyaml.NewMap()
 	page := pycompat.StrOrEmpty(pycompat.Get(pycompat.OrValue(extra, pyyaml.NewMap()), "access_page"))
 	release, err := op.Lock("websites")
@@ -603,7 +622,7 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 	func() {
 		defer release()
 		if entry.Value("access_gate") == true {
-			cv, _ := haproxy.LoadYAML(deps.ConfigYAML)
+			cv, _ := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 			if cv != nil {
 				if v, has := cv.Get("authelia_enabled"); has && v == false {
 					msg = "Enable Authelia before restoring a service site"
@@ -611,7 +630,7 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 				}
 			}
 		}
-		data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+		data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 		if err != nil {
 			msg = err.Error()
 			return
@@ -621,7 +640,7 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 			msg = "Invalid websites.yml structure (expected a sites list)"
 			return
 		}
-		if c := deps.SiteIdentityConflict(entry, sites); c != "" {
+		if c := service.siteIdentityConflict(entry, sites); c != "" {
 			msg = c
 			return
 		}
@@ -633,9 +652,9 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 			msg = "Failed to serialize YAML: " + dumpErr.Error()
 			return
 		}
-		ok, msg = deps.haproxyService().UpdateYAMLFile(op, "websites", dumped)
+		ok, msg = service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 		if ok && page != "" {
-			info.Set("access_page", deps.TrashRestoreAccessPage(pycompat.StrOrEmpty(entry.Value("name")), page))
+			info.Set("access_page", service.config.RestoreTrashedPortal(pycompat.StrOrEmpty(entry.Value("name")), page))
 		}
 	}()
 	if !ok {
@@ -651,7 +670,7 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 				}
 			}
 		}
-		ruleOK, ruleMsg := deps.ensureAccessGateAutheliaRule(op, names)
+		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, names)
 		message := withGateRuleOutcome(msg, domain, ruleOK, ruleMsg)
 		if !ruleOK {
 			info.Set("warning", gateRuleWarning)
@@ -661,8 +680,8 @@ func (deps *Deps) RestoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 	return ok, msg, info
 }
 
-func (deps *Deps) discardAccessPage(name string) string {
-	stored, err := deps.accessPortalDiscard(name)
+func (service *Service) discardAccessPage(name string) string {
+	stored, err := service.config.DiscardPortal(name)
 	if err != nil {
 		log.Printf("The access-page storage of site %s could not be set aside", pycompat.Repr(name))
 		return ""
@@ -671,8 +690,8 @@ func (deps *Deps) discardAccessPage(name string) string {
 }
 
 // SitesAndDefaultsForUI is get_sites_and_defaults_for_ui.
-func (deps *Deps) SitesAndDefaultsForUI() (*pycompat.Map, []any, error) {
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
+func (service *Service) SitesAndDefaultsForUI() (*pycompat.Map, []any, error) {
+	cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -680,7 +699,7 @@ func (deps *Deps) SitesAndDefaultsForUI() (*pycompat.Map, []any, error) {
 	if !ok {
 		defaults = pyyaml.NewMap()
 	}
-	sites, err := deps.GetWebsitesList()
+	sites, err := service.GetWebsitesList()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -691,7 +710,7 @@ func (deps *Deps) SitesAndDefaultsForUI() (*pycompat.Map, []any, error) {
 			return nil, nil, err
 		}
 		eff := effV.(*pycompat.Map)
-		ui = append(ui, pycompat.NewMap("raw", s, "effective", eff, "cert", deps.CertStatusForSite(eff)))
+		ui = append(ui, pycompat.NewMap("raw", s, "effective", eff, "cert", service.CertStatusForSite(eff)))
 	}
 	if ui == nil {
 		ui = []any{}
@@ -700,8 +719,8 @@ func (deps *Deps) SitesAndDefaultsForUI() (*pycompat.Map, []any, error) {
 }
 
 // SiteRawAndEffective is get_site_raw_and_effective.
-func (deps *Deps) SiteRawAndEffective(name string) (*pycompat.Map, *pycompat.Map, *pycompat.Map, error) {
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
+func (service *Service) SiteRawAndEffective(name string) (*pycompat.Map, *pycompat.Map, *pycompat.Map, error) {
+	cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -709,7 +728,7 @@ func (deps *Deps) SiteRawAndEffective(name string) (*pycompat.Map, *pycompat.Map
 	if !ok {
 		defaults = pyyaml.NewMap()
 	}
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -731,7 +750,7 @@ func (deps *Deps) SiteRawAndEffective(name string) (*pycompat.Map, *pycompat.Map
 }
 
 // SaveSiteFromJSON is save_site_from_json; a StaleEntry error on a stale revision.
-func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expectedRevision any) (bool, string, error) {
+func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName string, expectedRevision any) (bool, string, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", err
@@ -752,7 +771,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 	out := pycompat.CopyMap(site)
 	out.Set("name", name)
 	out.Set("domain", domain)
-	geo, err := deps.normalizeSiteGeoCountries(out.Value("geo_countries"))
+	geo, err := service.normalizeSiteGeoCountries(out.Value("geo_countries"))
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -767,7 +786,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 		if !has {
 			le = true
 		}
-		if truthy(le) {
+		if jinja.Truthy(le) {
 			source = "letsencrypt"
 		} else {
 			source = "external"
@@ -787,7 +806,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 	dnsProfile := ""
 	if source == "letsencrypt" {
 		dnsProfile = strings.ToLower(pycompat.OrStr(out.Value("dns_profile")))
-		if dnsProfile != "" && !dnsProfileRe.MatchString(dnsProfile) {
+		if dnsProfile != "" && !validation.DnsProfileRe.MatchString(dnsProfile) {
 			return false, "Invalid DNS provider profile name", nil
 		}
 	}
@@ -829,10 +848,10 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 		if ca == "" {
 			return false, "Select a certificate authority for client certificates", nil
 		}
-		if !caIDRe.MatchString(ca) {
+		if !validation.CaIDRe.MatchString(ca) {
 			return false, "Invalid client certificate authority identifier", nil
 		}
-		if trusted := deps.clientAuthCAIDs(); trusted != nil && !trusted[ca] {
+		if trusted := service.ClientAuthCAIDs(); trusted != nil && !trusted[ca] {
 			return false, fmt.Sprintf("The certificate authority %s is not trusted for client authentication. Enable it on the Certificates page first.", pycompat.Repr(ca)), nil
 		}
 		out.Set("mtls_mode", mtls)
@@ -856,11 +875,11 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 	} else {
 		out.Delete("external_ca_id")
 	}
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
+	cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
 	if err != nil {
 		return false, "", err
 	}
-	if err := ApplyPresetToSite(out, presetsFrom(cv)); err != nil {
+	if err := service.config.ApplyBackendSet(out, cv); err != nil {
 		return false, err.Error(), nil
 	}
 	var cleaned []any
@@ -883,7 +902,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 			if err != nil {
 				return false, err.Error(), nil
 			}
-			backup := truthy(srv.Value("backup"))
+			backup := jinja.Truthy(srv.Value("backup"))
 			sname := pycompat.OrStr(srv.Value("name"))
 			if sname == "" {
 				if backup {
@@ -932,7 +951,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 		out.Delete("backend_ip")
 		out.Delete("backend_port")
 	}
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return false, "", err
 	}
@@ -963,7 +982,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 			return false, "", err
 		}
 	}
-	for _, key := range pauseKeys {
+	for _, key := range PauseKeys() {
 		if _, has := site.Get(key); !has {
 			if prevVal(key) == true {
 				out.Set(key, true)
@@ -987,7 +1006,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 			others = append(others, s)
 		}
 	}
-	if c := deps.SiteIdentityConflict(out, others); c != "" {
+	if c := service.siteIdentityConflict(out, others); c != "" {
 		return false, c, nil
 	}
 	if orig == "" {
@@ -1011,7 +1030,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 	if dumpErr != nil {
 		return false, "Failed to serialize YAML: " + dumpErr.Error(), nil
 	}
-	ok, msg := deps.haproxyService().UpdateYAMLFile(op, "websites", dumped)
+	ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 	if !ok {
 		return ok, msg, nil
 	}
@@ -1024,7 +1043,7 @@ func (deps *Deps) SaveSiteFromJSON(op *Op, siteV any, originalName string, expec
 				}
 			}
 		}
-		ruleOK, ruleMsg := deps.ensureAccessGateAutheliaRule(op, names)
+		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, names)
 		return true, withGateRuleOutcome(msg, domain, ruleOK, ruleMsg), nil
 	}
 	return ok, msg, nil
@@ -1043,11 +1062,11 @@ func withGateRuleOutcome(msg, domain string, ruleOK bool, ruleMsg string) string
 	return msg
 }
 
-func (deps *Deps) ensureAccessGateAutheliaRule(op *Op, domains []string) (bool, string) {
-	if deps.autheliaLoadRulesYAML == nil || deps.autheliaSaveRulesFromYAML == nil || deps.autheliaConfigdRequest == nil {
+func (service *Service) ensureAccessGateAutheliaRule(op *haproxy.Op, domains []string) (bool, string) {
+	if service.config.AutheliaLoadRules == nil || service.config.AutheliaSaveRules == nil || service.config.AutheliaRequest == nil {
 		return false, "authelia rules helper unavailable: not ported"
 	}
-	text, err := deps.autheliaLoadRulesYAML()
+	text, err := service.config.AutheliaLoadRules()
 	if err != nil {
 		return false, "cannot read current rules: " + err.Error()
 	}
@@ -1056,7 +1075,7 @@ func (deps *Deps) ensureAccessGateAutheliaRule(op *Op, domains []string) (bool, 
 		return false, "cannot read current rules: " + haproxy.PyYAMLErrorText(err)
 	}
 	rules, ok := pycompat.AsList(v)
-	if !ok || !truthy(v) {
+	if !ok || !jinja.Truthy(v) {
 		rules = []any{}
 	}
 	covered := func(dom string) bool {
@@ -1094,52 +1113,52 @@ func (deps *Deps) ensureAccessGateAutheliaRule(op *Op, domains []string) (bool, 
 	if err != nil {
 		return false, "Failed to serialize Authelia rules: " + err.Error()
 	}
-	ok, msg := deps.autheliaSaveRulesFromYAML(op, dumped)
+	ok, msg := service.config.AutheliaSaveRules(op, dumped)
 	if !ok {
 		return ok, msg
 	}
-	restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart"))
+	restart, err := service.config.AutheliaRequest(pycompat.NewMap("action", "restart"))
 	if err != nil {
 		return true, "rule saved; restart Authelia to activate it (" + err.Error() + ")"
 	}
-	if !truthy(restart.Value("ok")) {
-		return true, "rule saved; restart Authelia to activate it (" + pyStr(pycompat.OrValue(restart.Value("error"), "restart failed")) + ")"
+	if !jinja.Truthy(restart.Value("ok")) {
+		return true, "rule saved; restart Authelia to activate it (" + jinja.Str(pycompat.OrValue(restart.Value("error"), "restart failed")) + ")"
 	}
 	return true, "rule added"
 }
 
 // SaveSiteRaw is save_site_raw.
-func (deps *Deps) SaveSiteRaw(op *Op, name string, newSite *pycompat.Map) (bool, string) {
+func (service *Service) SaveSiteRaw(op *haproxy.Op, name string, newSite *pycompat.Map) (bool, string) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	return deps.saveSiteRaw(op, name, newSite)
+	return service.SaveSiteRawLocked(op, name, newSite)
 }
 
 // SaveAccessSiteIdentity is save_access_site_identity; backend is (address, port) or nil.
-func (deps *Deps) SaveAccessSiteIdentity(op *Op, name string, domain any, paused bool, expectedRevision any, del bool, backend []any, disableCertificate bool) (bool, string, error) {
+func (service *Service) SaveAccessSiteIdentity(op *haproxy.Op, name string, domain any, paused bool, expectedRevision any, del bool, backend []any, disableCertificate bool) (bool, string, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", err
 	}
 	defer release()
-	_, raw, eff, err := deps.SiteRawAndEffective(name)
+	_, raw, eff, err := service.SiteRawAndEffective(name)
 	if err != nil {
 		return false, "", err
 	}
 	if raw == nil || eff.Value("access_gate") != true {
 		return false, "Access page not found", nil
 	}
-	if !truthy(expectedRevision) {
+	if !jinja.Truthy(expectedRevision) {
 		return false, "Reload the service site before saving", nil
 	}
 	if err := haproxy.CheckEntryRevision(raw, expectedRevision, "This site"); err != nil {
 		return false, "", err
 	}
 	if del {
-		ok, msg := deps.deleteSiteByName(op, name, disableCertificate)
+		ok, msg := service.deleteSiteByName(op, name, disableCertificate)
 		return ok, msg, nil
 	}
 	d, err := validation.ValidateDomain(domain, "domain", false)
@@ -1160,7 +1179,7 @@ func (deps *Deps) SaveAccessSiteIdentity(op *Op, name string, domain any, paused
 		updated.Delete("certificate_disabled")
 	}
 	if backend != nil {
-		if !truthy(raw.Value("backend_ip")) || truthy(raw.Value("servers")) {
+		if !jinja.Truthy(raw.Value("backend_ip")) || jinja.Truthy(raw.Value("servers")) {
 			return false, "This service site has no single backend of its own to change", nil
 		}
 		h, err := validation.ValidateHost(pycompat.OrStr(backend[0]), "backend_ip")
@@ -1174,26 +1193,27 @@ func (deps *Deps) SaveAccessSiteIdentity(op *Op, name string, domain any, paused
 		updated.Set("backend_ip", h)
 		updated.Set("backend_port", p)
 	}
-	list, _ := deps.GetWebsitesList()
+	list, _ := service.GetWebsitesList()
 	var others []any
 	for _, s := range list {
 		if !validation.PyEqual(pycompat.Get(s, "name"), name) {
 			others = append(others, s)
 		}
 	}
-	if c := deps.SiteIdentityConflict(updated, others); c != "" {
+	if c := service.siteIdentityConflict(updated, others); c != "" {
 		return false, c, nil
 	}
-	ok, message := deps.saveSiteRaw(op, name, updated)
+	ok, message := service.SaveSiteRawLocked(op, name, updated)
 	if ok && !validation.PyEqual(d, raw.Value("domain")) {
-		ruleOK, ruleMsg := deps.ensureAccessGateAutheliaRule(op, []string{d})
+		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{d})
 		message = withGateRuleOutcome(message, d, ruleOK, ruleMsg)
 	}
 	return ok, message, nil
 }
 
-func (deps *Deps) saveSiteRaw(op *Op, name string, newSite *pycompat.Map) (bool, string) {
-	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
+// SaveSiteRawLocked saves under the caller’s existing websites lock.
+func (service *Service) SaveSiteRawLocked(op *haproxy.Op, name string, newSite *pycompat.Map) (bool, string) {
+	data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -1220,12 +1240,12 @@ func (deps *Deps) saveSiteRaw(op *Op, name string, newSite *pycompat.Map) (bool,
 	if err != nil {
 		return false, "Failed to serialize YAML: " + err.Error()
 	}
-	return deps.haproxyService().UpdateYAMLFile(op, "websites", dumped)
+	return service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 }
 
 // EnsureCertsBeforeApply is ensure_certs_before_apply.
-func (deps *Deps) EnsureCertsBeforeApply() (*pycompat.Map, error) {
-	_, ui, err := deps.SitesAndDefaultsForUI()
+func (service *Service) EnsureCertsBeforeApply() (*pycompat.Map, error) {
+	_, ui, err := service.SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}
@@ -1240,7 +1260,7 @@ func (deps *Deps) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 		if raw == nil {
 			raw = pyyaml.NewMap()
 		}
-		if truthy(eff.Value("tcp_passthrough")) || siteIsPaused(raw) || renewalIsPaused(raw) {
+		if jinja.Truthy(eff.Value("tcp_passthrough")) || siteIsPaused(raw) || renewalIsPaused(raw) {
 			continue
 		}
 		source, _ := raw.Value("certificate_source").(string)
@@ -1249,13 +1269,13 @@ func (deps *Deps) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 			if !has {
 				le = true
 			}
-			if truthy(le) {
+			if jinja.Truthy(le) {
 				source = "letsencrypt"
 			} else {
 				source = "external"
 			}
 		}
-		state := deps.CertStatusForSite(eff).Value("state")
+		state := service.CertStatusForSite(eff).Value("state")
 		if state == "missing" || state == "expired" || (source == "internal" && state == "warning") {
 			domain := pycompat.OrValue(eff.Value("domain"), eff.Value("name"))
 			alts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("alt_names"), []any{}))
@@ -1265,20 +1285,26 @@ func (deps *Deps) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 			case "letsencrypt":
 				certAlts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("cert_alt_names"), []any{}))
 				all := append(append([]any{}, alts...), certAlts...)
-				res = deps.clients.CertdIssue(pyStr(domain), all, keyTypes, pycompat.StrOrEmpty(eff.Value("dns_profile")), nil)
+				res = service.config.Clients.CertdIssue(jinja.Str(domain), all, keyTypes, pycompat.StrOrEmpty(eff.Value("dns_profile")), nil)
 			case "internal":
-				res = deps.clients.CertdIssueInternal(pyStr(domain), alts)
+				res = service.config.Clients.CertdIssueInternal(jinja.Str(domain), alts)
 			default:
 				res = pycompat.NewMap("ok", false, "error", "The site uses an external certificate authority, but no valid server certificate is installed. Upload its certificate, chain, and matching private key before applying HAProxy.")
 			}
 			actions = append(actions, pycompat.NewMap("domain", domain, "result", res))
-			if !truthy(res.Value("ok")) {
+			if !jinja.Truthy(res.Value("ok")) {
 				return pycompat.NewMap("ok", false, "actions", actions), nil
 			}
 		}
 	}
-	actions = append(actions, deps.signInPortalCertsBeforeApply()...)
+	actions = append(actions, service.config.SignInCertificates()...)
 	return pycompat.NewMap("ok", true, "actions", actions), nil
 }
 
-var _ = sort.Strings
+func dumpYAML(data any) (string, error) {
+	return pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true})
+}
+
+func (service *Service) siteIdentityConflict(site *pycompat.Map, others []any) string {
+	return validation.SiteIdentityConflict(site, others, service.config.PortalConflict)
+}

@@ -1,4 +1,4 @@
-package app
+package sites
 
 import (
 	"easy-ha-proxy/panel/internal/pycompat"

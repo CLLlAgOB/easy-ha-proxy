@@ -35,7 +35,7 @@ func (a *App) registerSitesPage() {
 				name := c.FormStrip("name")
 				ok, msg := false, "Site name is required"
 				if name != "" {
-					ok, msg = a.Deps.SetSitePause(op, name, pa.key, pa.paused, action == "pause_with_certificate")
+					ok, msg = a.Deps.sitesService().SetSitePause(op, name, pa.key, pa.paused, action == "pause_with_certificate")
 				}
 				c.RecordRequest("site."+action, AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				switch {
@@ -50,7 +50,7 @@ func (a *App) registerSitesPage() {
 						message = "Publication resumed. Apply the configuration to serve the site again."
 					}
 				default:
-					synced := a.Deps.SyncRenewalPauses()
+					synced := a.Deps.sitesService().SyncRenewalPauses()
 					m := "Certificate renewal resumed."
 					if pa.paused {
 						m = "Certificate renewal paused."
@@ -67,7 +67,7 @@ func (a *App) registerSitesPage() {
 				if name == "" {
 					errMsg = "Site name is required for deletion"
 				} else {
-					ok, msg := a.Deps.DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
+					ok, msg := a.Deps.sitesService().DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 					c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg
@@ -114,7 +114,7 @@ func (a *App) registerSitesPage() {
 					}
 				}
 				if errMsg == nil {
-					ok, msg := a.Deps.AddSiteMinimal(op, domain, domain, backendIP, portStr, setExtra)
+					ok, msg := a.Deps.sitesService().AddSiteMinimal(op, domain, domain, backendIP, portStr, setExtra)
 					summary := fmt.Sprintf("backend: %s:%s", backendIP, portStr)
 					if isGate {
 						summary = "access gate"
@@ -131,7 +131,7 @@ func (a *App) registerSitesPage() {
 		if err != nil {
 			return err
 		}
-		defaults, sites, err := a.Deps.SitesAndDefaultsForUI()
+		defaults, sites, err := a.Deps.sitesService().SitesAndDefaultsForUI()
 		if err != nil {
 			return err
 		}
