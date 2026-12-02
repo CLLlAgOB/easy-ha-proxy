@@ -433,3 +433,31 @@ func TestBoundaryCanonicalizesPathForRBAC(t *testing.T) {
 		}
 	}
 }
+
+func TestCSPUsesNonceWithoutUnsafeInline(t *testing.T) {
+	b := NewBoundary("top-secret", "session-signing-key", true, nil)
+	var gotNonce string
+	h := b.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotNonce = FromContext(r.Context()).CSPNonce
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/health/status", nil)
+	req.Header.Set(ProxySecretHeader, "top-secret")
+	req.Header.Set("Remote-User", "alice")
+	req.Header.Set("Remote-Groups", "admins")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	csp := rec.Header().Get("Content-Security-Policy")
+	if gotNonce == "" {
+		t.Fatal("expected non-empty CSP nonce")
+	}
+	if strings.Contains(csp, "unsafe-inline") {
+		t.Fatalf("CSP must not contain unsafe-inline, got %q", csp)
+	}
+	want := "script-src 'self' 'nonce-" + gotNonce + "'; style-src 'self' 'nonce-" + gotNonce + "'"
+	if !strings.Contains(csp, want) {
+		t.Fatalf("CSP %q missing expected %q", csp, want)
+	}
+}

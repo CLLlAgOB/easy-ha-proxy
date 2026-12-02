@@ -355,6 +355,7 @@ func (a *App) registerAccessPortal() {
 		// This small landing page needs no admin badges or daemon status calls.
 		html, err := c.App.Env.Render("access_portal.html", map[string]any{
 			"current_language": c.Lang,
+			"csp_nonce":        c.ID.CSPNonce,
 			"portal":           value,
 			"_": jinja.Func(func(args []any, _ *jinja.Map) (any, error) {
 				if len(args) == 0 {

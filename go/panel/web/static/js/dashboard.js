@@ -30,8 +30,48 @@ const Dashboard = (() => {
     if (sec < 86400) return `${Math.floor(sec / 3600)} hr`;
     return `${Math.floor(sec / 86400)} days`;
   }
-  function badge(text, cls) {
-    return `<span class="status-badge ${cls}">${escapeHtml(text)}</span>`;
+  function statusBox(cls, text) {
+    const div = document.createElement('div');
+    div.className = cls;
+    div.textContent = String(text);
+    return div;
+  }
+
+  function setStatusBox(el, cls, text) {
+    if (el) el.replaceChildren(statusBox(cls, text));
+  }
+
+  function badgeNode(text, cls) {
+    const span = document.createElement('span');
+    span.className = `status-badge ${cls}`;
+    span.textContent = String(text ?? '');
+    return span;
+  }
+
+  function ipLinkNode(ip) {
+    const text = String(ip ?? '');
+    const a = document.createElement('a');
+    a.href = `/ip/${encodeURIComponent(text)}`;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.className = 'ip-cell';
+    a.textContent = text;
+    return a;
+  }
+
+  function appendCountryCell(td, rawCountry) {
+    const rawCc = String(rawCountry || '').toLowerCase();
+    const cc = /^[a-z]{2}$/.test(rawCc) ? rawCc : '';
+    const flagMarkup = window.countryFlagMarkup(cc);
+    if (flagMarkup) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = flagMarkup;
+      td.appendChild(tpl.content);
+    }
+    const span = document.createElement('span');
+    span.className = 'country-code';
+    span.textContent = cc.toUpperCase();
+    td.appendChild(span);
   }
 
   function applyListFilter(containerId) {
@@ -61,7 +101,7 @@ const Dashboard = (() => {
     if (!el) return;
 
     if (!data || !data.rows?.length) {
-      el.innerHTML = `<div class="no-data">No data</div>`;
+      setStatusBox(el, 'no-data', 'No data');
       if (metaId && document.getElementById(metaId)) {
         document.getElementById(metaId).textContent = '0 entries';
       }
@@ -97,67 +137,66 @@ const Dashboard = (() => {
       document.getElementById(metaId).textContent = `${used} from ${size} (${pct} %)`;
     }
 
-    let html = '<table class="data-table"><thead><tr>';
-    headers.forEach(h => html += `<th>${escapeHtml(h)}</th>`);
-    html += '</tr></thead><tbody>';
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    headers.forEach(h => {
+      const th = document.createElement('th');
+      th.textContent = String(h ?? '');
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
 
+    const tbody = document.createElement('tbody');
+    const scheduled = (containerId === 'ban' && data.meta && data.meta.expiry_from_schedule) || [];
     data.rows.forEach(r => {
-      html += '<tr>';
-
+      const tr = document.createElement('tr');
       r.forEach((cell, i) => {
-        let v = cell;
-
+        const td = document.createElement('td');
         // 1) The first column is an IP -> a link
         if (i === 0) {
-          const ip = String(cell || '');
-          v = `<a href="/ip/${encodeURIComponent(ip)}" target="_blank" rel="noopener" class="ip-cell">${escapeHtml(ip)}</a>`;
+          td.appendChild(ipLinkNode(cell));
         }
-
         // 2) Status in the ban table: draw a badge
         else if (containerId === 'ban' && i === 1) {
-          v = badge(cell, cell === 'Blocked' ? 'status-blocked' : 'status-normal');
+          td.appendChild(badgeNode(cell, cell === 'Blocked' ? 'status-blocked' : 'status-normal'));
         }
-
         // 4) The TTL/Expires column, made human-readable
         else if (ttlIdx >= 0 && i === ttlIdx) {
-          // Say where the number comes from. For an adaptive ban it is the
-          // engine's schedule; for everything else it is the stick table's
-          // own lifetime -- which, for an adaptive ban, reads as days about a
-          // ban that lifts within the hour.
-          let source = '';
+          const span = document.createElement('span');
           if (containerId === 'ban') {
-            const scheduled = (data.meta && data.meta.expiry_from_schedule) || [];
-            source = scheduled.includes(String(r[0]))
+            span.title = scheduled.includes(String(r[0]))
               ? 'By the adaptive protection schedule'
               : 'Stick table lifetime';
           }
-          const title = source ? ` title="${escapeHtml(source)}"` : '';
-          v = `<span${title}>${formatDuration(cell)}</span>`;
+          span.textContent = formatDuration(cell);
+          td.appendChild(span);
         }
-
         // 5) The ban reason (should a "Reason" column be added)
         else if (
           containerId === 'ban' &&
           typeof headers[i] === 'string' &&
           /reason/i.test(headers[i])
         ) {
-          // a numeric code: try to decode it
           const num = Number(cell);
           const reason = !isNaN(num) && BAN_REASON_LABELS[num] ? BAN_REASON_LABELS[num] : String(cell ?? '');
-          v = `<span class="dashboard-ban-reason" title="${escapeHtml(reason)}">${escapeHtml(reason)}</span>`;
+          const span = document.createElement('span');
+          span.className = 'dashboard-ban-reason';
+          span.title = reason;
+          span.textContent = reason;
+          td.appendChild(span);
         }
         else {
-          v = escapeHtml(v ?? '');
+          td.textContent = String(cell ?? '');
         }
-
-        html += `<td>${v}</td>`;
+        tr.appendChild(td);
       });
-
-      html += '</tr>';
+      tbody.appendChild(tr);
     });
-
-    html += '</tbody></table>';
-    el.innerHTML = html;
+    table.appendChild(tbody);
+    el.replaceChildren(table);
     applyListFilter(containerId);
 
     // For the ban table and the others: add flags by IP with one batch request
@@ -220,7 +259,7 @@ const Dashboard = (() => {
     if (!el) return;
 
     if (!list?.length) {
-      el.innerHTML = '<div class="no-data">No active connections</div>';
+      setStatusBox(el, 'no-data', 'No active connections');
       if (metaId && document.getElementById(metaId)) {
         document.getElementById(metaId).textContent = `0 / ${total || 0}`;
       }
@@ -231,44 +270,76 @@ const Dashboard = (() => {
       document.getElementById(metaId).textContent = `${list.length} IP / ${total || 0} connections`;
     }
 
-    let h = '<table class="data-table"><thead><tr>' +
-      '<th>IP</th><th>Country</th><th>Count</th>' +
-      '</tr></thead><tbody>';
-    list.forEach(c => {
-      const rawCc = String(c.country || '').toLowerCase();
-      const cc = /^[a-z]{2}$/.test(rawCc) ? rawCc : '';
-      const flag = window.countryFlagMarkup(cc);
-      h += `<tr>
-              <td><span class="ip-cell">${escapeHtml(c.src_ip)}</span></td>
-              <td>${flag}<span class="country-code">${escapeHtml(cc.toUpperCase())}</span></td>
-              <td>${escapeHtml(c.count)}</td>
-            </tr>`;
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    ['IP', 'Country', 'Count'].forEach(label => {
+      const th = document.createElement('th');
+      th.textContent = label;
+      headRow.appendChild(th);
     });
-    el.innerHTML = h + '</tbody></table>';
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    list.forEach(c => {
+      const tr = document.createElement('tr');
+      const ipTd = document.createElement('td');
+      const ipSpan = document.createElement('span');
+      ipSpan.className = 'ip-cell';
+      ipSpan.textContent = String(c.src_ip ?? '');
+      ipTd.appendChild(ipSpan);
+
+      const countryTd = document.createElement('td');
+      appendCountryCell(countryTd, c.country);
+
+      const countTd = document.createElement('td');
+      countTd.textContent = String(c.count ?? '');
+
+      tr.append(ipTd, countryTd, countTd);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    el.replaceChildren(table);
   }
 
   function renderAttackers(list, elId) {
     const el = document.getElementById(elId);
     if (!el) return;
     if (!list?.length) {
-      el.innerHTML = '<div class="loading">No data</div>';
+      setStatusBox(el, 'loading', 'No data');
       return;
     }
-    let h = '<table class="data-table"><thead><tr>' +
-      '<th>IP</th><th>Country</th><th>Count</th></tr></thead><tbody>';
-    list.forEach(a => {
-      const rawCc = String(a.country || '').toLowerCase();
-      const cc = /^[a-z]{2}$/.test(rawCc) ? rawCc : '';
-      const ip = String(a.ip || '');
-      const flag = window.countryFlagMarkup(cc);
-      h += `<tr>
-            <td><a href="/ip/${encodeURIComponent(ip)}" target="_blank" rel="noopener" class="ip-cell">${escapeHtml(ip)}</a></td>
-            <td>${flag}<span class="country-code">${escapeHtml(cc.toUpperCase())}</span></td>
-            <td>${escapeHtml(a.count)}</td>
-          </tr>`;
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    ['IP', 'Country', 'Count'].forEach(label => {
+      const th = document.createElement('th');
+      th.textContent = label;
+      headRow.appendChild(th);
     });
-    h += '</tbody></table>';
-    el.innerHTML = h;
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    list.forEach(a => {
+      const tr = document.createElement('tr');
+      const ipTd = document.createElement('td');
+      ipTd.appendChild(ipLinkNode(a.ip));
+
+      const countryTd = document.createElement('td');
+      appendCountryCell(countryTd, a.country);
+
+      const countTd = document.createElement('td');
+      countTd.textContent = String(a.count ?? '');
+
+      tr.append(ipTd, countryTd, countTd);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    el.replaceChildren(table);
   }
 
   function recordWord(n) {
@@ -299,31 +370,34 @@ const Dashboard = (() => {
     if (meta) meta.textContent = `${entries.length} ${recordWord(entries.length)}`;
 
     if (isMessage) {
-      box.innerHTML = `<div class="no-data">${escapeHtml(text)}</div>`;
+      setStatusBox(box, 'no-data', text);
       applyListFilter(listId);
       return entries;
     }
 
     if (!entries.length) {
-      box.innerHTML = `<div class="no-data">${escapeHtml(emptyText)}</div>`;
+      setStatusBox(box, 'no-data', emptyText);
       applyListFilter(listId);
       return entries;
     }
 
-    box.innerHTML = `<ul class="whitelist-items">${
-      entries.map(entry => `
-        <li>
-          <code>${escapeHtml(entry)}</code>
-          <button
-            type="button"
-            class="btn whitelist-remove"
-            data-whitelist-action="remove"
-            data-whitelist-kind="${escapeHtml(kind)}"
-            data-whitelist-entry="${escapeHtml(entry)}"
-          >Delete</button>
-        </li>
-      `).join('')
-    }</ul>`;
+    const ul = document.createElement('ul');
+    ul.className = 'whitelist-items';
+    entries.forEach(entry => {
+      const li = document.createElement('li');
+      const code = document.createElement('code');
+      code.textContent = String(entry);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn whitelist-remove';
+      btn.dataset.whitelistAction = 'remove';
+      btn.dataset.whitelistKind = String(kind);
+      btn.dataset.whitelistEntry = String(entry);
+      btn.textContent = 'Delete';
+      li.append(code, btn);
+      ul.appendChild(li);
+    });
+    box.replaceChildren(ul);
     applyListFilter(listId);
     return entries;
   }
@@ -343,8 +417,7 @@ const Dashboard = (() => {
     }
     if (meta) meta.textContent = 'Loading…';
     ['whitelist-geo-list', 'whitelist-global-list'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = '<div class="loading">Loading…</div>';
+      setStatusBox(document.getElementById(id), 'loading', 'Loading…');
     });
 
     try {
@@ -380,8 +453,7 @@ const Dashboard = (() => {
       console.error(e);
       if (meta) meta.textContent = 'Error';
       ['whitelist-geo-list', 'whitelist-global-list'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = `<div class="error">Error: ${escapeHtml(e.message)}</div>`;
+        setStatusBox(document.getElementById(id), 'error', `Error: ${e.message}`);
         applyListFilter(id);
       });
       setText('whitelist-geo-runtime', 'ERROR: ' + e.message);
@@ -487,8 +559,7 @@ const Dashboard = (() => {
     } catch (e) {
       console.error(e);
       ['ban'].forEach(id => {
-        const box = document.getElementById(id);
-        if (box) box.innerHTML = `<div class="error">Error: ${escapeHtml(e.message)}</div>`;
+        setStatusBox(document.getElementById(id), 'error', `Error: ${e.message}`);
         applyListFilter(id);
       });
       if (manual && btn) btn.classList.remove('loading', 'success');
@@ -498,21 +569,20 @@ const Dashboard = (() => {
 
   async function fetchConnections() {
     const box = document.getElementById('connections');
-    if (box) box.innerHTML = '<div class="loading">Loading…</div>';
+    setStatusBox(box, 'loading', 'Loading…');
     try {
       const r = await fetch('/api/connections');
       const j = await r.json();
       renderConnectionsAggregated('connections', j.list || [], 'conn-meta', j.total);
     } catch (e) {
       console.error(e);
-      if (box) box.innerHTML = `<div class="error">Error: ${escapeHtml(e.message)}</div>`;
+      setStatusBox(box, 'error', `Error: ${e.message}`);
     }
   }
 
   async function fetchAttackers() {
     ['top-400', 'top-451'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = '<div class="loading">Loading…</div>';
+      setStatusBox(document.getElementById(id), 'loading', 'Loading…');
     });
     try {
       const r = await fetch('/api/attackers');
@@ -522,8 +592,7 @@ const Dashboard = (() => {
     } catch (e) {
       console.error(e);
       ['top-400', 'top-451'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = `<div class="error">Error: ${escapeHtml(e.message)}</div>`;
+        setStatusBox(document.getElementById(id), 'error', `Error: ${e.message}`);
       });
     }
   }
@@ -537,7 +606,7 @@ const Dashboard = (() => {
     if (!box) return;
 
     if (manual) {
-      box.innerHTML = '<div class="loading">Loading…</div>';
+      setStatusBox(box, 'loading', 'Loading…');
       const metaEl = document.getElementById(metaId);
       if (metaEl) metaEl.textContent = 'Loading…';
     }
@@ -553,7 +622,7 @@ const Dashboard = (() => {
 
       // no table, or the feature is off
       if (meta.error === 'table_missing') {
-        box.innerHTML = '<div class="no-data">The tbl_ip_auth table is missing or the feature is disabled.</div>';
+        setStatusBox(box, 'no-data', 'The tbl_ip_auth table is missing or the feature is disabled.');
         const metaEl = document.getElementById(metaId);
         if (metaEl) metaEl.textContent = '0 entries';
         applyListFilter(containerId);
@@ -561,7 +630,7 @@ const Dashboard = (() => {
       }
 
       if (!rows.length) {
-        box.innerHTML = '<div class="no-data">No active entries.</div>';
+        setStatusBox(box, 'no-data', 'No active entries.');
         const metaEl = document.getElementById(metaId);
         if (metaEl) metaEl.textContent = '0 entries';
         applyListFilter(containerId);
@@ -577,33 +646,57 @@ const Dashboard = (() => {
         metaEl.textContent = `${used} from ${size} (${pct} %)`;
       }
 
-      // render the table by hand (so it does not depend on renderTable)
-      let html = '<table class="data-table"><thead><tr>';
-      headers.forEach(h => { html += `<th>${escapeHtml(h)}</th>`; });
-      html += '<th>Users observed (last 24 hours)</th>';
-      html += '</tr></thead><tbody>';
+      const table = document.createElement('table');
+      table.className = 'data-table';
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      headers.forEach(h => {
+        const th = document.createElement('th');
+        th.textContent = String(h ?? '');
+        headRow.appendChild(th);
+      });
+      const usersTh = document.createElement('th');
+      usersTh.textContent = 'Users observed (last 24 hours)';
+      headRow.appendChild(usersTh);
+      thead.appendChild(headRow);
+      table.appendChild(thead);
 
+      const tbody = document.createElement('tbody');
       rows.forEach(rw => {
         const ip = String(rw[0] ?? '');
-        const flag = rw[1] ?? '';
+        const flagVal = rw[1] ?? '';
         const ttl = rw[2] ?? 0;
 
-        html += '<tr>';
+        const tr = document.createElement('tr');
+        const ipTd = document.createElement('td');
+        ipTd.appendChild(ipLinkNode(ip));
 
-        // the IP as a link to /ip/<ip>
-        html += `<td><a href="/ip/${encodeURIComponent(ip)}" target="_blank" rel="noopener" class="ip-cell">${escapeHtml(ip)}</a></td>`;
-        // Flag (gpc0)
-        html += `<td>${escapeHtml(flag)}</td>`;
-        // TTL in a readable form through formatDuration (sec -> min/hr/days)
-        html += `<td><span>${formatDuration(ttl)}</span></td>`;
+        const flagTd = document.createElement('td');
+        flagTd.textContent = String(flagVal);
+
+        const ttlTd = document.createElement('td');
+        const ttlSpan = document.createElement('span');
+        ttlSpan.textContent = formatDuration(ttl);
+        ttlTd.appendChild(ttlSpan);
+
+        const usersTd = document.createElement('td');
+        usersTd.title = 'Confirmed users observed at this IP in the last 24 hours; a shared IP is not a user session';
         const users = ((j.users_by_ip || {})[ip] || []).map(entry => String(entry.username || '')).filter(Boolean);
-        html += `<td title="Confirmed users observed at this IP in the last 24 hours; a shared IP is not a user session">${users.length ? `<span data-i18n-skip translate="no">${users.map(escapeHtml).join(', ')}</span>` : '<span>Username not yet observed</span>'}</td>`;
+        const usersSpan = document.createElement('span');
+        if (users.length) {
+          usersSpan.setAttribute('data-i18n-skip', '');
+          usersSpan.setAttribute('translate', 'no');
+          usersSpan.textContent = users.join(', ');
+        } else {
+          usersSpan.textContent = 'Username not yet observed';
+        }
+        usersTd.appendChild(usersSpan);
 
-        html += '</tr>';
+        tr.append(ipTd, flagTd, ttlTd, usersTd);
+        tbody.appendChild(tr);
       });
-
-      html += '</tbody></table>';
-      box.innerHTML = html;
+      table.appendChild(tbody);
+      box.replaceChildren(table);
       applyListFilter(containerId);
 
       // after rendering, add flags by IP if the function is available
@@ -612,7 +705,7 @@ const Dashboard = (() => {
       }
     } catch (e) {
       console.error(e);
-      box.innerHTML = `<div class="error">Error: ${escapeHtml(e.message)}</div>`;
+      setStatusBox(box, 'error', `Error: ${e.message}`);
       applyListFilter(containerId);
       const metaEl = document.getElementById(metaId);
       if (metaEl) metaEl.textContent = 'Error';

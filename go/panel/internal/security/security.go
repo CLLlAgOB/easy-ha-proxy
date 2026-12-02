@@ -558,16 +558,16 @@ func (w *securityResponseWriter) applyHeaders(status int) {
 	setDefault(h, "Referrer-Policy", "same-origin")
 	setDefault(h, "Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 
-	scriptSrc := "'self'"
+	nonceSrc := "'self'"
 	if w.nonce != "" {
-		scriptSrc = "'self' 'nonce-" + w.nonce + "'"
+		nonceSrc = "'self' 'nonce-" + w.nonce + "'"
 	}
 	setDefault(
 		h,
 		"Content-Security-Policy",
 		"default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "+
 			"form-action 'self'; object-src 'none'; "+
-			"script-src "+scriptSrc+"; style-src 'self' 'unsafe-inline'; "+
+			"script-src "+nonceSrc+"; style-src "+nonceSrc+"; "+
 			"img-src 'self' data:; connect-src 'self'",
 	)
 

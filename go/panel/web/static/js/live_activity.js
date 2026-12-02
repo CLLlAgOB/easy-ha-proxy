@@ -13,7 +13,6 @@
 
   const core = window.EasyHaProxyLive;
   const t = window.t || ((value) => String(value));
-  const esc = window.escapeHtml;
   const flag = window.countryFlagMarkup;
   const STORE = "live-activity";
 
@@ -69,27 +68,27 @@
     return core.duration(seconds, t);
   }
 
-  function statusBadge(status) {
+  function statusBadgeNode(status) {
     const code = Number(status) || 0;
-    return `<span class="la-status ${core.statusTone(code)}">${esc(code || "—")}</span>`;
+    const span = document.createElement("span");
+    span.className = `la-status ${core.statusTone(code)}`;
+    span.textContent = String(code || "—");
+    return span;
   }
 
-  function countryCell(code) {
-    return `${flag(code)} <span class="la-sub">${esc(code || "")}</span>`;
-  }
-
-  function ipLink(ip) {
-    return `<button type="button" class="la-link la-mono" data-filter-ip="${esc(ip)}">${esc(ip)}</button>`;
-  }
-
-  function hostLink(host) {
-    if (!host) return "—";
-    return `<button type="button" class="la-link la-mono" data-filter-host="${esc(host)}">${esc(host)}</button>`;
+  function ipLinkNode(ip) {
+    const text = String(ip || "");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "la-link la-mono";
+    btn.dataset.filterIp = text;
+    btn.textContent = text;
+    return btn;
   }
 
   // How soon the server answered; a dash when it did not, never "0 ms".
-  function msOrDash(value) {
-    return value === null || value === undefined ? "—" : `${number(value)} ${esc(t("ms"))}`;
+  function msOrDashText(value) {
+    return value === null || value === undefined ? "—" : `${number(value)} ${t("ms")}`;
   }
 
   // The request log for the same minutes, which reaches back further than
@@ -290,39 +289,110 @@
   }
 
   // Which badges a row gets, and in what order, is core.badgeKinds.
-  function stateBadges(row) {
-    const badges = core.badgeKinds(row).map((kind) => {
+  function appendStateBadges(parent, row) {
+    const kinds = core.badgeKinds(row);
+    if (!kinds.length) {
+      const dash = document.createElement("span");
+      dash.className = "la-sub";
+      dash.textContent = "—";
+      parent.appendChild(dash);
+      return;
+    }
+    kinds.forEach((kind) => {
       if (kind === "banned") {
-        return `<span class="la-badge la-ban" title="${esc(t(row.ban.label))}">${esc(t("Banned"))} · ${esc(duration(row.ban.expires_in))}</span>`;
+        const span = document.createElement("span");
+        span.className = "la-badge la-ban";
+        span.title = t(row.ban.label);
+        span.textContent = `${t("Banned")} · ${duration(row.ban.expires_in)}`;
+        parent.appendChild(span);
+        return;
       }
       if (kind === "limited") {
         const c = row.connections || {};
-        return `<span class="la-badge la-limit">${esc(t("Connection limit"))} · ${esc(c.rate)}/${esc(c.cur)}</span>`;
+        const span = document.createElement("span");
+        span.className = "la-badge la-limit";
+        span.textContent = `${t("Connection limit")} · ${c.rate}/${c.cur}`;
+        parent.appendChild(span);
+        return;
       }
-      if (kind === "allow-listed") return `<span class="la-badge la-allow">${esc(t("Allow-listed"))}</span>`;
+      if (kind === "allow-listed") {
+        const span = document.createElement("span");
+        span.className = "la-badge la-allow";
+        span.textContent = t("Allow-listed");
+        parent.appendChild(span);
+        return;
+      }
       if (kind === "signed-in") {
+        const badge = document.createElement("span");
+        badge.className = "la-badge la-allow";
+        badge.textContent = t("IP authorized now");
+        parent.appendChild(badge);
+        const sub = document.createElement("div");
+        sub.className = "la-sub";
+        sub.title = t("Confirmed users observed at this IP in the last 24 hours; a shared IP is not a user session");
+        sub.appendChild(document.createTextNode(`${t("Users observed (last 24 hours)")}: `));
         const users = (row.authenticated_users || []).map((entry) => String(entry.username || "")).filter(Boolean);
-        const names = users.length ? users.map((user) => `<span data-i18n-skip translate="no">${esc(user)}</span>`).join(", ") : esc(t("Username not yet observed"));
-        return `<span class="la-badge la-allow">${esc(t("IP authorized now"))}</span><div class="la-sub" title="${esc(t("Confirmed users observed at this IP in the last 24 hours; a shared IP is not a user session"))}">${esc(t("Users observed (last 24 hours)"))}: ${names}</div>`;
+        if (users.length) {
+          users.forEach((user, idx) => {
+            if (idx > 0) sub.appendChild(document.createTextNode(", "));
+            const u = document.createElement("span");
+            u.setAttribute("data-i18n-skip", "");
+            u.setAttribute("translate", "no");
+            u.textContent = user;
+            sub.appendChild(u);
+          });
+        } else {
+          sub.appendChild(document.createTextNode(t("Username not yet observed")));
+        }
+        parent.appendChild(sub);
+        return;
       }
-      return `<span class="la-badge la-refused" title="${esc(t("Refused in this window"))}: ${esc(row.reason)}">${esc(t("Refused"))} ×${esc(row.blocked)}: ${esc(refusalLabel(row.reason))}</span>`;
+      const span = document.createElement("span");
+      span.className = "la-badge la-refused";
+      span.title = `${t("Refused in this window")}: ${row.reason || ""}`;
+      span.textContent = `${t("Refused")} ×${row.blocked}: ${refusalLabel(row.reason)}`;
+      parent.appendChild(span);
     });
-    return badges.join("") || '<span class="la-sub">—</span>';
   }
 
   // Which control an address gets is core.banAction: "drop & ban" for an
   // address allow-listed by itself, nothing one-click inside an allowed
   // range. Kept short so it fits the same column as the ordinary button.
-  function banButton(ip, banned, allowEntry) {
+  function banButtonNode(ip, banned, allowEntry) {
+    const textIp = String(ip || "");
     switch (core.banAction(banned, allowEntry)) {
-      case "unban":
-        return `<button type="button" class="btn" data-unban="${esc(ip)}">${esc(t("Unban"))}</button>`;
-      case "drop-and-ban":
-        return `<button type="button" class="btn btn-danger" data-force-ban="${esc(ip)}" title="${esc(t("Remove from the allow list, then ban"))}">${esc(t("Drop & ban"))}</button>`;
-      case "in-allowed-range":
-        return `<span class="la-sub" title="${esc(t("Allowed by a network range: edit the allow list to ban it"))}">${esc(t("In an allowed range"))}</span>`;
-      default:
-        return `<button type="button" class="btn btn-danger" data-ban="${esc(ip)}">${esc(t("Ban address"))}</button>`;
+      case "unban": {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.dataset.unban = textIp;
+        btn.textContent = t("Unban");
+        return btn;
+      }
+      case "drop-and-ban": {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-danger";
+        btn.dataset.forceBan = textIp;
+        btn.title = t("Remove from the allow list, then ban");
+        btn.textContent = t("Drop & ban");
+        return btn;
+      }
+      case "in-allowed-range": {
+        const span = document.createElement("span");
+        span.className = "la-sub";
+        span.title = t("Allowed by a network range: edit the allow list to ban it");
+        span.textContent = t("In an allowed range");
+        return span;
+      }
+      default: {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-danger";
+        btn.dataset.ban = textIp;
+        btn.textContent = t("Ban address");
+        return btn;
+      }
     }
   }
 
@@ -330,45 +400,123 @@
     const body = byId("la-addresses-body");
     const rows = sorted(data.addresses || [], "addresses");
     byId("la-addresses-empty").hidden = rows.length > 0;
-    body.innerHTML = rows.map((row) => `
-      <tr class="${core.fullyRefused(row) ? "la-row-blocked" : ""}">
-        <td>${ipLink(row.ip)}<div>${countryCell(row.country)}</div></td>
-        <td class="la-num">${number(row.requests)}</td>
-        <td class="la-num">${Number(row.rate || 0).toFixed(2)}</td>
-        <td class="la-num">${number(row.errors)}</td>
-        <td class="la-num">${number(row.server_errors)}</td>
-        <td class="la-num">${number(row.blocked)}</td>
-        <td class="la-num">${bytes(row.bytes)}</td>
-        <td>${hostLink(row.top_host)}${row.hosts > 1 ? ` <span class="la-sub">+${row.hosts - 1}</span>` : ""}</td>
-        <td class="la-mono">${statusBadge(row.last_status)} <span class="la-path" title="${esc(row.last_method)} ${esc(row.last_path)}">${esc(row.last_method)} ${esc(row.last_path)}</span><div class="la-sub">${esc(clock(row.last))}</div></td>
-        <td>${stateBadges(row)}</td>
-        <td class="la-actions"><div class="la-actions-stack">
-          ${banButton(row.ip, Boolean(row.ban), core.allowEntryOf(row))}
-          <a class="la-link" href="/ip/${encodeURIComponent(row.ip)}" target="_blank" rel="noopener">${esc(t("Log lines"))}</a>
-          <a class="la-link" href="${esc(requestLogLink({ client: row.ip }))}" target="_blank" rel="noopener">${esc(t("Request log"))}</a>
-        </div></td>
-      </tr>`).join("");
+    const frag = document.createDocumentFragment();
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      if (core.fullyRefused(row)) tr.className = "la-row-blocked";
+
+      const ipTd = document.createElement("td");
+      ipTd.appendChild(ipLinkNode(row.ip));
+      const cDiv = document.createElement("div");
+      appendCountryNodes(cDiv, row.country);
+      ipTd.appendChild(cDiv);
+
+      const hostTd = document.createElement("td");
+      hostTd.appendChild(hostLinkNode(row.top_host));
+      if (row.hosts > 1) {
+        hostTd.appendChild(document.createTextNode(" "));
+        const extra = document.createElement("span");
+        extra.className = "la-sub";
+        extra.textContent = `+${row.hosts - 1}`;
+        hostTd.appendChild(extra);
+      }
+
+      const lastTd = document.createElement("td");
+      lastTd.className = "la-mono";
+      lastTd.appendChild(statusBadgeNode(row.last_status));
+      lastTd.appendChild(document.createTextNode(" "));
+      const lastPath = document.createElement("span");
+      lastPath.className = "la-path";
+      const lastText = `${row.last_method || ""} ${row.last_path || ""}`;
+      lastPath.title = lastText;
+      lastPath.textContent = lastText;
+      lastTd.appendChild(lastPath);
+      const lastClock = document.createElement("div");
+      lastClock.className = "la-sub";
+      lastClock.textContent = clock(row.last);
+      lastTd.appendChild(lastClock);
+
+      const stateTd = document.createElement("td");
+      appendStateBadges(stateTd, row);
+
+      const actTd = document.createElement("td");
+      actTd.className = "la-actions";
+      const stack = document.createElement("div");
+      stack.className = "la-actions-stack";
+      stack.appendChild(banButtonNode(row.ip, Boolean(row.ban), core.allowEntryOf(row)));
+      const logLink = document.createElement("a");
+      logLink.className = "la-link";
+      logLink.href = `/ip/${encodeURIComponent(row.ip)}`;
+      logLink.target = "_blank";
+      logLink.rel = "noopener";
+      logLink.textContent = t("Log lines");
+      stack.appendChild(logLink);
+      const reqLink = document.createElement("a");
+      reqLink.className = "la-link";
+      reqLink.href = requestLogLink({ client: row.ip });
+      reqLink.target = "_blank";
+      reqLink.rel = "noopener";
+      reqLink.textContent = t("Request log");
+      stack.appendChild(reqLink);
+      actTd.appendChild(stack);
+
+      tr.append(
+        ipTd,
+        tdNum(row.requests),
+        tdText(Number(row.rate || 0).toFixed(2), "la-num"),
+        tdNum(row.errors),
+        tdNum(row.server_errors),
+        tdNum(row.blocked),
+        tdText(bytes(row.bytes), "la-num"),
+        hostTd,
+        lastTd,
+        stateTd,
+        actTd
+      );
+      frag.appendChild(tr);
+    });
+    body.replaceChildren(frag);
   }
 
   function renderSites(data) {
     const body = byId("la-sites-body");
     const rows = sorted(data.sites || [], "sites");
     byId("la-sites-empty").hidden = rows.length > 0;
-    body.innerHTML = rows.map((row) => `
-      <tr>
-        <td>${hostLink(row.host)}</td>
-        <td class="la-num">${number(row.requests)}</td>
-        <td class="la-num">${number(row.errors)}</td>
-        <td class="la-num">${number(row.server_errors)}</td>
-        <td class="la-num">${number(row.blocked)}</td>
-        <td class="la-num">${number(row.addresses)}</td>
-        <td class="la-num">${msOrDash(row.p50_ms)}</td>
-        <td class="la-num">${msOrDash(row.p95_ms)}</td>
-        <td>${sparkline(row.spark)}</td>
-        <td class="la-mono">${row.backend
-          ? `<a class="la-link la-mono" href="/monitoring?site=${encodeURIComponent(row.backend)}" title="${esc(t("Charts of this site"))}">${esc(row.backend)}</a>`
-          : "—"}</td>
-      </tr>`).join("");
+    const frag = document.createDocumentFragment();
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      const hostTd = document.createElement("td");
+      hostTd.appendChild(hostLinkNode(row.host));
+      const sparkTd = document.createElement("td");
+      const svg = sparklineNode(row.spark);
+      if (svg) sparkTd.appendChild(svg);
+      const backTd = document.createElement("td");
+      backTd.className = "la-mono";
+      if (row.backend) {
+        const a = document.createElement("a");
+        a.className = "la-link la-mono";
+        a.href = `/monitoring?site=${encodeURIComponent(row.backend)}`;
+        a.title = t("Charts of this site");
+        a.textContent = String(row.backend);
+        backTd.appendChild(a);
+      } else {
+        backTd.textContent = "—";
+      }
+      tr.append(
+        hostTd,
+        tdNum(row.requests),
+        tdNum(row.errors),
+        tdNum(row.server_errors),
+        tdNum(row.blocked),
+        tdNum(row.addresses),
+        tdText(msOrDashText(row.p50_ms), "la-num"),
+        tdText(msOrDashText(row.p95_ms), "la-num"),
+        sparkTd,
+        backTd
+      );
+      frag.appendChild(tr);
+    });
+    body.replaceChildren(frag);
   }
 
   function renderEvents(data) {
@@ -379,30 +527,95 @@
     renderRequestRows("la-slow-body", "la-slow-empty", data.slow || []);
   }
 
+  function appendFlagMarkup(parent, code) {
+    const flagMarkup = flag(code);
+    if (flagMarkup) {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = flagMarkup;
+      parent.appendChild(tpl.content);
+    }
+  }
+
   function renderRequestRows(bodyId, emptyId, rows) {
     const body = byId(bodyId);
     byId(emptyId).hidden = rows.length > 0;
-    body.innerHTML = rows.map((row) => {
+    const frag = document.createDocumentFragment();
+    rows.forEach((row) => {
       const key = core.eventKey(row);
       const open = state.expanded === key;
-      return `
-      <tr class="la-event-row ${row.refusal ? "la-row-blocked" : ""} ${open ? "la-open" : ""}" data-event="${esc(key)}">
-        <td class="la-mono">${esc(clock(row.ts))}</td>
-        <td>${ipLink(row.ip)} ${flag(row.country)}${row.authenticated_user ? `<div class="la-sub">${esc(t("Authenticated user"))}: <span data-i18n-skip translate="no">${esc(row.authenticated_user)}</span></div>` : ""}</td>
-        <td>${hostLink(row.host)}</td>
-        <td class="la-mono"><span class="la-path" title="${esc(row.method)} ${esc(row.path)}">${esc(row.method)} ${esc(row.path)}</span></td>
-        <td>${statusBadge(row.status)}</td>
-        <td class="la-num" title="${esc(t("The whole request"))}: ${esc(number(row.duration_ms))} ${esc(t("ms"))}">${msOrDash(row.response_ms)}</td>
-        <td>${row.refusal ? `<span class="la-badge la-refused" title="${esc(row.ban_reason || "")}">${esc(refusalLabel(row.refusal))}</span>${row.ban_reason ? `<div class="la-sub">${esc(row.ban_reason)}</div>` : ""}` : ""}</td>
-      </tr>${open ? detailsRow(row) : ""}`;
-    }).join("");
+      const tr = document.createElement("tr");
+      tr.className = `la-event-row${row.refusal ? " la-row-blocked" : ""}${open ? " la-open" : ""}`;
+      tr.dataset.event = String(key);
+
+      const ipTd = document.createElement("td");
+      ipTd.appendChild(ipLinkNode(row.ip));
+      ipTd.appendChild(document.createTextNode(" "));
+      appendFlagMarkup(ipTd, row.country);
+      if (row.authenticated_user) {
+        const sub = document.createElement("div");
+        sub.className = "la-sub";
+        sub.appendChild(document.createTextNode(`${t("Authenticated user")}: `));
+        const u = document.createElement("span");
+        u.setAttribute("data-i18n-skip", "");
+        u.setAttribute("translate", "no");
+        u.textContent = String(row.authenticated_user);
+        sub.appendChild(u);
+        ipTd.appendChild(sub);
+      }
+
+      const hostTd = document.createElement("td");
+      hostTd.appendChild(hostLinkNode(row.host));
+
+      const pathTd = document.createElement("td");
+      pathTd.className = "la-mono";
+      const pathSpan = document.createElement("span");
+      pathSpan.className = "la-path";
+      const reqText = `${row.method || ""} ${row.path || ""}`;
+      pathSpan.title = reqText;
+      pathSpan.textContent = reqText;
+      pathTd.appendChild(pathSpan);
+
+      const statusTd = document.createElement("td");
+      statusTd.appendChild(statusBadgeNode(row.status));
+
+      const respTd = tdText(msOrDashText(row.response_ms), "la-num");
+      respTd.title = `${t("The whole request")}: ${number(row.duration_ms)} ${t("ms")}`;
+
+      const refTd = document.createElement("td");
+      if (row.refusal) {
+        const badge = document.createElement("span");
+        badge.className = "la-badge la-refused";
+        badge.title = String(row.ban_reason || "");
+        badge.textContent = refusalLabel(row.refusal);
+        refTd.appendChild(badge);
+        if (row.ban_reason) {
+          const reasonDiv = document.createElement("div");
+          reasonDiv.className = "la-sub";
+          reasonDiv.textContent = String(row.ban_reason);
+          refTd.appendChild(reasonDiv);
+        }
+      }
+
+      tr.append(tdText(clock(row.ts), "la-mono"), ipTd, hostTd, pathTd, statusTd, respTd, refTd);
+      frag.appendChild(tr);
+      if (open) frag.appendChild(detailsRowNode(row));
+    });
+    body.replaceChildren(frag);
   }
 
-  function sparkline(values) {
+  function sparklineNode(values) {
     const points = core.sparkPoints(values, 90, 22);
-    return points
-      ? `<svg class="la-spark" viewBox="0 0 90 22" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}"></polyline></svg>`
-      : "";
+    if (!points) return null;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", "la-spark");
+    svg.setAttribute("viewBox", "0 0 90 22");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", "true");
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", points);
+    svg.appendChild(poly);
+    return svg;
   }
 
   function tdText(text, className) {
@@ -503,57 +716,134 @@
 
   // One request, opened: where its time went, how it ended, and the way to
   // it in the request log.
-  function detailsRow(row) {
+  function detailsRowNode(row) {
     const ending = core.termination(row.term);
     const said = ending.normal
       ? t("Ended normally")
       : [ending.cause, ending.phase].filter(Boolean).map((part) => t(part)).join(", ") || t("Unknown");
-    const timers = core.timers(row.times).map((timer) =>
-      `<span>${esc(t(timer.label))}: <b>${timer.ms === null ? "—" : `${number(timer.ms)} ${esc(t("ms"))}`}</b></span>`
-    ).join("");
-    const items = [
-      ["Request", `<span class="la-mono">${esc(row.method)} ${esc(row.path)}</span>`],
-      ["Site", esc(row.host || "—")],
-      ["Authenticated user", `<span data-i18n-skip translate="no">${esc(row.authenticated_user || "—")}</span>`],
-      ["Server", `<span class="la-mono">${esc(row.backend || "—")}</span>`],
-      ["Status", `${statusBadge(row.status)} · ${esc(bytes(row.bytes))}`],
-      ["How it ended", `${esc(said)} <span class="la-sub la-mono">${esc(row.term || "")}</span>`],
-      ["Where the time went", timers ? `<div class="la-timers">${timers}</div>` : "—"],
-      ["Client", `<span class="la-mono">${esc(row.user_agent || "—")}</span>`],
-    ];
-    if (row.ban_reason) items.push(["Ban rule", `<span class="la-mono">${esc(row.ban_reason)}</span>`]);
-    if (row.request_id) {
-      items.push(["Request id", `<span class="la-mono">${esc(row.request_id)}</span> ` +
-        `<a class="la-link" href="${esc(requestLogLink({ request_id: row.request_id }))}" target="_blank" rel="noopener">${esc(t("Find in the request log"))}</a>`]);
+
+    const monoSpan = (text) => {
+      const s = document.createElement("span");
+      s.className = "la-mono";
+      s.textContent = String(text);
+      return s;
+    };
+
+    const tr = document.createElement("tr");
+    tr.className = "la-details";
+    const td = document.createElement("td");
+    td.colSpan = 7;
+    const dl = document.createElement("dl");
+    dl.className = "la-details-grid";
+
+    const addItem = (label, buildValue) => {
+      const dt = document.createElement("dt");
+      dt.textContent = t(label);
+      const dd = document.createElement("dd");
+      buildValue(dd);
+      dl.append(dt, dd);
+    };
+
+    addItem("Request", (dd) => dd.appendChild(monoSpan(`${row.method || ""} ${row.path || ""}`)));
+    addItem("Site", (dd) => { dd.textContent = String(row.host || "—"); });
+    addItem("Authenticated user", (dd) => {
+      const u = document.createElement("span");
+      u.setAttribute("data-i18n-skip", "");
+      u.setAttribute("translate", "no");
+      u.textContent = String(row.authenticated_user || "—");
+      dd.appendChild(u);
+    });
+    addItem("Server", (dd) => dd.appendChild(monoSpan(row.backend || "—")));
+    addItem("Status", (dd) => {
+      dd.appendChild(statusBadgeNode(row.status));
+      dd.appendChild(document.createTextNode(` · ${bytes(row.bytes)}`));
+    });
+    addItem("How it ended", (dd) => {
+      dd.appendChild(document.createTextNode(`${said} `));
+      const term = document.createElement("span");
+      term.className = "la-sub la-mono";
+      term.textContent = String(row.term || "");
+      dd.appendChild(term);
+    });
+    addItem("Where the time went", (dd) => {
+      const list = core.timers(row.times);
+      if (!list.length) {
+        dd.textContent = "—";
+        return;
+      }
+      const box = document.createElement("div");
+      box.className = "la-timers";
+      list.forEach((timer) => {
+        const span = document.createElement("span");
+        span.appendChild(document.createTextNode(`${t(timer.label)}: `));
+        const b = document.createElement("b");
+        b.textContent = timer.ms === null ? "—" : `${number(timer.ms)} ${t("ms")}`;
+        span.appendChild(b);
+        box.appendChild(span);
+      });
+      dd.appendChild(box);
+    });
+    addItem("Client", (dd) => dd.appendChild(monoSpan(row.user_agent || "—")));
+    if (row.ban_reason) {
+      addItem("Ban rule", (dd) => dd.appendChild(monoSpan(row.ban_reason)));
     }
-    const list = items.map(([label, value]) => `<dt>${esc(t(label))}</dt><dd>${value}</dd>`).join("");
-    return `<tr class="la-details"><td colspan="7"><dl class="la-details-grid">${list}</dl></td></tr>`;
+    if (row.request_id) {
+      addItem("Request id", (dd) => {
+        dd.appendChild(monoSpan(row.request_id));
+        dd.appendChild(document.createTextNode(" "));
+        const a = document.createElement("a");
+        a.className = "la-link";
+        a.href = requestLogLink({ request_id: row.request_id });
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = t("Find in the request log");
+        dd.appendChild(a);
+      });
+    }
+
+    td.appendChild(dl);
+    tr.appendChild(td);
+    return tr;
   }
 
   function renderBanned(data) {
     const banned = data.banned || [];
     byId("la-banned-empty").hidden = banned.length > 0;
-    byId("la-banned-body").innerHTML = banned.map((row) => `
-      <tr>
-        <td>${ipLink(row.ip)} ${countryCell(row.country)}</td>
-        <td>${esc(t(row.label))}</td>
-        <td class="la-num">${esc(duration(row.expires_in))}</td>
-        <td class="la-num">${number(row.requests_in_window)}</td>
-        <td class="la-actions">${banButton(row.ip, true)}</td>
-      </tr>`).join("");
+    const bannedFrag = document.createDocumentFragment();
+    banned.forEach((row) => {
+      const tr = document.createElement("tr");
+      const ipTd = document.createElement("td");
+      ipTd.appendChild(ipLinkNode(row.ip));
+      ipTd.appendChild(document.createTextNode(" "));
+      appendCountryNodes(ipTd, row.country);
+      const actTd = document.createElement("td");
+      actTd.className = "la-actions";
+      actTd.appendChild(banButtonNode(row.ip, true));
+      tr.append(ipTd, tdText(t(row.label)), tdText(duration(row.expires_in), "la-num"), tdNum(row.requests_in_window), actTd);
+      bannedFrag.appendChild(tr);
+    });
+    byId("la-banned-body").replaceChildren(bannedFrag);
+
     const limits = data.connection_limits || {};
     byId("la-limits-note").textContent =
       `${t("New connections per window")}: ${limits.burst} · ${t("Open connections")}: ${limits.concurrent}. ` +
       t("Connections over the limit are dropped before HTTP and never reach the requests list.");
     const limited = data.connection_limited || [];
     byId("la-limited-empty").hidden = limited.length > 0;
-    byId("la-limited-body").innerHTML = limited.map((row) => `
-      <tr>
-        <td>${ipLink(row.ip)} ${countryCell(row.country)}</td>
-        <td class="la-num">${number(row.rate)}</td>
-        <td class="la-num">${number(row.cur)}</td>
-        <td class="la-actions">${banButton(row.ip, false)}</td>
-      </tr>`).join("");
+    const limitedFrag = document.createDocumentFragment();
+    limited.forEach((row) => {
+      const tr = document.createElement("tr");
+      const ipTd = document.createElement("td");
+      ipTd.appendChild(ipLinkNode(row.ip));
+      ipTd.appendChild(document.createTextNode(" "));
+      appendCountryNodes(ipTd, row.country);
+      const actTd = document.createElement("td");
+      actTd.className = "la-actions";
+      actTd.appendChild(banButtonNode(row.ip, false));
+      tr.append(ipTd, tdNum(row.rate), tdNum(row.cur), actTd);
+      limitedFrag.appendChild(tr);
+    });
+    byId("la-limited-body").replaceChildren(limitedFrag);
   }
 
   /* ---------- ban decisions (06.6) ---------- */
