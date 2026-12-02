@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 )
@@ -132,5 +134,62 @@ func TestTheStatusProbeAnswersInTheShapeTheSummariesRead(t *testing.T) {
 	lines := snaps["certbot"]["stdout_lines"].([]any)
 	if snaps["certbot"]["rc"] != 0.0 || lines[len(lines)-1] != "certbot 5.1.0" || snaps["lego"]["rc"] == 0.0 {
 		t.Errorf("snaps %v", snaps)
+	}
+}
+
+// Health with no verdict yet (starting, or "unhealthy" left by docker pause
+// with no failed probe) is asked again until it settles or one probe interval
+// has passed; a container that fails its checks is reported at once.
+func TestTheStatusProbeWaitsForHealthThatHasNotSettled(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	slept := time.Duration(0)
+	origNow, origSleep := containerSettleNow, containerSettleSleep
+	t.Cleanup(func() { containerSettleNow, containerSettleSleep = origNow, origSleep })
+	containerSettleNow = func() time.Time { return now }
+	containerSettleSleep = func(d time.Duration) { now = now.Add(d); slept += d }
+
+	inspections := map[string]int{}
+	container := func(name, health string, streak int) string {
+		return fmt.Sprintf(`{"Name": "/%s", "State": {"Status": "running", "Health": {"Status": %q, "FailingStreak": %d}},`+
+			` "Config": {"Healthcheck": {"Interval": 10000000000, "Timeout": 2000000000}}}`, name, health, streak)
+	}
+	sys := &engine.System{Exec: func(name string, args ...string) (string, int, error) {
+		if name != "docker" {
+			t.Fatalf("unexpected %s %v", name, args)
+		}
+		var out []string
+		for _, c := range args[3:] {
+			inspections[c]++
+			switch c {
+			case "paused": // healthy again at its next probe
+				if inspections[c] > 2 {
+					out = append(out, container(c, "healthy", 0))
+				} else {
+					out = append(out, container(c, "unhealthy", 0))
+				}
+			case "sick":
+				out = append(out, container(c, "unhealthy", 4))
+			case "stuck":
+				out = append(out, container(c, "starting", 0))
+			}
+		}
+		return "[" + strings.Join(out, ",") + "]", 0, nil
+	}}
+	items := []map[string]any{{"name": "paused"}, {"name": "sick"}, {"name": "stuck"}}
+	health := map[string]string{}
+	for _, r := range probeContainers(sys, items)["results"].([]any) {
+		m := r.(map[string]any)
+		c := m["container"].(map[string]any)
+		health[fmt.Sprint(m["item"].(map[string]any)["name"])] = fmt.Sprint(dig(c, "State", "Health", "Status"))
+	}
+	if health["paused"] != "healthy" || health["sick"] != "unhealthy" || health["stuck"] != "starting" {
+		t.Fatalf("health %v", health)
+	}
+	if inspections["sick"] != 1 {
+		t.Fatalf("a container with failed probes was asked %d times", inspections["sick"])
+	}
+	// interval 10 s + timeout 2 s + slack 5 s, in 2 s steps.
+	if slept < 17*time.Second || slept > 19*time.Second {
+		t.Fatalf("waited %v for the stuck container", slept)
 	}
 }

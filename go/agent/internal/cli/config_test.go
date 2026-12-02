@@ -132,6 +132,60 @@ func TestSyncRuntimeHAProxyConfig(t *testing.T) {
 	}
 }
 
+// A restore puts back the archive's runtime copies; the reconcile then copies
+// the managed ones over them. The managed copies must take the restored sites
+// first, or a site deleted in the panel before the backup comes back.
+func TestApplyRestoredKeepsTheRestoredSites(t *testing.T) {
+	resetLockHooks(t)
+	root := t.TempDir()
+	managed := filepath.Join(root, "managed")
+	runtime := filepath.Join(root, "runtime")
+	_ = os.MkdirAll(managed, 0o700)
+	_ = os.MkdirAll(runtime, 0o700)
+	configDirOverride = managed
+	runtimeHAProxyConfigDir = runtime
+	requireRootFn = func() error { return nil }
+	for _, scope := range []string{"config", "full"} {
+		_ = WriteText(filepath.Join(managed, "metadata.yml"), "configuration_pending: false\n", 0o600)
+		_ = WriteText(filepath.Join(managed, "vars.yml"), "admin_domain: ha.example.test\nenable_http80: false\n", 0o600)
+		// The managed copy still has "down": the CLI last synced before the
+		// panel deleted it.
+		_ = WriteText(filepath.Join(managed, "websites.yml"),
+			"sites:\n  - name: app\n    domain: app.example.test\n  - name: down\n    domain: down.example.test\n", 0o600)
+		_ = WriteText(filepath.Join(managed, "tcp.yml"), "tcp_proxies: []\n", 0o600)
+		_ = WriteText(filepath.Join(runtime, "vars.yml"), "admin_domain: ha.example.test\nenable_http80: true\n", 0o600)
+		_ = WriteText(filepath.Join(runtime, "websites.yml"), "sites:\n  - name: app\n    domain: app.example.test\n", 0o600)
+		_ = WriteText(filepath.Join(runtime, "tcp.yml"), "tcp_proxies: []\n", 0o600)
+		var sitesAtReconcile []string
+		var extra map[string]any
+		runPlaybookFn = func(_ *Context, _ string, opts PlaybookOptions) error {
+			extra = opts.ExtraVars
+			websites, err := LoadYAMLMapping(filepath.Join(managed, "websites.yml"))
+			if err != nil {
+				return err
+			}
+			for _, s := range websites.Value("sites").([]any) {
+				sitesAtReconcile = append(sitesAtReconcile, s.(*pyyaml.Map).Value("name").(string))
+			}
+			return nil
+		}
+		var out bytes.Buffer
+		if err := CommandApplyRestored(&Context{Stdout: &out, Stderr: &out}, ApplyRestoredArgs{Scope: scope}); err != nil {
+			t.Fatalf("apply-restored --scope %s: %v (%s)", scope, err, out.String())
+		}
+		if strings.Join(sitesAtReconcile, ",") != "app" {
+			t.Fatalf("scope %s: the reconcile would copy back sites %v, want only the restored [app]", scope, sitesAtReconcile)
+		}
+		if extra["haproxy_admin_sync_managed_config"] != "true" {
+			t.Fatalf("scope %s: the reconcile no longer syncs the managed config: %v", scope, extra)
+		}
+		vars, _ := LoadYAMLMapping(filepath.Join(managed, "vars.yml"))
+		if vars.Value("enable_http80") != true {
+			t.Fatalf("scope %s: panel-owned setting not taken from the restored copy: %v", scope, vars.Value("enable_http80"))
+		}
+	}
+}
+
 func TestSyncRuntimeDoesNotCarryHostOwnedSocket(t *testing.T) {
 	// haproxy_socket flows into root-run shell templates; the runtime files
 	// are writable by the unprivileged panel container, so the sync must keep

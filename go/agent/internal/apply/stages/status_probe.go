@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -164,17 +165,133 @@ func probeAptPolicy(sys *engine.System, packages []string) map[string]any {
 	return map[string]any{"results": results}
 }
 
+// Waiting for container health that has not settled yet; tests replace the
+// clock and the sleep.
+var (
+	containerSettleNow   = time.Now
+	containerSettleSleep = time.Sleep
+)
+
+const (
+	containerSettleStep    = 2 * time.Second
+	containerSettleDefault = 35 * time.Second // Docker's default interval 30 s + timeout
+	containerSettleSlack   = 5 * time.Second
+	containerSettleCap     = 2 * time.Minute
+)
+
+// inspectContainers is docker inspect of the named containers, by name; a
+// container that does not exist is absent from the map.
+func inspectContainers(sys *engine.System, names []string) (map[string]map[string]any, bool) {
+	argv := append([]string{"docker", "inspect", "--type", "container"}, names...)
+	var containers []map[string]any
+	if json.Unmarshal([]byte(probeRun(sys, argv...)["stdout"].(string)), &containers) != nil {
+		return nil, false
+	}
+	found := map[string]map[string]any{}
+	for _, c := range containers {
+		found[strings.TrimPrefix(fmt.Sprint(c["Name"]), "/")] = c
+	}
+	return found, true
+}
+
+func dig(m map[string]any, keys ...string) any {
+	var v any = m
+	for _, k := range keys {
+		next, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = next[k]
+	}
+	return v
+}
+
+// healthSettling: a running container whose health has no verdict yet. That
+// is "starting", and also "unhealthy" with no failed probe: Docker marks a
+// container unhealthy when it stops the health monitor (docker pause, which
+// a quiesced backup uses) and keeps that after the unpause until the next
+// probe, up to one interval later. A container that really fails its checks
+// has a failing streak and is reported at once.
+func healthSettling(c map[string]any) bool {
+	if fmt.Sprint(dig(c, "State", "Status")) != "running" {
+		return false
+	}
+	switch fmt.Sprint(dig(c, "State", "Health", "Status")) {
+	case "starting":
+		return true
+	case "unhealthy":
+		streak, _ := dig(c, "State", "Health", "FailingStreak").(float64)
+		return streak == 0
+	}
+	return false
+}
+
+// healthSettleBudget is how long one probe can take to come: the container's
+// healthcheck interval plus its timeout (start interval while starting is
+// shorter, so this covers it), capped.
+func healthSettleBudget(c map[string]any) time.Duration {
+	interval, _ := dig(c, "Config", "Healthcheck", "Interval").(float64)
+	timeout, _ := dig(c, "Config", "Healthcheck", "Timeout").(float64)
+	budget := containerSettleDefault
+	if interval > 0 {
+		budget = time.Duration(interval)
+		if timeout > 0 {
+			budget += time.Duration(timeout)
+		} else {
+			budget += 30 * time.Second
+		}
+	}
+	budget += containerSettleSlack
+	if budget > containerSettleCap {
+		budget = containerSettleCap
+	}
+	return budget
+}
+
 func probeContainers(sys *engine.System, items []map[string]any) map[string]any {
 	found := map[string]any{}
 	if len(items) > 0 {
-		argv := []string{"docker", "inspect", "--type", "container"}
-		for _, item := range items {
-			argv = append(argv, fmt.Sprint(item["name"]))
+		names := make([]string, len(items))
+		for i, item := range items {
+			names[i] = fmt.Sprint(item["name"])
 		}
-		var containers []map[string]any
-		if json.Unmarshal([]byte(probeRun(sys, argv...)["stdout"].(string)), &containers) == nil {
-			for _, c := range containers {
-				found[strings.TrimPrefix(fmt.Sprint(c["Name"]), "/")] = c
+		inspected, ok := inspectContainers(sys, names)
+		if ok {
+			// Ask again, for a bounded time, about the containers whose
+			// health has no verdict yet.
+			var budget time.Duration
+			for _, c := range inspected {
+				if healthSettling(c) && healthSettleBudget(c) > budget {
+					budget = healthSettleBudget(c)
+				}
+			}
+			deadline := containerSettleNow().Add(budget)
+			for {
+				var settling []string
+				for name, c := range inspected {
+					if healthSettling(c) {
+						settling = append(settling, name)
+					}
+				}
+				sort.Strings(settling)
+				if len(settling) == 0 || !containerSettleNow().Before(deadline) {
+					break
+				}
+				containerSettleSleep(containerSettleStep)
+				again, ok := inspectContainers(sys, settling)
+				if !ok {
+					break
+				}
+				for _, name := range settling {
+					if c, exists := again[name]; exists {
+						inspected[name] = c
+					} else {
+						delete(inspected, name)
+					}
+				}
+			}
+			for name, c := range inspected {
+				found[name] = c
 			}
 		}
 	}

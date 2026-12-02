@@ -1,6 +1,9 @@
 package fullbackup
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // quiescer stops what writes the archived state while a backup or restore
 // works, and starts it again afterwards.
@@ -85,5 +88,45 @@ func (q *quiesce) exit() {
 	for i := len(containers) - 1; i >= 0; i-- {
 		_, _ = run([]string{"docker", verb, containers[i]}, runOptions{})
 	}
+	if !q.stopContainers {
+		waitForSettledHealth(containers)
+	}
 	q.resumeUnits()
+}
+
+// The wait after an unpause; tests shorten it.
+var (
+	healthSettleTimeout = 45 * time.Second
+	healthSettleStep    = 2 * time.Second
+	healthSettleNow     = time.Now
+	healthSettleSleep   = time.Sleep
+)
+
+// waitForSettledHealth waits, for a bounded time, until each unpaused
+// container's health has a verdict again. Docker marks a container
+// "unhealthy" when docker pause stops its health monitor and keeps that after
+// the unpause until the next probe, up to one interval (30 s) later. Without
+// the wait every status check, the OS maintenance guard and the health page
+// saw healthy containers as unhealthy right after each backup, and a restore
+// started then failed and rolled back. A container that really fails its
+// checks has a failing streak and is not waited for.
+func waitForSettledHealth(containers []string) {
+	deadline := healthSettleNow().Add(healthSettleTimeout)
+	pending := containers
+	for len(pending) > 0 {
+		var settling []string
+		for _, name := range pending {
+			fields := strings.Fields(commandOutput("docker", "inspect", "-f",
+				"{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}} {{.State.Health.FailingStreak}}{{end}}", name))
+			if len(fields) == 3 && fields[0] == "running" &&
+				(fields[1] == "starting" || (fields[1] == "unhealthy" && fields[2] == "0")) {
+				settling = append(settling, name)
+			}
+		}
+		if len(settling) == 0 || !healthSettleNow().Before(deadline) {
+			return
+		}
+		healthSettleSleep(healthSettleStep)
+		pending = settling
+	}
 }

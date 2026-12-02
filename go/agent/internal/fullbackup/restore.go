@@ -612,9 +612,13 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 	// Which of the fixed roots existed is part of the previous state too: a
 	// root the failed attempt created used to survive a rollback.
 	var rollbackPaths []string
+	dirsBefore := map[string]bool{}
 	for _, p := range configScopePaths {
 		if lexists(p) {
 			rollbackPaths = append(rollbackPaths, p)
+			if fi, err := os.Lstat(p); err == nil && fi.IsDir() {
+				dirsBefore[p] = true
+			}
 		}
 	}
 	rollback, err := createPreRestoreBackup(rollbackPaths)
@@ -667,7 +671,7 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 			return err
 		}
 		// Every fixed root: the archive brings back the ones that existed.
-		if err := removePaths(configScopePaths); err != nil {
+		if err := clearConfigRoots(configScopePaths, dirsBefore); err != nil {
 			return err
 		}
 		if err := extractPayload(rollback, nil); err != nil {

@@ -1263,6 +1263,16 @@ func CommandApplyRestored(ctx *Context, args ApplyRestoredArgs) error {
 	if err := EnsureSecuritySecrets(ctx.Stdout, directory); err != nil {
 		return err
 	}
+	// Both scopes reconcile with haproxy_admin_sync_managed_config, which
+	// copies the managed vars/websites/tcp over the runtime copies the restore
+	// just put back. The panel never refreshes the managed copies (only the
+	// CLI does, before an update), so without this the sites returned to their
+	// state at the last update instead of the archive's. Take the panel-owned
+	// part of the restored runtime copies into the managed ones first, the way
+	// update does; a pending managed configuration still wins.
+	if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
+		return err
+	}
 	skipTags := ""
 	if args.Offline {
 		skipTags = RestoreSkipTags

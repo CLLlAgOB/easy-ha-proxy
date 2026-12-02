@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func restoreArgs(archive string) restoreOptions {
@@ -542,6 +543,34 @@ func TestARootTheAttemptCreatedIsGoneAfterTheRollback(t *testing.T) {
 	}
 }
 
+// The panel container bind-mounts the configuration directory: the rollback
+// must empty a root that existed, not remove and recreate it, or the mount is
+// left on the deleted directory.
+func TestTheRollbackKeepsAnExistingRootDirectoryInPlace(t *testing.T) {
+	c := newConfigRestore(t)
+	writeText(t, filepath.Join(c.existing, "haproxy.cfg"), "original\n")
+	// Held open the way a bind mount holds it: a directory removed and made
+	// again could otherwise get the same inode number back.
+	held, err := os.Open(c.existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	swap(t, &createPreRestoreBackup, func([]string) (string, error) { return "previous-state.tar.gz", nil })
+	message := c.restore(t)
+	before, err := held.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(c.existing)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("the root directory was replaced (err %v); message %q", err, message)
+	}
+	if readText(t, filepath.Join(c.existing, "haproxy.cfg")) != "original\n" || lexists(c.absent) {
+		t.Fatalf("the rollback did not put the previous state back exactly; message %q", message)
+	}
+}
+
 func TestWithNoRootBeforeEverythingWrittenIsRemoved(t *testing.T) {
 	c := newConfigRestore(t)
 	message := c.restore(t) // the real snapshot: nothing to keep, no archive
@@ -632,5 +661,43 @@ func TestReplaceManagedPreservesBrokerSpoolAndRecoverySource(t *testing.T) {
 	wantExclude := "--exclude=" + strings.TrimLeft(filepath.Join(varLib, "backup-web"), "/")
 	if !contains(r.calls[0], wantExclude) {
 		t.Fatalf("extractPayload argv missing %q: %v", wantExclude, r.calls[0])
+	}
+}
+
+// After a backup's docker unpause the quiesce waits until health has a
+// verdict again, so nothing that runs next sees "unhealthy" from the pause.
+func TestTheQuiesceWaitsForHealthAfterTheUnpause(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	swap(t, &healthSettleNow, func() time.Time { return now })
+	swap(t, &healthSettleSleep, func(d time.Duration) { now = now.Add(d) })
+	asked := map[string]int{}
+	r := record(t, func(argv []string) (runResult, error) {
+		if argv[0] == "docker" && argv[1] == "inspect" {
+			name := argv[len(argv)-1]
+			asked[name]++
+			switch {
+			case name == "authelia" && asked[name] < 3:
+				return runResult{Stdout: "running unhealthy 0\n"}, nil
+			case name == "broken":
+				return runResult{Stdout: "running unhealthy 5\n"}, nil
+			case name == "nohealth":
+				return runResult{Stdout: "running \n"}, nil
+			}
+			return runResult{Stdout: "running healthy 0\n"}, nil
+		}
+		return runResult{}, nil
+	})
+	q := &quiesce{enabled: true, containers: []string{"authelia", "broken", "nohealth"}}
+	q.exit()
+	if !r.ran("docker", "unpause", "authelia") || asked["authelia"] != 3 || asked["broken"] != 1 || asked["nohealth"] != 1 {
+		t.Fatalf("asked %v, calls %v", asked, r.calls)
+	}
+
+	// A restore stops and starts containers; its reconcile waits for them.
+	asked = map[string]int{}
+	q = &quiesce{enabled: true, stopContainers: true, containers: []string{"authelia"}}
+	q.exit()
+	if len(asked) != 0 {
+		t.Fatalf("a restore's quiesce waited: %v", asked)
 	}
 }

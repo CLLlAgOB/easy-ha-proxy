@@ -88,6 +88,38 @@ var removePaths = func(paths []string) error {
 	return nil
 }
 
+// clearConfigRoots takes back what a failed configuration-scope restore
+// wrote. A root that was a directory before keeps its directory and loses only
+// its entries: the panel container bind-mounts /opt/haproxy-admin/config, and a
+// directory removed and made again leaves that mount on the deleted one, so the
+// panel would read an empty configuration and write into nothing until the
+// container is recreated. Any other root (absent before, or no longer a
+// directory) goes entirely, as removePaths does.
+var clearConfigRoots = func(roots []string, dirsBefore map[string]bool) error {
+	var remove []string
+	for _, root := range roots {
+		fi, err := os.Lstat(root)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !dirsBefore[root] || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			remove = append(remove, root)
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			remove = append(remove, filepath.Join(root, entry.Name()))
+		}
+	}
+	return removePaths(remove)
+}
+
 func removeOnePreserving(p string, preserved []string) error {
 	clean := filepath.Clean(p)
 	if pathIsPreserved(clean, preserved) {
