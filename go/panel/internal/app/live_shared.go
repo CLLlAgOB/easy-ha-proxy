@@ -251,7 +251,7 @@ func asMapOr(v any) *Map {
 
 // banHistory is ban_history: nil when the engine does not answer.
 func banHistory(ip string) (*Map, error) {
-	payload, err := guarddDecisions(ip)
+	payload, err := daemonClients().GuarddDecisions(ip)
 	if err != nil {
 		return nil, nil
 	}

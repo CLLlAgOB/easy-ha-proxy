@@ -64,14 +64,14 @@ func healthdCall(method, path string, params []QueryValue, body any, timeout tim
 	if u.Token != "" {
 		req.Header.Set(u.TokenHeader, u.Token)
 	}
-	resp, err := u.client(timeout).Do(req)
+	resp, err := u.Client(timeout).Do(req)
 	if err != nil {
-		return nil, &Unavailable{pyOSError(err)}
+		return nil, &Unavailable{Msg: pyOSError(err)}
 	}
 	defer resp.Body.Close()
 	raw, err := readBoundedBody(resp, maxDaemonResponseBytes)
 	if err != nil {
-		return nil, &Unavailable{pyOSError(err)}
+		return nil, &Unavailable{Msg: pyOSError(err)}
 	}
 	ok := false
 	for _, code := range accepted {
@@ -82,7 +82,7 @@ func healthdCall(method, path string, params []QueryValue, body any, timeout tim
 		if resp.StatusCode >= 500 {
 			kind = "Server Error"
 		}
-		return nil, &Unavailable{fmt.Sprintf("%d %s: %s for url: %s", resp.StatusCode, kind, httpReason(resp.StatusCode), u.displayURL(path, params))}
+		return nil, &Unavailable{Msg: fmt.Sprintf("%d %s: %s for url: %s", resp.StatusCode, kind, httpReason(resp.StatusCode), u.DisplayURL(path, params))}
 	}
 	v, err := pyyaml.JSONLoads(raw)
 	if err != nil {

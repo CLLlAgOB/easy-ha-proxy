@@ -25,3 +25,13 @@ func pyTypeName(v any) string                     { return pycompat.TypeName(v) 
 func PyJSON(v any, opts JSONOpts) (string, error) { return pycompat.PyJSON(v, opts) }
 func MustJSON(v any, opts JSONOpts) string        { return pycompat.MustJSON(v, opts) }
 func concurrently(fns ...func())                  { pycompat.Concurrently(fns...) }
+
+func newMap(kv ...any) *Map             { return pycompat.NewMap(kv...) }
+func orValue(values ...any) any         { return pycompat.OrValue(values...) }
+func truncRunes(s string, n int) string { return pycompat.TruncateRunes(s, n) }
+
+func strList(items ...string) []any { return pycompat.StrList(items...) }
+
+func noneIfEmpty(s string) any { return pycompat.NoneIfEmpty(s) }
+
+func pySplitlines(s string) []string { return pycompat.SplitLines(s) }

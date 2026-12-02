@@ -1,6 +1,7 @@
-package app
+package daemon
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -8,6 +9,42 @@ import (
 	"testing"
 	"time"
 )
+
+func TestClientsUseTheirOwnConfiguration(t *testing.T) {
+	start := func(label string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "daemon.sock")
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"label":%q,"path":%q,"token":%q}`, label, r.URL.Path, r.Header.Get("X-Guardd-Token"))
+		})}
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(func() { _ = server.Close() })
+		return path
+	}
+	left, right := start("left"), start("right")
+	first := New(Config{GuarddSocket: left, GuarddToken: "first-token", CertdSocket: right})
+	second := New(Config{GuarddSocket: right, GuarddToken: "second-token", CertdSocket: left})
+	for _, test := range []struct {
+		client                       Clients
+		guardLabel, certLabel, token string
+	}{
+		{first, "left", "right", "first-token"},
+		{second, "right", "left", "second-token"},
+	} {
+		guard, err := asObject(test.client.GuarddSetMode("monitor"))
+		if err != nil || guard.Value("label") != test.guardLabel || guard.Value("token") != test.token {
+			t.Fatalf("guardd configuration for %s: %v, %v", test.guardLabel, guard, err)
+		}
+		cert, err := test.client.CertdDNS("dns-providers", nil)
+		if err != nil || cert.Value("label") != test.certLabel || cert.Value("path") != "/api/v1/certs/dns-providers" {
+			t.Fatalf("certd configuration for %s: %v, %v", test.certLabel, cert, err)
+		}
+	}
+}
 
 // Each call to a daemon builds its own Transport, so a connection it keeps
 // alive is never reused: it must be closed with the answer, or every panel

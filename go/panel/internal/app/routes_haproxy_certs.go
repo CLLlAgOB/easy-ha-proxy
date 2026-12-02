@@ -90,14 +90,14 @@ func (a *App) registerCertRoutes() {
 			switch action {
 			case "delete_haproxy":
 				target = c.FormStrip("path")
-				res := CertdDeleteHAProxy(target, actor)
+				res := daemonClients().CertdDeleteHAProxy(target, actor)
 				okOr(res, pyStr(orValue(res.Value("message"), "HAProxy certificate deleted: "+target)), "message", "error", "Failed to delete the HAProxy certificate")
 			case "delete_le":
 				target = c.FormStrip("lineage")
-				res := CertdDeleteLE(target, actor)
+				res := daemonClients().CertdDeleteLE(target, actor)
 				okOr(res, pyStr(orValue(res.Value("message"), "Let's Encrypt certificate deleted: "+target)), "message", "error", "Failed to delete the Let's Encrypt certificate")
 			case "create_internal_ca":
-				res := CertdEnsureInternalCA()
+				res := daemonClients().CertdEnsureInternalCA()
 				okOr(res, pyStr(orValue(res.Value("message"), "Internal certificate authority is ready.")), "error", "Failed to create the internal certificate authority")
 			case "issue_internal_cert":
 				domain := c.FormStrip("domain")
@@ -106,10 +106,10 @@ func (a *App) registerCertRoutes() {
 					alts = append(alts, v)
 				}
 				target = domain
-				res := CertdIssueInternal(domain, alts)
+				res := daemonClients().CertdIssueInternal(domain, alts)
 				okOr(res, pyStr(orValue(res.Value("message"), "Internal certificate issued successfully.")), "error", "Failed to issue the internal certificate")
 			case "rotate_internal_ca":
-				res := CertdRotateInternalCA(c.FormStr("confirmation"))
+				res := daemonClients().CertdRotateInternalCA(c.FormStr("confirmation"))
 				if truthy(res.Value("ok")) {
 					reissued, _ := asList(orValue(res.Value("reissued"), []any{}))
 					message = pyStr(orValue(res.Value("message"), fmt.Sprintf("Internal certificate authority rotated; certificates reissued: %d.", len(reissued))))
@@ -117,7 +117,7 @@ func (a *App) registerCertRoutes() {
 					errMsg = pyStr(orValue(res.Value("error"), "Failed to rotate the internal certificate authority")) + clientTrustSites(res)
 				}
 			case "delete_internal_ca":
-				res := CertdDeleteInternalCA(c.FormStr("confirmation"), actor)
+				res := daemonClients().CertdDeleteInternalCA(c.FormStr("confirmation"), actor)
 				if truthy(res.Value("ok")) {
 					message = pyStr(orValue(res.Value("message"), "Internal certificate authority deleted."))
 				} else {
@@ -145,7 +145,7 @@ func (a *App) registerCertRoutes() {
 					errMsg = "Select a root or intermediate CA certificate bundle"
 				} else {
 					target = c.FormStrip("ca_name")
-					res := CertdUploadExternalCA(target, raw, filename)
+					res := daemonClients().CertdUploadExternalCA(target, raw, filename)
 					okOr(res, pyStr(orValue(res.Value("message"), "External certificate authority imported.")), "error", "Failed to import the certificate authority")
 				}
 			case "store_standby":
@@ -167,14 +167,14 @@ func (a *App) registerCertRoutes() {
 					var res *Map
 					var covered []string
 					if domain == "*" {
-						res = CertdStandbyStoreAll(slot, blob)
+						res = daemonClients().CertdStandbyStoreAll(slot, blob)
 						doms, _ := asList(orValue(res.Value("domains"), []any{}))
 						for _, d := range doms {
 							covered = append(covered, pyStr(d))
 						}
 						target = "*/" + slot
 					} else {
-						res = CertdStandbyStore(domain, slot, blob)
+						res = daemonClients().CertdStandbyStore(domain, slot, blob)
 						if truthy(res.Value("ok")) {
 							covered = []string{domain}
 						}
@@ -184,7 +184,7 @@ func (a *App) registerCertRoutes() {
 			case "activate_standby":
 				domain, slot := c.FormStrip("standby_domain"), c.FormStrip("standby_slot")
 				target = domain + "/" + slot
-				res := CertdStandbyActivate(domain, slot)
+				res := daemonClients().CertdStandbyActivate(domain, slot)
 				issuer := ""
 				if v, has := res.Get("issuer"); has {
 					issuer = pyStr(v)
@@ -197,7 +197,7 @@ func (a *App) registerCertRoutes() {
 					slot = "imported"
 				}
 				target = domain + "/" + slot
-				res := CertdStandbyAdopt(domain, slot)
+				res := daemonClients().CertdStandbyAdopt(domain, slot)
 				doms, _ := asList(orValue(res.Value("domains"), []any{}))
 				var ds []string
 				for _, d := range doms {
@@ -207,7 +207,7 @@ func (a *App) registerCertRoutes() {
 			case "release_standby":
 				domain := c.FormStrip("standby_domain")
 				target = domain
-				res := CertdReleaseToLE(domain)
+				res := daemonClients().CertdReleaseToLE(domain)
 				var okMsg string
 				if truthy(res.Value("restored")) {
 					okMsg = domain + " is back on Let's Encrypt"
@@ -218,11 +218,11 @@ func (a *App) registerCertRoutes() {
 			case "delete_standby":
 				domain, slot := c.FormStrip("standby_domain"), c.FormStrip("standby_slot")
 				target = domain + "/" + slot
-				res := CertdStandbyDelete(domain, slot, actor)
+				res := daemonClients().CertdStandbyDelete(domain, slot, actor)
 				okOr(res, "Standby certificate removed for "+domain, "error", "Failed to remove the standby certificate")
 			case "delete_external_ca":
 				target = c.FormStrip("ca_id")
-				res := CertdDeleteExternalCA(target, actor)
+				res := daemonClients().CertdDeleteExternalCA(target, actor)
 				okOr(res, pyStr(orValue(res.Value("message"), "External certificate authority deleted.")), "error", "Failed to delete the certificate authority")
 			case "set_client_auth_cas":
 				var ids []any
@@ -238,7 +238,7 @@ func (a *App) registerCertRoutes() {
 				}
 				sort.Strings(sorted)
 				target = strings.Join(sorted, ",")
-				res := CertdSetClientAuthCAs(ids)
+				res := daemonClients().CertdSetClientAuthCAs(ids)
 				if truthy(res.Value("ok")) {
 					message = pyStr(orValue(res.Value("message"), "Client authentication updated."))
 					if truthy(res.Value("reload_error")) {
@@ -253,7 +253,7 @@ func (a *App) registerCertRoutes() {
 					fps = append(fps, v)
 				}
 				target = fmt.Sprint(len(fps))
-				res := CertdSetRevoked(fps)
+				res := daemonClients().CertdSetRevoked(fps)
 				if truthy(res.Value("ok")) {
 					message = pyStr(orValue(res.Value("message"), "The revocation list was saved."))
 					if truthy(res.Value("reload_error")) {
@@ -279,8 +279,8 @@ func (a *App) registerCertRoutes() {
 		if message != "" {
 			message = c.T(message)
 		}
-		standby := CertdStandbyList()
-		data := CertdListAll()
+		standby := daemonClients().CertdStandbyList()
+		data := daemonClients().CertdListAll()
 		auth, _ := asMap(orValue(data.Value("certificate_authorities"), newMap()))
 		if auth == nil {
 			auth = newMap()
@@ -311,10 +311,10 @@ func (a *App) registerCertRoutes() {
 			}
 			password, name, domain := c.FormStr("password"), c.FormStrip("name"), c.FormStrip("domain")
 			if action == "inspect" {
-				return c.JSON(200, CertdMaterial("inspect", raw, filename, password, name, domain, false))
+				return c.JSON(200, daemonClients().CertdMaterial("inspect", raw, filename, password, name, domain, false))
 			}
 			replace := strings.ToLower(c.FormStr("replace"))
-			res := CertdMaterial("import", raw, filename, password, name, domain, replace == "1" || replace == "true" || replace == "on")
+			res := daemonClients().CertdMaterial("import", raw, filename, password, name, domain, replace == "1" || replace == "true" || replace == "on")
 			done, _ := asList(orValue(res.Value("completed"), []any{}))
 			var parts []string
 			for _, d := range done {
@@ -340,7 +340,7 @@ func (a *App) registerCertRoutes() {
 	a.Handle("routes.haproxy_certs_import", material("import"))
 	a.Handle("routes.haproxy_ca_download", func(c *Ctx) error {
 		caID := c.Args["ca_id"]
-		res := CertdExportCA(caID)
+		res := daemonClients().CertdExportCA(caID)
 		if !truthy(res.Value("ok")) {
 			return Abort(404, "")
 		}
@@ -355,7 +355,7 @@ func (a *App) registerCertRoutes() {
 		return c.sendBytes(content, "application/x-pem-file", name)
 	})
 	a.Handle("routes.haproxy_certs_backup", func(c *Ctx) error {
-		res := CertdBackup()
+		res := daemonClients().CertdBackup()
 		if !truthy(res.Value("ok")) {
 			msg := firstText(res, "message", "error")
 			if msg == "" {
@@ -381,7 +381,7 @@ func (a *App) registerCertRoutes() {
 		if !ok || filename == "" || len(raw) == 0 {
 			return c.Redirect(c.URLFor("routes.haproxy_certs_page"), 302)
 		}
-		res := CertdRestore(raw)
+		res := daemonClients().CertdRestore(raw)
 		okRes := truthy(res.Value("ok"))
 		detail := ""
 		if !okRes {

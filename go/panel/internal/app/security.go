@@ -228,19 +228,19 @@ func (a *App) registerSecurity() {
 		}
 	}
 	a.Handle("routes.api_detection_rules", getter(func(*Ctx) (any, error) {
-		return guarddGetAny("/api/v1/guard/signatures", nil, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/signatures", nil, 15*time.Second)
 	}))
 	a.Handle("routes.api_traps", getter(func(*Ctx) (any, error) {
-		return guarddGetAny("/api/v1/guard/traps", nil, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/traps", nil, 15*time.Second)
 	}))
 	a.Handle("routes.api_detection_context", getter(func(*Ctx) (any, error) {
-		return guarddGetAny("/api/v1/guard/detection-context", nil, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/detection-context", nil, 15*time.Second)
 	}))
 	a.Handle("routes.api_detection_rule_candidates", getter(func(*Ctx) (any, error) {
-		return guarddGetAny("/api/v1/guard/signatures/candidates", nil, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/signatures/candidates", nil, 15*time.Second)
 	}))
 	a.Handle("routes.api_adaptive_health", getter(func(*Ctx) (any, error) {
-		return guarddGetAny("/api/v1/guard/health", nil, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/health", nil, 15*time.Second)
 	}))
 	a.Handle("routes.api_adaptive_quality", getter(func(c *Ctx) (any, error) {
 		days := int64(7)
@@ -249,10 +249,10 @@ func (a *App) registerSecurity() {
 				days = n
 			}
 		}
-		return guarddGetAny("/api/v1/guard/quality", []QueryValue{intParam("days", max(1, min(days, 30)))}, 15*time.Second)
+		return daemonClients().GuarddGetAny("/api/v1/guard/quality", []QueryValue{intParam("days", max(1, min(days, 30)))}, 15*time.Second)
 	}))
 	a.Handle("routes.api_adaptive_shadow", getter(func(c *Ctx) (any, error) {
-		payload, err := guarddGet("/api/v1/guard/shadow", c.simulatorParams(), 15*time.Second)
+		payload, err := daemonClients().GuarddGet("/api/v1/guard/shadow", c.simulatorParams(), 15*time.Second)
 		if err != nil {
 			return nil, err
 		}
@@ -271,7 +271,7 @@ func (a *App) registerSecurity() {
 			}
 		}
 		limit = max(1, min(500, limit))
-		payload, err := guarddGet("/api/v1/guard/rate-warnings", []QueryValue{intParam("limit", limit)}, 15*time.Second)
+		payload, err := daemonClients().GuarddGet("/api/v1/guard/rate-warnings", []QueryValue{intParam("limit", limit)}, 15*time.Second)
 		if err != nil {
 			return nil, err
 		}
@@ -296,7 +296,7 @@ func (a *App) registerSecurity() {
 		if addr == "" {
 			return c.JSON(400, newMap("ok", false, "error", "invalid ip"))
 		}
-		payload, err := guarddGet("/api/v1/guard/ip", append([]QueryValue{{Key: "ip", Value: addr}}, c.simulatorParams()...), 15*time.Second)
+		payload, err := daemonClients().GuarddGet("/api/v1/guard/ip", append([]QueryValue{{Key: "ip", Value: addr}}, c.simulatorParams()...), 15*time.Second)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -336,7 +336,7 @@ func (a *App) registerSecurity() {
 				params = append(params, QueryValue{Key: k, Value: truncRunes(v, limit)})
 			}
 		}
-		payload, err := guarddAdaptiveBans(params, detail)
+		payload, err := daemonClients().GuarddAdaptiveBans(params, detail)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -364,7 +364,7 @@ func (a *App) registerSecurity() {
 		if tooLarge {
 			return c.JSON(413, newMap("ok", false, "error", "settings too large"))
 		}
-		current, err := guarddGet("/api/v1/guard/detection-context", nil, 15*time.Second)
+		current, err := daemonClients().GuarddGet("/api/v1/guard/detection-context", nil, 15*time.Second)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -376,7 +376,7 @@ func (a *App) registerSecurity() {
 		if !isMap {
 			return c.JSON(400, newMap("ok", false, "error", "expected an object"))
 		}
-		resultV, err := guarddChangeAny("/api/v1/guard/detection-context", body, 15*time.Second)
+		resultV, err := daemonClients().GuarddChangeAny("/api/v1/guard/detection-context", body, 15*time.Second)
 		if err != nil {
 			if msg, refused := refusal(err); refused {
 				return c.JSON(400, newMap("ok", false, "error", msg))
@@ -412,7 +412,7 @@ func (a *App) registerSecurity() {
 		if !isMap {
 			return c.JSON(400, newMap("ok", false, "error", "invalid request fields"))
 		}
-		out, err := guarddChangeAny("/api/v1/guard/detection-preview", body, 15*time.Second)
+		out, err := daemonClients().GuarddChangeAny("/api/v1/guard/detection-preview", body, 15*time.Second)
 		if err != nil {
 			if _, refused := refusal(err); refused {
 				return c.JSON(400, newMap("ok", false, "error", "invalid request fields"))
@@ -433,7 +433,7 @@ func (a *App) registerSecurity() {
 			c.RecordRequest("adaptive.rules", entry)
 			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
 		}
-		current, err := guarddGet("/api/v1/guard/traps", nil, 15*time.Second)
+		current, err := daemonClients().GuarddGet("/api/v1/guard/traps", nil, 15*time.Second)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -448,7 +448,7 @@ func (a *App) registerSecurity() {
 		if !ok {
 			err = &ValueError{"expected a list of names"}
 		} else {
-			resultV, err = guarddChangeAny("/api/v1/guard/traps", newMap("hosts", hosts), 15*time.Second)
+			resultV, err = daemonClients().GuarddChangeAny("/api/v1/guard/traps", newMap("hosts", hosts), 15*time.Second)
 		}
 		if err != nil {
 			if msg, refused := refusal(err); refused {
@@ -485,7 +485,7 @@ func (a *App) registerSecurity() {
 		if !strings.HasPrefix(path, "/") {
 			return c.JSON(400, newMap("ok", false, "error", "expected a path"))
 		}
-		result, err := guarddChangeAny("/api/v1/guard/signatures/candidates/dismiss",
+		result, err := daemonClients().GuarddChangeAny("/api/v1/guard/signatures/candidates/dismiss",
 			newMap("path", path, "restore", truthy(payload.Value("restore")), "host", strOrEmpty(payload.Value("host"))), 15*time.Second)
 		if err != nil {
 			if msg, refused := refusal(err); refused {
@@ -510,7 +510,7 @@ func (a *App) registerSecurity() {
 			c.RecordRequest("adaptive.rules", entry)
 			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
 		}
-		beforeV, err := guarddGetAny("/api/v1/guard/signatures", nil, 15*time.Second)
+		beforeV, err := daemonClients().GuarddGetAny("/api/v1/guard/signatures", nil, 15*time.Second)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -519,7 +519,7 @@ func (a *App) registerSecurity() {
 		if !isMap {
 			err = &ValueError{"expected an object"}
 		} else {
-			resultV, err = guarddChangeAny("/api/v1/guard/signatures", newMap(
+			resultV, err = daemonClients().GuarddChangeAny("/api/v1/guard/signatures", newMap(
 				"added", orValue(payload.Value("added"), newMap()), "disabled", orValue(payload.Value("disabled"), []any{})), 30*time.Second)
 		}
 		if err != nil {
@@ -569,7 +569,7 @@ func (a *App) registerSecurity() {
 			body, err := check(payload)
 			var resultV any
 			if err == nil {
-				resultV, err = guarddChangeAny(path, body, timeout)
+				resultV, err = daemonClients().GuarddChangeAny(path, body, timeout)
 			}
 			if err != nil {
 				msg, refused := refusal(err)
@@ -689,7 +689,7 @@ func (a *App) registerSecurity() {
 		if pick(securityModes, mode, "") == "" {
 			err = &ValueError{"mode must be one of " + strings.Join(securityModes, ", ")}
 		} else {
-			resultV, err = guarddSetMode(mode)
+			resultV, err = daemonClients().GuarddSetMode(mode)
 		}
 		if err != nil {
 			msg, refused := refusal(err)
@@ -723,16 +723,16 @@ func (a *App) registerSecurity() {
 
 	// ---- Log Explorer ----
 	a.Handle("routes.api_request_log", getter(func(c *Ctx) (any, error) {
-		return guarddRequestLog("/api/v1/guard/requests", c.requestParams(requestFilters))
+		return daemonClients().GuarddRequestLog("/api/v1/guard/requests", c.requestParams(requestFilters))
 	}))
 	a.Handle("routes.api_request_log_summary", getter(func(c *Ctx) (any, error) {
-		return guarddRequestLog("/api/v1/guard/requests/summary", c.requestParams(summaryFilters()))
+		return daemonClients().GuarddRequestLog("/api/v1/guard/requests/summary", c.requestParams(summaryFilters()))
 	}))
 	a.Handle("routes.api_request_log_status", getter(func(*Ctx) (any, error) {
-		return guarddRequestLog("/api/v1/guard/requests/status", nil)
+		return daemonClients().GuarddRequestLog("/api/v1/guard/requests/status", nil)
 	}))
 	a.Handle("routes.api_live_memory", getter(func(*Ctx) (any, error) {
-		return guarddRequestLog("/api/v1/guard/live/memory", nil)
+		return daemonClients().GuarddRequestLog("/api/v1/guard/live/memory", nil)
 	}))
 
 	a.Handle("routes.api_request_log_export", func(c *Ctx) error {
@@ -759,7 +759,7 @@ func (a *App) registerSecurity() {
 			if before != "" {
 				page = append(page, QueryValue{Key: "before", Value: before})
 			}
-			found, err := guarddRequestLog("/api/v1/guard/requests", page)
+			found, err := daemonClients().GuarddRequestLog("/api/v1/guard/requests", page)
 			if err != nil {
 				log.Printf("request log export stopped: %v", err)
 				break
@@ -812,7 +812,7 @@ func (a *App) registerSecurity() {
 			c.RecordRequest("request_log.enabled", entry)
 			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
 		}
-		result, err := guarddPostObject("/api/v1/guard/requests/enabled", newMap("enabled", wanted), 30*time.Second)
+		result, err := daemonClients().GuarddPostObject("/api/v1/guard/requests/enabled", newMap("enabled", wanted), 30*time.Second)
 		if err != nil {
 			if isUnavailable(err) {
 				entry.Result, entry.Detail = auditResultFailure, err.Error()
@@ -851,7 +851,7 @@ func (a *App) registerSecurity() {
 			if !okB || !okR {
 				status, result = 400, newMap("ok", false, "error", "budget_mib and revision must be whole numbers")
 			} else {
-				answer, err := guarddPostObject("/api/v1/guard/live/memory", newMap("budget_mib", budget, "revision", revision), 15*time.Second)
+				answer, err := daemonClients().GuarddPostObject("/api/v1/guard/live/memory", newMap("budget_mib", budget, "revision", revision), 15*time.Second)
 				if err != nil {
 					if isUnavailable(err) {
 						entry.Result, entry.Detail = auditResultFailure, err.Error()

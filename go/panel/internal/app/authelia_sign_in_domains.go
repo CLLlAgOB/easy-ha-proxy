@@ -227,9 +227,9 @@ var issueSignInPortalCert = func(d signInDomain, vars *Map, force bool) *Map {
 	}
 	switch source {
 	case "internal":
-		return CertdIssueInternal(d.Portal, nil)
+		return daemonClients().CertdIssueInternal(d.Portal, nil)
 	case "letsencrypt":
-		return CertdIssue(d.Portal, nil, nil, d.DNSProfile, nil)
+		return daemonClients().CertdIssue(d.Portal, nil, nil, d.DNSProfile, nil)
 	}
 	return newMap("ok", false, "error", signInErrPortalSource)
 }

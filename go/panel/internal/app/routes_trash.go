@@ -16,7 +16,7 @@ func (c *Ctx) trashDenied(action, objectID string) error {
 }
 
 func certdTrashItems() *Map {
-	payload, err := CertdDNS("trash", newMap())
+	payload, err := daemonClients().CertdDNS("trash", newMap())
 	if err != nil {
 		log.Printf("certd unavailable: %v", err)
 		return newMap("items", []any{}, "error", "The certificate service does not answer", "keep_days", nil)
@@ -168,7 +168,7 @@ func (a *App) registerTrashRoutes() {
 		if source == "panel" {
 			result, err = TrashRestore(c.op(), id)
 		} else {
-			result, err = CertdDNS("trash/restore", newMap("id", id))
+			result, err = daemonClients().CertdDNS("trash/restore", newMap("id", id))
 		}
 		if err != nil {
 			c.RecordRequest("trash.restore", AuditEntry{ObjectType: "trash", ObjectID: id, Result: auditResultFailure, Detail: truncRunes(err.Error(), 500)})
@@ -205,7 +205,7 @@ func (a *App) registerTrashRoutes() {
 		if source == "panel" {
 			result, err = TrashRemove(id)
 		} else {
-			result, err = CertdDNS("trash/purge", newMap("id", id))
+			result, err = daemonClients().CertdDNS("trash/purge", newMap("id", id))
 		}
 		if err != nil {
 			c.RecordRequest("trash.delete", AuditEntry{ObjectType: "trash", ObjectID: id, Result: auditResultFailure, Detail: truncRunes(err.Error(), 500)})
@@ -239,7 +239,7 @@ func (a *App) registerTrashRoutes() {
 				errs = append(errs, fmt.Sprintf("%d items could not be deleted: %s", len(failed), strings.Join(failed, "; ")))
 			}
 		}
-		if answer, err := CertdDNS("trash/purge", newMap("all", true)); err != nil {
+		if answer, err := daemonClients().CertdDNS("trash/purge", newMap("all", true)); err != nil {
 			errs = append(errs, "certd unavailable: "+err.Error())
 		} else {
 			removed += pyIntOr0(orValue(answer.Value("removed"), int64(0)))
@@ -262,7 +262,7 @@ func (a *App) registerTrashRoutes() {
 
 // CertdDNSTimeout is _dns_request with an explicit timeout in seconds.
 func CertdDNSTimeout(path string, payload *Map, seconds int) (*Map, error) {
-	return certdSection(path, payload, secondsDuration(seconds))
+	return daemonClients().CertdDNSWithTimeout(path, payload, secondsDuration(seconds))
 }
 
 func secondsDuration(s int) time.Duration { return time.Duration(s) * time.Second }

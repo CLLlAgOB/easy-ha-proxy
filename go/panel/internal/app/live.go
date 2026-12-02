@@ -104,7 +104,7 @@ func fetchSnapshot(req *Map) (*Map, error) {
 		}
 		params = append(params, QueryValue{Key: key, Value: pyStr(v)})
 	})
-	data, err := guarddLive(params)
+	data, err := daemonClients().GuarddLive(params)
 	if err != nil {
 		if isUnavailable(err) {
 			return nil, &LiveUnavailable{"Adaptive protection is not answering. Live activity is read from its memory, " +
@@ -379,7 +379,7 @@ func (c *Ctx) decisionFeed() (*Map, error) {
 			before = max(0, n)
 		}
 	}
-	payload, err := guarddDecisionFeed([]QueryValue{{Key: "kind", Value: kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
+	payload, err := daemonClients().GuarddDecisionFeed([]QueryValue{{Key: "kind", Value: kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func banAddress(ip, clientIP string, dropAllowlist bool) (*Map, error) {
 		}
 	}
 	note := ""
-	answer, err := guarddManualBan(ip)
+	answer, err := daemonClients().GuarddManualBan(ip)
 	if err != nil && !isUnavailable(err) {
 		return nil, err
 	}

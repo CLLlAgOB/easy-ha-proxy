@@ -195,7 +195,7 @@ func (a *App) registerSiteRoutes() {
 		if len(pem) == 0 {
 			return c.JSON(400, newMap("ok", false, "error", "The file is empty"))
 		}
-		res := CertdUpload(siteName, domain, pem, filename, ext)
+		res := daemonClients().CertdUpload(siteName, domain, pem, filename, ext)
 		result, detail := auditResultFailure, truncRunes(strOrEmpty(res.Value("error")), 500)
 		if truthy(res.Value("ok")) {
 			result, detail = auditResultSuccess, ""

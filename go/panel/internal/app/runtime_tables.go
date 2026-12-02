@@ -232,7 +232,7 @@ func applyAdaptiveExpiry(ban *Map) error {
 	if !any40 {
 		return nil
 	}
-	schedule, err := guarddBanSchedule()
+	schedule, err := daemonClients().GuarddBanSchedule()
 	if err != nil {
 		return nil
 	}
@@ -441,7 +441,7 @@ func getIPAuthTable() (*Map, error) {
 		}
 	}
 	identities := newMap()
-	if id, err := guarddIdentities(); err != nil {
+	if id, err := daemonClients().GuarddIdentities(); err != nil {
 		if !isUnavailable(err) {
 			return nil, err
 		}
@@ -567,7 +567,7 @@ func unbanIP(ip string) (string, int, error) {
 	}
 	ip = addr.Unmap().String()
 	engineNote := ""
-	answer, err := guarddForgetBan(ip)
+	answer, err := daemonClients().GuarddForgetBan(ip)
 	if err != nil {
 		log.Printf("adaptive engine not reachable while unbanning %s: %v", ip, err)
 		engineNote = "Lifted in HAProxy, but the adaptive engine did not answer: a ban it scheduled may come back."
@@ -713,16 +713,16 @@ func splitKeepEnds(text string) []string {
 func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
-		return &OSError{pyFileError(err, path)}
+		return &OSError{Msg: pyFileError(err, path)}
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return &OSError{pyOSError(err)}
+		return &OSError{Msg: pyOSError(err)}
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	raw, err := readAll(f)
 	if err != nil {
-		return &OSError{pyOSError(err)}
+		return &OSError{Msg: pyOSError(err)}
 	}
 	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
 	kept, write := edit(splitKeepEnds(text))
@@ -730,14 +730,14 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 		return nil
 	}
 	if _, err := f.Seek(0, 0); err != nil {
-		return &OSError{pyOSError(err)}
+		return &OSError{Msg: pyOSError(err)}
 	}
 	if _, err := f.WriteString(strings.Join(kept, "")); err != nil {
-		return &OSError{pyOSError(err)}
+		return &OSError{Msg: pyOSError(err)}
 	}
 	pos, _ := f.Seek(0, 1)
 	if err := f.Truncate(pos); err != nil {
-		return &OSError{pyOSError(err)}
+		return &OSError{Msg: pyOSError(err)}
 	}
 	return f.Sync()
 }
@@ -1167,7 +1167,7 @@ func normalizeAttackers(src any) []any {
 }
 
 func getAttackers() *Map {
-	if counted, err := guarddAttackers(); err == nil && truthy(counted.Value("ok")) {
+	if counted, err := daemonClients().GuarddAttackers(); err == nil && truthy(counted.Value("ok")) {
 		since, ferr := pyFloatStrict(orValue(counted.Value("since"), int64(0)))
 		if ferr == nil && since <= float64(time.Now().UnixNano())/1e9-3600 {
 			return newMap("code_400", normalizeAttackers(counted.Value("code_400")),

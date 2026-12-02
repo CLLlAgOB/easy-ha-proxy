@@ -24,7 +24,7 @@ type simpleGuard struct {
 
 func readSimpleGuard() simpleGuard {
 	g := simpleGuard{}
-	health, err := asObject(guarddGetAny("/api/v1/guard/health", nil, 10*time.Second))
+	health, err := asObject(daemonClients().GuarddGetAny("/api/v1/guard/health", nil, 10*time.Second))
 	if err != nil || health == nil {
 		return g
 	}
@@ -36,7 +36,7 @@ func readSimpleGuard() simpleGuard {
 	g.shield = truthy(get(engine.Value("path_shield"), "enabled"))
 	g.firstStep = truthy(get(engine.Value("first_step_page"), "enabled"))
 	g.bansActive, _ = pyInt(engine.Value("bans_active"))
-	if q, err := asObject(guarddGetAny("/api/v1/guard/quality", []QueryValue{intParam("days", 7)}, 10*time.Second)); err == nil && q != nil {
+	if q, err := asObject(daemonClients().GuarddGetAny("/api/v1/guard/quality", []QueryValue{intParam("days", 7)}, 10*time.Second)); err == nil && q != nil {
 		report := unwrapGuard(q, "quality")
 		g.weekBans, _ = pyInt(report.Value("bans"))
 		g.weekAddrs, _ = pyInt(report.Value("banned_addresses"))
@@ -199,7 +199,7 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 		problems = append(problems, "Adaptive protection is not answering, so its part of the profile was not switched on. Try again in a minute.")
 	} else {
 		if g.mode != "enforce" {
-			_, err := guarddSetMode("enforce")
+			_, err := daemonClients().GuarddSetMode("enforce")
 			c.RecordRequest("adaptive.mode", AuditEntry{ObjectType: "adaptive_protection", ObjectID: "enforce",
 				Result: recordResult(err == nil), Before: newMap("mode", g.mode), After: newMap("mode", "enforce"), Detail: errText(err)})
 			if err != nil {
@@ -214,7 +214,7 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 			if sw.on {
 				continue
 			}
-			_, err := guarddChangeAny(sw.path, newMap("enabled", true), 15*time.Second)
+			_, err := daemonClients().GuarddChangeAny(sw.path, newMap("enabled", true), 15*time.Second)
 			c.RecordRequest(sw.action, AuditEntry{ObjectType: "adaptive_protection", Result: recordResult(err == nil),
 				After: newMap("enabled", true), Detail: errText(err)})
 			if err != nil {

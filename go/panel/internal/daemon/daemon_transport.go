@@ -1,4 +1,4 @@
-package app
+package daemon
 
 // Port of daemon_transport.py: how the web application reaches the host
 // daemons over their sockets.
@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -25,9 +26,9 @@ type DaemonError struct{ Msg string }
 
 func (e *DaemonError) Error() string { return e.Msg }
 
-// pyOSError renders a Go network/file error the way str(OSError) reads in
+// FormatOSError renders a Go network/file error the way str(OSError) reads in
 // Python ("[Errno 2] No such file or directory", "timed out").
-func pyOSError(err error) string {
+func FormatOSError(err error) string {
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return "timed out"
@@ -37,7 +38,7 @@ func pyOSError(err error) string {
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return fmt.Sprintf("[Errno %d] %s", int(errno), pyStrerror(errno))
+		return fmt.Sprintf("[Errno %d] %s", int(errno), ErrnoText(errno))
 	}
 	return err.Error()
 }
@@ -52,7 +53,7 @@ var strerrors = map[syscall.Errno]string{
 	syscall.EAGAIN:       "Resource temporarily unavailable",
 }
 
-func pyStrerror(e syscall.Errno) string {
+func ErrnoText(e syscall.Errno) string {
 	if s, ok := strerrors[e]; ok {
 		return s
 	}
@@ -79,12 +80,12 @@ func JSONLineRequest(socketPath string, payload any, service string, timeout tim
 	}
 	conn, err := net.DialTimeout("unix", socketPath, timeout)
 	if err != nil {
-		return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, pyOSError(err))}
+		return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, FormatOSError(err))}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write(encoded); err != nil {
-		return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, pyOSError(err))}
+		return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, FormatOSError(err))}
 	}
 	var response []byte
 	buf := make([]byte, 64*1024)
@@ -98,7 +99,7 @@ func JSONLineRequest(socketPath string, payload any, service string, timeout tim
 			break
 		}
 		if err != nil {
-			return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, pyOSError(err))}
+			return nil, &DaemonError{fmt.Sprintf("the %s service is unavailable: %s", service, FormatOSError(err))}
 		}
 	}
 	raw, _, _ := bytes.Cut(response, []byte("\n"))
@@ -136,7 +137,7 @@ func (e *Rejected) Error() string { return e.Msg }
 
 // HTTPOptions are the keyword arguments of UnixHttp.get/post.
 type HTTPOptions struct {
-	Params         []QueryValue
+	Params         []router.QueryValue
 	Timeout        time.Duration
 	WithToken      bool
 	NoCheckStatus  bool
@@ -144,7 +145,7 @@ type HTTPOptions struct {
 	RequireObject  bool
 }
 
-func (u *UnixHTTP) client(timeout time.Duration) *http.Client {
+func (u *UnixHTTP) Client(timeout time.Duration) *http.Client {
 	return unixSocketClient(u.SocketPath, timeout)
 }
 
@@ -176,9 +177,9 @@ func (u *UnixHTTP) Post(path string, body any, o HTTPOptions) (any, error) {
 	return u.request("POST", path, body, o)
 }
 
-const maxDaemonResponseBytes int64 = 16 << 20
+const MaxResponseBytes int64 = 16 << 20
 
-func readBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
+func ReadBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
@@ -219,14 +220,14 @@ func (u *UnixHTTP) request(method, path string, body any, o HTTPOptions) (any, e
 	if o.WithToken && u.TokenHeader != "" && u.Token != "" {
 		req.Header.Set(u.TokenHeader, u.Token)
 	}
-	resp, err := u.client(o.Timeout).Do(req)
+	resp, err := u.Client(o.Timeout).Do(req)
 	if err != nil {
-		return nil, &Unavailable{pyOSError(err)}
+		return nil, &Unavailable{FormatOSError(err)}
 	}
 	defer resp.Body.Close()
-	raw, err := readBoundedBody(resp, maxDaemonResponseBytes)
+	raw, err := ReadBoundedBody(resp, MaxResponseBytes)
 	if err != nil {
-		return nil, &Unavailable{pyOSError(err)}
+		return nil, &Unavailable{FormatOSError(err)}
 	}
 	if o.RejectedStatus != 0 && resp.StatusCode == o.RejectedStatus {
 		reason := "rejected"
@@ -244,7 +245,7 @@ func (u *UnixHTTP) request(method, path string, body any, o HTTPOptions) (any, e
 		if resp.StatusCode >= 500 {
 			kind = "Server Error"
 		}
-		return nil, &Unavailable{fmt.Sprintf("%d %s: %s for url: %s", resp.StatusCode, kind, httpReason(resp.StatusCode), u.displayURL(path, o.Params))}
+		return nil, &Unavailable{fmt.Sprintf("%d %s: %s for url: %s", resp.StatusCode, kind, HTTPReason(resp.StatusCode), u.DisplayURL(path, o.Params))}
 	}
 	data, err := pyyaml.JSONLoads(raw)
 	if err != nil {
@@ -258,14 +259,14 @@ func (u *UnixHTTP) request(method, path string, body any, o HTTPOptions) (any, e
 	return data, nil
 }
 
-func httpReason(code int) string {
+func HTTPReason(code int) string {
 	if code == 404 {
 		return "Not Found"
 	}
 	return http.StatusText(code)
 }
 
-func (u *UnixHTTP) displayURL(path string, params []QueryValue) string {
+func (u *UnixHTTP) DisplayURL(path string, params []router.QueryValue) string {
 	out := "http+unix://" + strings.ReplaceAll(url.PathEscape(u.SocketPath), "/", "%2F") + path
 	if len(params) > 0 {
 		vals := make([]string, 0, len(params))

@@ -344,7 +344,7 @@ func simpleSites(withLogin bool) ([]any, error) {
 			domains = append(domains, orStr(orValue(eff.Value("domain"), eff.Value("name"))))
 		}
 	}
-	certs := CertdStatusForDomains(domains)
+	certs := daemonClients().CertdStatusForDomains(domains)
 	// The access rules are read once for the whole list, not once per site.
 	var rules []any
 	rulesOK := false
@@ -390,7 +390,7 @@ func simpleSiteByName(name string) (*Map, error) {
 		l := LoadSiteLogin(eff)
 		login = &l
 	}
-	return simpleSiteView(raw, eff, readSimpleBackendState(), CertdStatusForDomains([]string{domain}), login), nil
+	return simpleSiteView(raw, eff, readSimpleBackendState(), daemonClients().CertdStatusForDomains([]string{domain}), login), nil
 }
 
 // ---- checks before publishing ----

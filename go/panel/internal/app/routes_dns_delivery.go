@@ -68,7 +68,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
 		}
-		result, err := CertdDNS("dns-providers", newMap())
+		result, err := daemonClients().CertdDNS("dns-providers", newMap())
 		if err != nil {
 			return c.certdFailure(err)
 		}
@@ -114,7 +114,7 @@ func (a *App) registerDNSDelivery() {
 		if credentials.Len() == 0 {
 			return c.JSON(400, newMap("ok", false, "error", "credentials are required"))
 		}
-		result, err := CertdDNS("dns-providers/save", newMap("name", name, "provider", provider, "credentials", credentials))
+		result, err := daemonClients().CertdDNS("dns-providers/save", newMap("name", name, "provider", provider, "credentials", credentials))
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -145,7 +145,7 @@ func (a *App) registerDNSDelivery() {
 		if !dnsProfileRe.MatchString(name) {
 			return c.JSON(400, newMap("ok", false, "error", "invalid profile name"))
 		}
-		result, err := CertdDNS("dns-providers/delete", newMap("name", name, "actor", c.User()))
+		result, err := daemonClients().CertdDNS("dns-providers/delete", newMap("name", name, "actor", c.User()))
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -164,13 +164,13 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
 		}
-		payload, err := CertdDelivery("deliveries", newMap())
+		payload, err := daemonClients().CertdDelivery("deliveries", newMap())
 		if err != nil {
 			return c.certdFailure(err)
 		}
 		// The lineages the page offers to choose from, in the same answer.
 		available := []any{}
-		if items, ok := CertdListAll().Value("letsencrypt").([]any); ok {
+		if items, ok := daemonClients().CertdListAll().Value("letsencrypt").([]any); ok {
 			for _, it := range items {
 				item, ok := asMap(it)
 				if !ok {
@@ -205,7 +205,7 @@ func (a *App) registerDNSDelivery() {
 				return c.JSON(400, newMap("ok", false, "error", field+" is too long"))
 			}
 		}
-		result, err := CertdDelivery("deliveries/save", payload)
+		result, err := daemonClients().CertdDelivery("deliveries/save", payload)
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -235,7 +235,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("cert_delivery.delete", "cert_delivery", name)
 		}
-		result, err := CertdDelivery("deliveries/delete", newMap("name", name, "actor", c.User()))
+		result, err := daemonClients().CertdDelivery("deliveries/delete", newMap("name", name, "actor", c.User()))
 		if err != nil {
 			return c.certdFailure(err)
 		}
@@ -255,7 +255,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("cert_delivery.test", "cert_delivery", name)
 		}
-		result, err := CertdDelivery("deliveries/test", newMap("name", name))
+		result, err := daemonClients().CertdDelivery("deliveries/test", newMap("name", name))
 		if err != nil {
 			return c.certdFailure(err)
 		}

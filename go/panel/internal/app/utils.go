@@ -60,12 +60,12 @@ func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (s
 	}
 	conn, err := net.DialTimeout("unix", socketPath, timeout)
 	if err != nil {
-		return "", &OSError{pyOSError(err)}
+		return "", &OSError{Msg: pyOSError(err)}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte(command + "\n")); err != nil {
-		return "", &OSError{pyOSError(err)}
+		return "", &OSError{Msg: pyOSError(err)}
 	}
 	if uc, ok := conn.(*net.UnixConn); ok {
 		_ = uc.CloseWrite()
@@ -89,10 +89,6 @@ func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (s
 type ValueError struct{ Msg string }
 
 func (e *ValueError) Error() string { return e.Msg }
-
-type OSError struct{ Msg string }
-
-func (e *OSError) Error() string { return e.Msg }
 
 var tableMetaRe = regexp.MustCompile(`table:\s+(\w+).*type:\s+(\w+).*size:(\d+).*used:(\d+)`)
 
@@ -204,19 +200,6 @@ func isDigits(s string) bool {
 }
 
 // pySplitlines is str.splitlines() for the line breaks that occur in text.
-func pySplitlines(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	if s == "" {
-		return nil
-	}
-	lines := strings.Split(s, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
-}
-
 var timeRx = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$`)
 
 func ageToSec(txt string) int64 {
@@ -425,14 +408,6 @@ func pyB64Decode(s string) ([]byte, error) {
 		return nil, errors.New("Incorrect padding")
 	}
 	return raw, nil
-}
-
-func truncRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }
 
 // ControldGetAttackers is controld_get_attackers.

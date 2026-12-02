@@ -433,18 +433,6 @@ func ValidateBackendTuning(values *Map, prefix string) error {
 	return nil
 }
 
-func orValue(vals ...any) any {
-	for _, v := range vals {
-		if truthy(v) {
-			return v
-		}
-	}
-	if len(vals) > 0 {
-		return vals[len(vals)-1]
-	}
-	return nil
-}
-
 func isBool(v any) bool {
 	_, ok := v.(bool)
 	return ok

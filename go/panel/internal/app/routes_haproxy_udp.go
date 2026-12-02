@@ -53,13 +53,6 @@ func (c *Ctx) JSONBody() (any, error) {
 	return v, nil
 }
 
-func noneIfEmpty(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
-}
-
 func (c *Ctx) op() *Op {
 	op := NewOp()
 	op.Actor = c.User()

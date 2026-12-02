@@ -105,7 +105,7 @@ func CertStatusForSite(eff *Map) *Map {
 	if domain == "" {
 		return emptyCertStatus("no_domain", "no domain", "Cannot check certificate: the site has no domain.")
 	}
-	status := CertdStatusForDomain(domain)
+	status := daemonClients().CertdStatusForDomain(domain)
 	if status.Len() == 0 {
 		return emptyCertStatus("unknown", "unknown", "Certificate checking service is unavailable.")
 	}
@@ -208,7 +208,7 @@ func SiteRevision(name string) string {
 
 // SyncRenewalPauses is sync_renewal_pauses.
 func SyncRenewalPauses() *Map {
-	res, err := CertdSetRenewalPauses(RenewalPausedDomains())
+	res, err := daemonClients().CertdSetRenewalPauses(RenewalPausedDomains())
 	if err != nil {
 		return newMap("ok", false, "error", err.Error())
 	}
@@ -1270,9 +1270,9 @@ func EnsureCertsBeforeApply() (*Map, error) {
 			case "letsencrypt":
 				certAlts, _ := asList(orValue(eff.Value("cert_alt_names"), []any{}))
 				all := append(append([]any{}, alts...), certAlts...)
-				res = CertdIssue(pyStr(domain), all, keyTypes, strOrEmpty(eff.Value("dns_profile")), nil)
+				res = daemonClients().CertdIssue(pyStr(domain), all, keyTypes, strOrEmpty(eff.Value("dns_profile")), nil)
 			case "internal":
-				res = CertdIssueInternal(pyStr(domain), alts)
+				res = daemonClients().CertdIssueInternal(pyStr(domain), alts)
 			default:
 				res = newMap("ok", false, "error", "The site uses an external certificate authority, but no valid server certificate is installed. Upload its certificate, chain, and matching private key before applying HAProxy.")
 			}

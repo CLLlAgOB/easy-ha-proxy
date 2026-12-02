@@ -11,19 +11,10 @@ import (
 	"strings"
 
 	"easy-ha-proxy/panel/shared/jinja"
-	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
 func truthy(v any) bool  { return jinja.Truthy(v) }
 func pyStr(v any) string { return jinja.Str(v) }
-
-func strList(items ...string) []any {
-	out := make([]any, len(items))
-	for i, s := range items {
-		out[i] = s
-	}
-	return out
-}
 
 func intList(items ...int64) []any {
 	out := make([]any, len(items))
@@ -235,13 +226,4 @@ func (a *App) registerAll() {
 	a.registerSimpleProtection()
 	a.registerSimpleAccess()
 	trashRestorers["udp"] = RestoreUDPForward
-}
-
-// newMap builds an ordered dict from key, value pairs.
-func newMap(kv ...any) *pyyaml.Map {
-	m := pyyaml.NewMap()
-	for i := 0; i+1 < len(kv); i += 2 {
-		m.Set(kv[i], kv[i+1])
-	}
-	return m
 }

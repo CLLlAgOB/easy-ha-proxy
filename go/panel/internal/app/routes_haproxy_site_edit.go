@@ -150,7 +150,7 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 
 // availableDNSProfiles is _available_dns_profiles.
 func availableDNSProfiles() []any {
-	data, err := CertdDNS("dns-providers", newMap())
+	data, err := daemonClients().CertdDNS("dns-providers", newMap())
 	if err != nil {
 		return []any{}
 	}
@@ -286,7 +286,7 @@ func (a *App) registerSiteEdit() {
 				}
 			}
 		}
-		certData := CertdListAll()
+		certData := daemonClients().CertdListAll()
 		authorities, _ := asMap(orValue(certData.Value("certificate_authorities"), newMap()))
 		if authorities == nil {
 			authorities = newMap()
@@ -336,10 +336,10 @@ func (a *App) registerSiteEdit() {
 			case "external":
 				rawRes = newMap("ok", false, "error", "External CA certificates must be uploaded with their private key.")
 			case "internal":
-				rawRes = CertdIssueInternal(pyStr(domain), alts)
+				rawRes = daemonClients().CertdIssueInternal(pyStr(domain), alts)
 			default:
 				certAlts, _ := asList(orValue(eff.Value("cert_alt_names"), []any{}))
-				rawRes = CertdIssue(pyStr(domain), append(append([]any{}, alts...), certAlts...), keyTypes, strOrEmpty(eff.Value("dns_profile")), nil)
+				rawRes = daemonClients().CertdIssue(pyStr(domain), append(append([]any{}, alts...), certAlts...), keyTypes, strOrEmpty(eff.Value("dns_profile")), nil)
 			}
 			res := copyMap(rawRes)
 			if _, has := res.Get("source"); !has {

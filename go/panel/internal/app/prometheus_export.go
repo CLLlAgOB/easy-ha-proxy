@@ -134,7 +134,9 @@ func promStorage() (any, error) {
 	return m, nil
 }
 
-func promGuard() (any, error) { return guarddGetAny("/api/v1/guard/health", nil, 15*time.Second) }
+func promGuard() (any, error) {
+	return daemonClients().GuarddGetAny("/api/v1/guard/health", nil, 15*time.Second)
+}
 
 func promAlerts() (any, error) { return alertdGet("/api/v1/alerts/health", nil, 15*time.Second) }
 
@@ -152,7 +154,7 @@ func promCertificates() (any, error) {
 		}
 	}
 	days := newMap()
-	CertdStatusForDomains(domains).Each(func(domain, status any) {
+	daemonClients().CertdStatusForDomains(domains).Each(func(domain, status any) {
 		remaining := get(status, "haproxy_days_left")
 		if remaining == nil {
 			remaining = get(status, "le_days_left")
