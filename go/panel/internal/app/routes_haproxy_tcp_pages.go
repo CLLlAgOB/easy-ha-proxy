@@ -3,6 +3,7 @@ package app
 // Port of routes_haproxy_config.py: the TCP proxy list and editor pages.
 
 import (
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
@@ -22,7 +23,7 @@ func (a *App) registerTCPPages() {
 				if name == "" {
 					errMsg = "TCP proxy name is required for deletion"
 				} else {
-					ok, msg := a.Deps.DeleteTCPProxy(op, name)
+					ok, msg := a.Deps.forwardsService().DeleteTCPProxy(op, name)
 					c.RecordRequest("tcp_proxy.delete", AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg
@@ -68,10 +69,10 @@ func (a *App) registerTCPPages() {
 					obj := pycompat.NewMap("name", name, "bind_ip", bindIP, "bind_port", bindPort, "backend_host", backendHost,
 						"backend_port", backendPort, "balance", balance, "zero_trust", c.FormBool("zero_trust"), "ban_check", c.FormBool("ban_check"))
 					if setName != "" {
-						obj.Set(presetField, setName)
-						obj.Set(portField, backendPort)
+						obj.Set(backendsets.PresetField, setName)
+						obj.Set(backendsets.PortField, backendPort)
 					}
-					ok, msg, err := a.Deps.SaveTCPFromJSON(op, obj, "", nil)
+					ok, msg, err := a.Deps.forwardsService().SaveTCPFromJSON(op, obj, "", nil)
 					if err != nil {
 						return err
 					}
@@ -84,7 +85,7 @@ func (a *App) registerTCPPages() {
 				}
 			}
 		}
-		list, err := a.Deps.GetTCPProxiesList()
+		list, err := a.Deps.forwardsService().GetTCPProxiesList()
 		if err != nil {
 			return err
 		}
@@ -93,7 +94,7 @@ func (a *App) registerTCPPages() {
 	a.Handle("routes.haproxy_tcp_edit", func(c *Ctx) error {
 		name := c.Args["name"]
 		var errMsg, message any
-		list, err := a.Deps.GetTCPProxiesList()
+		list, err := a.Deps.forwardsService().GetTCPProxiesList()
 		if err != nil {
 			return err
 		}
@@ -115,7 +116,7 @@ func (a *App) registerTCPPages() {
 		if c.R.Method == http.MethodPost {
 			action := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("action"), "save")))
 			if action == "delete" {
-				ok, msg := a.Deps.DeleteTCPProxy(c.op(), name)
+				ok, msg := a.Deps.forwardsService().DeleteTCPProxy(c.op(), name)
 				c.RecordRequest("tcp_proxy.delete", AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				if ok {
 					return c.Redirect(c.URLFor("routes.haproxy_tcp_page"), 302)

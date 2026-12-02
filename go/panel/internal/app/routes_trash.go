@@ -55,8 +55,8 @@ func (deps *Deps) certdTrashItems() *pycompat.Map {
 		}
 		items = append(items, pycompat.NewMap("source", "certd", "id", pycompat.StrOrEmpty(item.Value("id")), "kind", pycompat.StrOrEmpty(item.Value("kind")),
 			"name", pycompat.StrOrEmpty(item.Value("name")), "detail", detail, "not_after", pycompat.OrValue(details.Value("not_after"), ""),
-			"deleted_at", pyIntOr0(pycompat.OrValue(item.Value("deleted_at"), int64(0))), "deleted_by", pycompat.StrOrEmpty(item.Value("deleted_by")),
-			"expires_at", pyIntOr0(pycompat.OrValue(item.Value("expires_at"), int64(0)))))
+			"deleted_at", pycompat.IntOrDefaultZero(pycompat.OrValue(item.Value("deleted_at"), int64(0))), "deleted_by", pycompat.StrOrEmpty(item.Value("deleted_by")),
+			"expires_at", pycompat.IntOrDefaultZero(pycompat.OrValue(item.Value("expires_at"), int64(0)))))
 	}
 	var keep any
 	if n, ok := payload.Value("keep_days").(int64); ok {
@@ -87,7 +87,7 @@ func (a *App) registerTrashRoutes() {
 		merged := append(append([]any{}, items...), certd.Value("items").([]any)...)
 		sort.SliceStable(merged, func(i, j int) bool {
 			a, b := merged[i].(*pycompat.Map), merged[j].(*pycompat.Map)
-			ad, bd := pyIntOr0(a.Value("deleted_at")), pyIntOr0(b.Value("deleted_at"))
+			ad, bd := pycompat.IntOrDefaultZero(a.Value("deleted_at")), pycompat.IntOrDefaultZero(b.Value("deleted_at"))
 			if ad != bd {
 				return ad > bd
 			}
@@ -244,7 +244,7 @@ func (a *App) registerTrashRoutes() {
 		if answer, err := a.Deps.clients.CertdDNS("trash/purge", pycompat.NewMap("all", true)); err != nil {
 			errs = append(errs, "certd unavailable: "+err.Error())
 		} else {
-			removed += pyIntOr0(pycompat.OrValue(answer.Value("removed"), int64(0)))
+			removed += pycompat.IntOrDefaultZero(pycompat.OrValue(answer.Value("removed"), int64(0)))
 			if !truthy(answer.Value("ok")) {
 				errs = append(errs, pyStr(pycompat.OrValue(answer.Value("error"), "certd refused")))
 			}

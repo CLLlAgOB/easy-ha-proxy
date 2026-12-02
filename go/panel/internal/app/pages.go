@@ -227,5 +227,4 @@ func (a *App) registerAll() {
 	a.registerSimpleMode()
 	a.registerSimpleProtection()
 	a.registerSimpleAccess()
-	a.Deps.trashRestorers["udp"] = a.Deps.RestoreUDPForward
 }

@@ -3,6 +3,7 @@ package app
 // Port of routes_backend_presets.py.
 
 import (
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
@@ -23,7 +24,7 @@ func (c *Ctx) formPreset() *pycompat.Map {
 	notes := c.FormList("server_note")
 	servers := []any{}
 	for i, host := range hosts {
-		if i >= maxServers+4 {
+		if i >= backendsets.MaxServers+4 {
 			break
 		}
 		role, weight, note := "primary", "", ""
@@ -95,7 +96,7 @@ func (a *App) registerBackendPresetRoutes() {
 			orig := strings.TrimSpace(c.QueryStr("edit"))
 			originalName = pycompat.NoneIfEmpty(orig)
 			if orig != "" {
-				if p := findPreset(presets, orig); p == nil {
+				if p := backendsets.Find(presets, orig); p == nil {
 					errMsg = fmt.Sprintf("Backend set %s was not found", pycompat.Repr(orig))
 					originalName = nil
 				} else {
@@ -116,6 +117,6 @@ func (a *App) registerBackendPresetRoutes() {
 			presetList[i] = p
 		}
 		return c.Render("backend_presets.html", map[string]any{"presets": presetList, "used": used, "error": errMsg,
-			"form_preset": formPreset, "original_name": originalName, "revision": revision, "max_servers": int64(maxServers)})
+			"form_preset": formPreset, "original_name": originalName, "revision": revision, "max_servers": int64(backendsets.MaxServers)})
 	})
 }

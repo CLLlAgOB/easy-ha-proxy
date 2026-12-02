@@ -68,10 +68,10 @@ func (a *App) registerSimpleMode() {
 			return nil, err
 		}
 		others := map[string]any{"tcp": 0, "udp": 0, "service": 0}
-		if list, err := a.Deps.GetTCPProxiesList(); err == nil {
+		if list, err := a.Deps.forwardsService().GetTCPProxiesList(); err == nil {
 			others["tcp"] = len(list)
 		}
-		if list, err := a.Deps.GetUDPForwardsList(); err == nil {
+		if list, err := a.Deps.forwardsService().GetUDPForwardsList(); err == nil {
 			others["udp"] = len(list)
 		}
 		if _, all, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil {

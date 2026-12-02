@@ -137,7 +137,7 @@ func httpDate(t time.Time) string { return t.UTC().Format(http.TimeFormat) }
 
 func (c *Ctx) portalSend(f *os.File, item *pycompat.Map, done func()) error {
 	defer done()
-	size := pyIntOr0(item.Value("size"))
+	size := pycompat.IntOrDefaultZero(item.Value("size"))
 	h := c.W.Header()
 	h.Set("Content-Disposition", contentDisposition(pycompat.StrOrEmpty(item.Value("filename"))))
 	h.Set("Content-Length", strconv.FormatInt(size, 10))

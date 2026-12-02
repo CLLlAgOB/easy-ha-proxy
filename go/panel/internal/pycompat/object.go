@@ -23,3 +23,8 @@ func IntOrZero(v any) (int64, error) {
 func MissingAttribute(v any, attr string) error {
 	return fmt.Errorf("'%s' object has no attribute '%s'", TypeName(v), attr)
 }
+
+func IntOrDefaultZero(v any) int64 {
+	n, _ := Int(v)
+	return n
+}

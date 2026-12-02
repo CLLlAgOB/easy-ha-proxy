@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/forwards"
 	"easy-ha-proxy/panel/internal/pycompat"
 	websites "easy-ha-proxy/panel/internal/sites"
 	"os"
@@ -149,7 +150,7 @@ func newDeps(cfg *config.Config) *Deps {
 	deps.signInPending = deps.ConfigTransactionIsPending
 	deps.autheliaConfigView = deps.defaultAutheliaConfigView
 	deps.trashRestorers = map[string]func(*Op, *pycompat.Map, *pycompat.Map) (bool, string, *pycompat.Map){
-		"site": deps.restoreSite, "tcp": deps.RestoreTCPProxy, "udp": deps.RestoreUDPForward,
+		"site": deps.restoreSite, "tcp": deps.restoreTCP, "udp": deps.restoreUDP,
 	}
 	deps.initAccessPortal()
 	deps.initAutheliaACL()
@@ -161,9 +162,6 @@ func (deps *Deps) EnsureWhitelistFile() { deps.runtime.EnsureWhitelistFile() }
 
 func (deps *Deps) sitesService() *websites.Service {
 	return websites.New(websites.Config{
-		ApplyBackendSet: func(site, vars *pycompat.Map) error {
-			return ApplyPresetToSite(site, presetsFrom(vars))
-		},
 		Proxy: deps.haproxyService(), Clients: deps.clients, Trash: deps.trashStore(), MTLSDirectory: deps.mtlsDir,
 		PortalConflict: deps.signInPortalConflict, DiscardPortal: deps.accessPortalDiscard,
 		RestorePortal: deps.accessPortalRestore, RestoreTrashedPortal: deps.TrashRestoreAccessPage,
@@ -175,4 +173,16 @@ func (deps *Deps) sitesService() *websites.Service {
 
 func (deps *Deps) restoreSite(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
 	return deps.sitesService().RestoreSite(op, entry, extra)
+}
+
+func (deps *Deps) forwardsService() *forwards.Service {
+	return &forwards.Service{Proxy: deps.haproxyService(), Trash: deps.trashStore()}
+}
+
+func (deps *Deps) restoreTCP(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
+	return deps.forwardsService().RestoreTCPProxy(op, entry, extra)
+}
+
+func (deps *Deps) restoreUDP(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
+	return deps.forwardsService().RestoreUDPForward(op, entry, extra)
 }

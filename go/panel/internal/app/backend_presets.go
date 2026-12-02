@@ -3,56 +3,24 @@ package app
 // Port of backend_presets.py: named lists of backend addresses.
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
-	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
 const (
-	presetsKey  = "backend_presets"
-	presetField = "servers_preset"
-	portField   = "servers_preset_port"
-	idField     = "servers_preset_id"
-	noteMax     = 64
 	maxPresets  = 50
-	maxServers  = 16
 	followRetry = 60
 )
-
-var presetIDRe = regexp.MustCompile(`^[0-9a-f]{12}$`)
-
-// presetNameOK is NAME_RE = ^[^\W_][\w .-]{0,47}$ with Unicode \w.
-func presetNameOK(name string) bool {
-	rs := []rune(name)
-	if len(rs) == 0 || len(rs) > 48 {
-		return false
-	}
-	isWord := func(r rune) bool {
-		return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Nd, r)
-	}
-	if !isWord(rs[0]) || rs[0] == '_' {
-		return false
-	}
-	for _, r := range rs[1:] {
-		if !(isWord(r) || r == ' ' || r == '.' || r == '-') {
-			return false
-		}
-	}
-	return true
-}
 
 func dumpYAML(data any) (string, error) {
 	return pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true})
@@ -66,248 +34,12 @@ func dumpYAMLBestEffort(data any) string {
 	return out
 }
 
-func presetsFrom(varsData any) []*pycompat.Map {
-	raw, ok := pycompat.AsList(pycompat.Get(varsData, presetsKey))
-	if !ok {
-		return nil
-	}
-	var out []*pycompat.Map
-	for _, it := range raw {
-		if m, ok := pycompat.AsMap(it); ok && truthy(m.Value("name")) {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
 func (deps *Deps) loadPresets() ([]*pycompat.Map, error) {
 	v, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return nil, err
 	}
-	return presetsFrom(v), nil
-}
-
-func findPreset(presets []*pycompat.Map, name any) *pycompat.Map {
-	wanted := pycompat.OrStr(name)
-	for _, p := range presets {
-		if pyStr(p.Value("name")) == wanted {
-			return p
-		}
-	}
-	return nil
-}
-
-func effectivePresetID(p *pycompat.Map) string {
-	stored := pycompat.StrOrEmpty(p.Value("id"))
-	if presetIDRe.MatchString(stored) {
-		return stored
-	}
-	sum := sha256.Sum256([]byte("backend-set:" + pyStr(p.Value("name"))))
-	return hex.EncodeToString(sum[:])[:12]
-}
-
-func findPresetByID(presets []*pycompat.Map, id any) *pycompat.Map {
-	wanted := pycompat.OrStr(id)
-	if !presetIDRe.MatchString(wanted) {
-		return nil
-	}
-	for _, p := range presets {
-		if effectivePresetID(p) == wanted {
-			return p
-		}
-	}
-	return nil
-}
-
-func tokenHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-// NormalizePreset is normalize_preset.
-func NormalizePreset(raw any) (*pycompat.Map, error) {
-	m, ok := pycompat.AsMap(raw)
-	if !ok {
-		return nil, &ValueError{Msg: "Invalid backend set (expected an object)"}
-	}
-	name := pycompat.OrStr(m.Value("name"))
-	if !presetNameOK(name) {
-		return nil, &ValueError{Msg: "Backend set name: up to 48 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit"}
-	}
-	in, ok := pycompat.AsList(m.Value("servers"))
-	if !ok {
-		return nil, &ValueError{Msg: "A backend set needs a list of addresses"}
-	}
-	var servers []any
-	seen := map[string]bool{}
-	for i, it := range in {
-		index := i + 1
-		item, ok := pycompat.AsMap(it)
-		if !ok {
-			continue
-		}
-		hostText := pycompat.OrStr(item.Value("host"))
-		if hostText == "" {
-			continue
-		}
-		host, err := validation.ValidateHost(hostText, fmt.Sprintf("address %d", index))
-		if err != nil {
-			return nil, err
-		}
-		if seen[strings.ToLower(host)] {
-			return nil, validation.ValueErr("Address %s appears twice in the set", host)
-		}
-		seen[strings.ToLower(host)] = true
-		role := strings.ToLower(pycompat.OrStr(pycompat.OrValue(item.Value("role"), "primary")))
-		if role != "primary" && role != "backup" {
-			return nil, validation.ValueErr("Address %d: role must be primary or backup", index)
-		}
-		server := pycompat.NewMap("host", host, "role", role)
-		w := item.Value("weight")
-		if w != nil && w != "" {
-			n, err := pycompat.Int(w)
-			if err != nil || n < 1 || n > 256 {
-				return nil, validation.ValueErr("Address %d: weight must be a number from 1 to 256", index)
-			}
-			server.Set("weight", n)
-		}
-		note := pycompat.TruncateRunes(strings.Join(strings.Fields(pycompat.StrOrEmpty(item.Value("note"))), " "), noteMax)
-		if note != "" {
-			server.Set("note", note)
-		}
-		servers = append(servers, server)
-	}
-	if len(servers) == 0 {
-		return nil, &ValueError{Msg: "A backend set needs at least one address"}
-	}
-	if len(servers) > maxServers {
-		return nil, validation.ValueErr("A backend set holds at most %d addresses", maxServers)
-	}
-	hasPrimary := false
-	for _, s := range servers {
-		if s.(*pycompat.Map).Value("role") == "primary" {
-			hasPrimary = true
-		}
-	}
-	if !hasPrimary {
-		return nil, &ValueError{Msg: "A backend set needs at least one primary address"}
-	}
-	return pycompat.NewMap("name", name, "servers", servers), nil
-}
-
-func expandServers(preset *pycompat.Map, port int64, weights bool) []any {
-	var out []any
-	primary, backup := 0, 0
-	list, _ := pycompat.AsList(pycompat.OrValue(preset.Value("servers"), []any{}))
-	for _, s := range list {
-		server := s.(*pycompat.Map)
-		isBackup := server.Value("role") == "backup"
-		var name string
-		if isBackup {
-			backup++
-			name = fmt.Sprintf("backup%d", backup)
-		} else {
-			primary++
-			name = fmt.Sprintf("srv%d", primary)
-		}
-		entry := pycompat.NewMap("name", name, "host", server.Value("host"), "port", port)
-		if isBackup {
-			entry.Set("backup", true)
-		}
-		if weights && truthy(server.Value("weight")) {
-			entry.Set("weight", server.Value("weight"))
-		}
-		out = append(out, entry)
-	}
-	if out == nil {
-		out = []any{}
-	}
-	return out
-}
-
-func presetReference(entry *pycompat.Map, presets []*pycompat.Map) (*pycompat.Map, error) {
-	name := pycompat.OrStr(entry.Value(presetField))
-	if name == "" {
-		for _, f := range []string{presetField, portField, idField} {
-			entry.Delete(f)
-		}
-		return nil, nil
-	}
-	p := findPreset(presets, name)
-	if p == nil {
-		p = findPresetByID(presets, entry.Value(idField))
-	}
-	if p == nil {
-		return nil, validation.ValueErr("Backend set %s does not exist", pycompat.Repr(name))
-	}
-	entry.Set(presetField, p.Value("name"))
-	return p, nil
-}
-
-// ApplyPresetToSite is apply_to_site.
-func ApplyPresetToSite(entry *pycompat.Map, presets []*pycompat.Map) error {
-	p, err := presetReference(entry, presets)
-	if err != nil || p == nil {
-		return err
-	}
-	port, err := validation.ValidatePort(entry.Value(portField), "backend set port")
-	if err != nil {
-		return err
-	}
-	entry.Set(portField, port)
-	entry.Set("servers", expandServers(p, port, true))
-	entry.Delete("backend_ip")
-	entry.Delete("backend_port")
-	return nil
-}
-
-// ApplyPresetToTCP is apply_to_tcp.
-func ApplyPresetToTCP(entry *pycompat.Map, presets []*pycompat.Map) error {
-	p, err := presetReference(entry, presets)
-	if err != nil || p == nil {
-		return err
-	}
-	port, err := validation.ValidatePort(entry.Value(portField), "backend set port")
-	if err != nil {
-		return err
-	}
-	entry.Set(portField, port)
-	entry.Set("servers", expandServers(p, port, false))
-	entry.Delete("backend_host")
-	entry.Delete("backend_port")
-	return nil
-}
-
-// ApplyPresetToUDP is apply_to_udp.
-func ApplyPresetToUDP(entry *pycompat.Map, presets []*pycompat.Map) error {
-	p, err := presetReference(entry, presets)
-	entry.Delete(portField)
-	if err != nil || p == nil {
-		return err
-	}
-	entry.Set(idField, effectivePresetID(p))
-	list, _ := pycompat.AsList(pycompat.OrValue(p.Value("servers"), []any{}))
-	primary, backup := "", ""
-	for _, s := range list {
-		sm := s.(*pycompat.Map)
-		if sm.Value("role") != "backup" && primary == "" {
-			primary = pyStr(sm.Value("host"))
-		}
-		if sm.Value("role") == "backup" && backup == "" {
-			backup = pyStr(sm.Value("host"))
-		}
-	}
-	entry.Set("backend_host", primary)
-	if backup != "" {
-		entry.Set("backup_host", backup)
-	} else {
-		for _, f := range []string{"backup_host", "backup_port", "health_check", "health_port"} {
-			entry.Delete(f)
-		}
-	}
-	return nil
+	return backendsets.FromVars(v), nil
 }
 
 func dictItems(v any) []*pycompat.Map {
@@ -371,12 +103,12 @@ func (deps *Deps) PresetUsage(websites, tcp, udp *pycompat.Map, presets []*pycom
 		entries []*pycompat.Map
 	}{{"site", sitesOf(websites)}, {"tcp", tcpOf(tcp)}, {"udp", udpOf(udp)}} {
 		for _, e := range group.entries {
-			name := pycompat.OrStr(e.Value(presetField))
+			name := pycompat.OrStr(e.Value(backendsets.PresetField))
 			if name == "" {
 				continue
 			}
 			if group.kind == "udp" {
-				if p := findPresetByID(presets, e.Value(idField)); p != nil {
+				if p := backendsets.FindByID(presets, e.Value(backendsets.IDField)); p != nil {
 					name = pyStr(p.Value("name"))
 				}
 			}
@@ -390,9 +122,9 @@ func (deps *Deps) PresetUsage(websites, tcp, udp *pycompat.Map, presets []*pycom
 func repoint(entries []*pycompat.Map, old, newName string) []*pycompat.Map {
 	var touched []*pycompat.Map
 	for _, e := range entries {
-		name := pycompat.OrStr(e.Value(presetField))
+		name := pycompat.OrStr(e.Value(backendsets.PresetField))
 		if old != "" && name == old {
-			e.Set(presetField, newName)
+			e.Set(backendsets.PresetField, newName)
 			touched = append(touched, e)
 		} else if name == newName {
 			touched = append(touched, e)
@@ -404,13 +136,13 @@ func repoint(entries []*pycompat.Map, old, newName string) []*pycompat.Map {
 func repointUDP(forwards []*pycompat.Map, old string, preset *pycompat.Map) []*pycompat.Map {
 	var touched []*pycompat.Map
 	for _, f := range forwards {
-		name := pycompat.OrStr(f.Value(presetField))
+		name := pycompat.OrStr(f.Value(backendsets.PresetField))
 		if name == "" {
 			continue
 		}
-		sameID := validation.PyEqual(f.Value(idField), effectivePresetID(preset))
+		sameID := validation.PyEqual(f.Value(backendsets.IDField), backendsets.EffectiveID(preset))
 		if sameID || name == pyStr(preset.Value("name")) || (old != "" && name == old) {
-			f.Set(presetField, preset.Value("name"))
+			f.Set(backendsets.PresetField, preset.Value("name"))
 			touched = append(touched, f)
 		}
 	}
@@ -425,7 +157,7 @@ func (deps *Deps) expandUDP(data *pycompat.Map, touched []*pycompat.Map, presets
 	normalized := []any{}
 	for _, f := range udpOf(data) {
 		if isTouched[f] {
-			ok, msg, clean := deps.normalizeUDPEntry(f, presets, true)
+			ok, msg, clean := deps.forwardsService().NormalizeUDPEntry(f, presets, true)
 			if !ok || clean == nil {
 				return nil, validation.ValueErr("UDP forward %s: %s", pyStr(f.Value("name")), msg)
 			}
@@ -483,7 +215,7 @@ func putBack(snaps []fileSnapshot) []string {
 
 // SavePreset is save_preset.
 func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision string) (bool, string) {
-	preset, err := NormalizePreset(raw)
+	preset, err := backendsets.Normalize(raw)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -500,7 +232,7 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 	if err != nil {
 		return false, err.Error()
 	}
-	presets := presetsFrom(varsData)
+	presets := backendsets.FromVars(varsData)
 	if original != "" {
 		index := -1
 		for i, p := range presets {
@@ -515,21 +247,21 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 		if err := haproxy.CheckEntryRevision(presets[index], expectedRevision, "This backend set"); err != nil {
 			return false, err.Error()
 		}
-		if pyStr(preset.Value("name")) != original && findPreset(presets, preset.Value("name")) != nil {
+		if pyStr(preset.Value("name")) != original && backendsets.Find(presets, preset.Value("name")) != nil {
 			return false, fmt.Sprintf("Backend set %s already exists", pycompat.Repr(preset.Value("name")))
 		}
-		withID := pycompat.NewMap("id", effectivePresetID(presets[index]))
+		withID := pycompat.NewMap("id", backendsets.EffectiveID(presets[index]))
 		preset.Each(func(k, v any) { withID.Set(k, v) })
 		preset = withID
 		presets[index] = preset
 	} else {
-		if findPreset(presets, preset.Value("name")) != nil {
+		if backendsets.Find(presets, preset.Value("name")) != nil {
 			return false, fmt.Sprintf("Backend set %s already exists", pycompat.Repr(preset.Value("name")))
 		}
 		if len(presets) >= maxPresets {
 			return false, fmt.Sprintf("At most %d backend sets", maxPresets)
 		}
-		withID := pycompat.NewMap("id", tokenHex(6))
+		withID := pycompat.NewMap("id", backendsets.TokenHex(6))
 		preset.Each(func(k, v any) { withID.Set(k, v) })
 		preset = withID
 		presets = append(presets, preset)
@@ -538,7 +270,7 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 	for i, p := range presets {
 		presetList[i] = p
 	}
-	varsData.Set(presetsKey, presetList)
+	varsData.Set(backendsets.Key, presetList)
 	websites, err := haproxy.LoadYAML(deps.WebsitesYAML)
 	if err != nil {
 		return false, err.Error()
@@ -558,12 +290,12 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 	var newUDP *pycompat.Map
 	checkErr := func() error {
 		for _, s := range sites {
-			if err := ApplyPresetToSite(s, presets); err != nil {
+			if err := backendsets.ApplyToSite(s, presets); err != nil {
 				return err
 			}
 		}
 		for _, p := range proxies {
-			if err := ApplyPresetToTCP(p, presets); err != nil {
+			if err := backendsets.ApplyToTCP(p, presets); err != nil {
 				return err
 			}
 		}
@@ -618,7 +350,7 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 		}
 	}
 	if newUDP != nil {
-		ok, msg := deps.writeAndApplyUDP(newUDP)
+		ok, msg := deps.forwardsService().WriteAndApplyUDP(newUDP)
 		if !ok {
 			failed := putBack(before)
 			if len(failed) > 0 {
@@ -655,28 +387,28 @@ func (deps *Deps) ReconcileUDP(op *Op) (bool, int, string, error) {
 	var touched []*pycompat.Map
 	dropped := 0
 	for _, f := range udpOf(data) {
-		name := pycompat.OrStr(f.Value(presetField))
+		name := pycompat.OrStr(f.Value(backendsets.PresetField))
 		if name == "" {
 			continue
 		}
-		p := findPresetByID(presets, f.Value(idField))
+		p := backendsets.FindByID(presets, f.Value(backendsets.IDField))
 		if p == nil {
-			p = findPreset(presets, name)
+			p = backendsets.Find(presets, name)
 		}
 		if p == nil {
-			f.Delete(presetField)
-			f.Delete(idField)
+			f.Delete(backendsets.PresetField)
+			f.Delete(backendsets.IDField)
 			dropped++
 			continue
 		}
-		keys := []string{presetField, idField, "backend_host", "backup_host"}
+		keys := []string{backendsets.PresetField, backendsets.IDField, "backend_host", "backup_host"}
 		before := make([]any, len(keys))
 		for i, k := range keys {
 			before[i] = f.Value(k)
 		}
 		candidate := pycompat.CopyMap(f)
-		candidate.Set(presetField, p.Value("name"))
-		if err := ApplyPresetToUDP(candidate, presets); err != nil {
+		candidate.Set(backendsets.PresetField, p.Value("name"))
+		if err := backendsets.ApplyToUDP(candidate, presets); err != nil {
 			return false, 0, "", err
 		}
 		changed := false
@@ -686,7 +418,7 @@ func (deps *Deps) ReconcileUDP(op *Op) (bool, int, string, error) {
 			}
 		}
 		if changed {
-			f.Set(presetField, p.Value("name"))
+			f.Set(backendsets.PresetField, p.Value("name"))
 			touched = append(touched, f)
 		}
 	}
@@ -697,7 +429,7 @@ func (deps *Deps) ReconcileUDP(op *Op) (bool, int, string, error) {
 	if err != nil {
 		return false, 0, err.Error(), nil
 	}
-	ok, msg := deps.writeAndApplyUDP(newUDP)
+	ok, msg := deps.forwardsService().WriteAndApplyUDP(newUDP)
 	return ok, len(touched) + dropped, msg, nil
 }
 
@@ -749,7 +481,7 @@ func (deps *Deps) markBackendSets(op *Op, where string) {
 	state.Set("where", where)
 	state.Set("since", since)
 	state.Set("next", int64(0))
-	state.Set("token", tokenHex(8))
+	state.Set("token", backendsets.TokenHex(8))
 	if err := deps.writeFollow(state); err != nil {
 		log.Printf("Could not record a pending UDP reconciliation after %s: %v", where, err)
 	}
@@ -867,8 +599,8 @@ func (deps *Deps) DeletePreset(op *Op, name string) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	presets := presetsFrom(varsData)
-	if findPreset(presets, name) == nil {
+	presets := backendsets.FromVars(varsData)
+	if backendsets.Find(presets, name) == nil {
 		return false, fmt.Sprintf("Backend set %s was not found", pycompat.Repr(name))
 	}
 	usage, err := deps.PresetUsage(nil, nil, nil, presets, true)
@@ -893,9 +625,9 @@ func (deps *Deps) DeletePreset(op *Op, name string) (bool, string) {
 		}
 	}
 	if len(kept) == 0 {
-		varsData.Delete(presetsKey)
+		varsData.Delete(backendsets.Key)
 	} else {
-		varsData.Set(presetsKey, kept)
+		varsData.Set(backendsets.Key, kept)
 	}
 	dumped, err := dumpYAML(varsData)
 	if err != nil {

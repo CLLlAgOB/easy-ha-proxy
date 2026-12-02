@@ -4,6 +4,7 @@ package app
 // the Let's Encrypt account email.
 
 import (
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
@@ -83,12 +84,12 @@ func (a *App) registerSitesPage() {
 				setName := c.FormStrip("servers_preset")
 				var setExtra *pycompat.Map
 				if setName != "" && siteType != "gate" {
-					setExtra = pycompat.NewMap(presetField, setName, portField, portStr)
+					setExtra = pycompat.NewMap(backendsets.PresetField, setName, backendsets.PortField, portStr)
 					presets, err := a.Deps.loadPresets()
 					if err != nil {
 						return err
 					}
-					if err := ApplyPresetToSite(setExtra, presets); err != nil {
+					if err := backendsets.ApplyToSite(setExtra, presets); err != nil {
 						errMsg = err.Error()
 					} else {
 						servers := setExtra.Value("servers").([]any)

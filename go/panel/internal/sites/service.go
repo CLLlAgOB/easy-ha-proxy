@@ -3,6 +3,7 @@ package sites
 // Port of services_haproxy_sites.py: websites.yml editing.
 
 import (
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
@@ -21,7 +22,6 @@ import (
 )
 
 type Config struct {
-	ApplyBackendSet      func(site, vars *pycompat.Map) error
 	Proxy                *haproxy.Service
 	Clients              daemon.Clients
 	Trash                trash.Store
@@ -879,7 +879,7 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 	if err != nil {
 		return false, "", err
 	}
-	if err := service.config.ApplyBackendSet(out, cv); err != nil {
+	if err := backendsets.ApplyToSite(out, backendsets.FromVars(cv)); err != nil {
 		return false, err.Error(), nil
 	}
 	var cleaned []any
