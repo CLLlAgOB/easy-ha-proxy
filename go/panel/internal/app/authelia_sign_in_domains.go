@@ -382,7 +382,14 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 		list, _ := asList(vars.Value("authelia_extra_domains"))
 		list = append(append([]any{}, list...), want.entry())
 		vars.Set("authelia_extra_domains", list)
-		if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumpYAMLWide(vars), "authelia_extra_domains"); !ok {
+		dumped, err := dumpYAMLWide(vars)
+		if err != nil {
+			if changedAuthelia {
+				autheliaSetCookies(previous)
+			}
+			return false, signInErrVarsWrite + " " + err.Error(), nil
+		}
+		if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumped, "authelia_extra_domains"); !ok {
 			if changedAuthelia {
 				autheliaSetCookies(previous)
 			}
@@ -401,7 +408,9 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 		}
 		if !found {
 			rules = append(append([]any{}, rules...), newMap("domain", want.Portal, "policy", "one_factor", "resources", []any{signInPortalResource}))
-			if ok, _ := autheliaSaveRulesFromYAML(op, dumpYAML(rules)); ok {
+			if dumped, err := dumpYAML(rules); err != nil {
+				notes = append(notes, signInMsgRuleFailed)
+			} else if ok, _ := autheliaSaveRulesFromYAML(op, dumped); ok {
 				changedAuthelia = true
 			} else {
 				notes = append(notes, signInMsgRuleFailed)
@@ -516,7 +525,14 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 	} else {
 		vars.Set("authelia_extra_domains", kept)
 	}
-	if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumpYAMLWide(vars), "authelia_extra_domains"); !ok {
+	dumped, err := dumpYAMLWide(vars)
+	if err != nil {
+		if changedAuthelia {
+			autheliaSetCookies(cookies)
+		}
+		return false, signInErrVarsWrite + " " + err.Error(), nil
+	}
+	if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumped, "authelia_extra_domains"); !ok {
 		if changedAuthelia {
 			autheliaSetCookies(cookies)
 		}
@@ -532,8 +548,10 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 			keptRules = append(keptRules, r)
 		}
 		if len(keptRules) != len(rules) {
-			if ok, _ := autheliaSaveRulesFromYAML(op, dumpYAML(keptRules)); ok {
-				changedAuthelia = true
+			if dumped, err := dumpYAML(keptRules); err == nil {
+				if ok, _ := autheliaSaveRulesFromYAML(op, dumped); ok {
+					changedAuthelia = true
+				}
 			}
 		}
 	}

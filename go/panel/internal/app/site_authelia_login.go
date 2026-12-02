@@ -370,7 +370,11 @@ func saveAutheliaRulesAndRestart(op *Op, rules []any, done string) string {
 	if autheliaSaveRulesFromYAML == nil || autheliaConfigdRequest == nil {
 		return "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable."
 	}
-	if ok, msg := autheliaSaveRulesFromYAML(op, dumpYAML(rules)); !ok {
+	dumped, err := dumpYAML(rules)
+	if err != nil {
+		return "The site's Authelia access rule could not be changed: " + err.Error()
+	}
+	if ok, msg := autheliaSaveRulesFromYAML(op, dumped); !ok {
 		return "The site's Authelia access rule could not be changed: " + msg
 	}
 	restart, err := autheliaConfigdRequest(newMap("action", "restart"))

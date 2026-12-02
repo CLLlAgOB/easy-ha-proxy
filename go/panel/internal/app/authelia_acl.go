@@ -113,7 +113,7 @@ func LoadRulesYAML() (string, error) {
 		return s, nil
 	}
 	if l, ok := asList(resp.Value("rules")); ok {
-		return dumpYAML(l), nil
+		return dumpYAML(l)
 	}
 	return "", fmt.Errorf("invalid rules response from authelia-configd")
 }
@@ -483,7 +483,7 @@ func backendRuleToUI(rule *Map, sourceIndex int) *Map {
 	return newMap("domains", strings.TrimSpace(normalizeRuleDomain(rule)), "policy", policy,
 		"groups", strings.Join(groups, ", "), "users", strings.Join(users, ", "),
 		"flag_authenticated", auth, "flag_anonymous", anon, "resources", res, "source_index", src,
-		"advanced", !ruleIsEditable(rule), "original_yaml", dumpYAML(rule))
+		"advanced", !ruleIsEditable(rule), "original_yaml", dumpYAMLBestEffort(rule))
 }
 
 func emptyUIRule() *Map {
@@ -676,7 +676,7 @@ func restoreRuleMetadata(ui []*Map, original []any) error {
 		}
 		if orig != nil {
 			u.Set("advanced", !ruleIsEditable(orig))
-			u.Set("original_yaml", dumpYAML(orig))
+			u.Set("original_yaml", dumpYAMLBestEffort(orig))
 		}
 	}
 	return nil
@@ -817,7 +817,11 @@ func (a *App) registerAutheliaACL() {
 				}
 				return render(ui, &active)
 			}
-			ok, msg := SaveRulesFromYAML(dumpYAML(backend), rulesRevision(original), true)
+			dumped, err := dumpYAML(backend)
+			if err != nil {
+				return err
+			}
+			ok, msg := SaveRulesFromYAML(dumped, rulesRevision(original), true)
 			cat := "danger"
 			if ok {
 				cat = "success"

@@ -66,7 +66,11 @@ func portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
 		return false, nil
 	}
 	site.Set("access_portal_enabled", enabled)
-	if ok, message := UpdateYAMLFile(op, "websites", dumpYAML(data)); !ok {
+	dumped, err := dumpYAML(data)
+	if err != nil {
+		return false, &ValueError{err.Error()}
+	}
+	if ok, message := UpdateYAMLFile(op, "websites", dumped); !ok {
 		return false, &ValueError{message}
 	}
 	return true, nil

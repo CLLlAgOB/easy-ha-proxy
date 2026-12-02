@@ -51,10 +51,14 @@ func presetNameOK(name string) bool {
 	return true
 }
 
-func dumpYAML(data any) string {
-	out, err := pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true})
+func dumpYAML(data any) (string, error) {
+	return pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true})
+}
+
+func dumpYAMLBestEffort(data any) string {
+	out, err := dumpYAML(data)
 	if err != nil {
-		panic(err)
+		return ""
 	}
 	return out
 }
@@ -597,7 +601,11 @@ func SavePreset(op *Op, raw any, originalName, expectedRevision string) (bool, s
 		writes = append(writes, write{"tcp", tcp})
 	}
 	for _, w := range writes {
-		ok, msg := UpdateYAMLFile(op, w.kind, dumpYAML(w.data))
+		dumped, err := dumpYAML(w.data)
+		if err != nil {
+			return false, "Failed to serialize YAML: " + err.Error()
+		}
+		ok, msg := UpdateYAMLFile(op, w.kind, dumped)
 		if !ok {
 			failed := putBack(before)
 			if len(failed) > 0 {
@@ -886,5 +894,9 @@ func DeletePreset(op *Op, name string) (bool, string) {
 	} else {
 		varsData.Set(presetsKey, kept)
 	}
-	return UpdateYAMLFile(op, "vars", dumpYAML(varsData))
+	dumped, err := dumpYAML(varsData)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
+	return UpdateYAMLFile(op, "vars", dumped)
 }

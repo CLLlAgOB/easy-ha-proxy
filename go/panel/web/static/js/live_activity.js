@@ -405,43 +405,100 @@
       : "";
   }
 
-  function pathLink(path) {
-    return `<button type="button" class="la-link la-mono la-path" data-filter-q="${esc(path)}" title="${esc(path)} \u2014 ${esc(t("Only this path"))}">${esc(path)}</button>`;
+  function tdText(text, className) {
+    const td = document.createElement("td");
+    if (className) td.className = className;
+    td.textContent = text;
+    return td;
+  }
+
+  function tdNum(value) {
+    return tdText(number(value), "la-num");
+  }
+
+  function hostLinkNode(host) {
+    if (!host) return document.createTextNode("—");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "la-link la-mono";
+    btn.dataset.filterHost = String(host);
+    btn.textContent = String(host);
+    return btn;
+  }
+
+  function pathLinkNode(path) {
+    const text = String(path || "");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "la-link la-mono la-path";
+    btn.dataset.filterQ = text;
+    btn.title = `${text} \u2014 ${t("Only this path")}`;
+    btn.textContent = text;
+    return btn;
+  }
+
+  function appendCountryNodes(parent, code) {
+    const flagMarkup = flag(code);
+    if (flagMarkup) {
+      const tpl = document.createElement("template");
+      tpl.innerHTML = flagMarkup;
+      parent.appendChild(tpl.content);
+    }
+    parent.appendChild(document.createTextNode(" "));
+    const sub = document.createElement("span");
+    sub.className = "la-sub";
+    sub.textContent = String(code || "");
+    parent.appendChild(sub);
   }
 
   function renderPaths(data) {
     const rows = data.paths || [];
     byId("la-paths-empty").hidden = rows.length > 0;
-    byId("la-paths-body").innerHTML = rows.map((row) => `
-      <tr>
-        <td>${hostLink(row.host)}</td>
-        <td>${pathLink(row.path)}</td>
-        <td class="la-num">${number(row.requests)}</td>
-        <td class="la-num">${number(row.client_errors)}</td>
-        <td class="la-num">${number(row.server_errors)}</td>
-        <td class="la-num">${number(row.blocked)}</td>
-      </tr>`).join("");
+    const pathsFrag = document.createDocumentFragment();
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      const hostTd = document.createElement("td");
+      hostTd.appendChild(hostLinkNode(row.host));
+      const pathTd = document.createElement("td");
+      pathTd.appendChild(pathLinkNode(row.path));
+      tr.append(hostTd, pathTd, tdNum(row.requests), tdNum(row.client_errors), tdNum(row.server_errors), tdNum(row.blocked));
+      pathsFrag.appendChild(tr);
+    });
+    byId("la-paths-body").replaceChildren(pathsFrag);
+
     const missing = data.not_found || [];
     byId("la-not-found-empty").hidden = missing.length > 0;
-    byId("la-not-found-body").innerHTML = missing.map((row) => `
-      <tr>
-        <td>${hostLink(row.host)}</td>
-        <td>${pathLink(row.path)}</td>
-        <td class="la-num">${number(row.not_found)}</td>
-        <td class="la-num">${number(row.requests)}</td>
-      </tr>`).join("");
+    const missingFrag = document.createDocumentFragment();
+    missing.forEach((row) => {
+      const tr = document.createElement("tr");
+      const hostTd = document.createElement("td");
+      hostTd.appendChild(hostLinkNode(row.host));
+      const pathTd = document.createElement("td");
+      pathTd.appendChild(pathLinkNode(row.path));
+      tr.append(hostTd, pathTd, tdNum(row.not_found), tdNum(row.requests));
+      missingFrag.appendChild(tr);
+    });
+    byId("la-not-found-body").replaceChildren(missingFrag);
   }
 
   function renderAgents(data) {
     const rows = data.agents || [];
     byId("la-agents-empty").hidden = rows.length > 0;
-    byId("la-agents-body").innerHTML = rows.map((row) => `
-      <tr>
-        <td><button type="button" class="la-link la-mono la-agent" data-filter-agent="${esc(row.agent)}" title="${esc(t("Only this client"))}">${esc(row.agent)}</button></td>
-        <td class="la-num">${number(row.requests)}</td>
-        <td class="la-num">${number(row.addresses)}</td>
-        <td class="la-num">${number(row.blocked)}</td>
-      </tr>`).join("");
+    const frag = document.createDocumentFragment();
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      const agentTd = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "la-link la-mono la-agent";
+      btn.dataset.filterAgent = String(row.agent || "");
+      btn.title = t("Only this client");
+      btn.textContent = String(row.agent || "");
+      agentTd.appendChild(btn);
+      tr.append(agentTd, tdNum(row.requests), tdNum(row.addresses), tdNum(row.blocked));
+      frag.appendChild(tr);
+    });
+    byId("la-agents-body").replaceChildren(frag);
   }
 
   // One request, opened: where its time went, how it ended, and the way to
@@ -543,15 +600,38 @@
     const rows = decisions.rows;
     byId("la-decisions-empty").hidden = rows.length > 0;
     byId("la-decisions-more").hidden = !decisions.next;
-    byId("la-decisions-body").innerHTML = rows.map((row) => `
-      <tr>
-        <td class="la-mono">${esc(row.when)}</td>
-        <td><a class="la-link la-mono" href="/ip/${encodeURIComponent(row.ip)}">${esc(row.ip)}</a> ${countryCell(row.country)}</td>
-        <td>${esc(t(row.label))}${row.outcome ? ` <span class="la-sub">${esc(t(row.outcome))}</span>` : ""}</td>
-        <td class="la-num">${esc(row.code || "—")}</td>
-        <td class="la-mono">${esc(row.until || "—")}</td>
-        <td>${esc(core.decisionWhy(row, t) || "—")}</td>
-      </tr>`).join("");
+    const frag = document.createDocumentFragment();
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      tr.appendChild(tdText(String(row.when || ""), "la-mono"));
+
+      const ipTd = document.createElement("td");
+      const ipAnchor = document.createElement("a");
+      ipAnchor.className = "la-link la-mono";
+      ipAnchor.href = `/ip/${encodeURIComponent(row.ip)}`;
+      ipAnchor.textContent = String(row.ip || "");
+      ipTd.appendChild(ipAnchor);
+      ipTd.appendChild(document.createTextNode(" "));
+      appendCountryNodes(ipTd, row.country);
+      tr.appendChild(ipTd);
+
+      const labelTd = document.createElement("td");
+      labelTd.appendChild(document.createTextNode(t(row.label)));
+      if (row.outcome) {
+        labelTd.appendChild(document.createTextNode(" "));
+        const sub = document.createElement("span");
+        sub.className = "la-sub";
+        sub.textContent = t(row.outcome);
+        labelTd.appendChild(sub);
+      }
+      tr.appendChild(labelTd);
+
+      tr.appendChild(tdText(String(row.code || "—"), "la-num"));
+      tr.appendChild(tdText(String(row.until || "—"), "la-mono"));
+      tr.appendChild(tdText(String(core.decisionWhy(row, t) || "—")));
+      frag.appendChild(tr);
+    });
+    byId("la-decisions-body").replaceChildren(frag);
   }
 
   // The first page again, when the tab is open and nobody paged back.
@@ -565,9 +645,18 @@
     const select = byId(id);
     const current = select.value;
     // A choice that is no longer in the data stays selectable (selectValues).
-    const options = [`<option value="">${esc(t(label))}</option>`]
-      .concat(core.selectValues(values, current).map((value) => `<option value="${esc(value)}">${esc(value)}</option>`));
-    select.innerHTML = options.join("");
+    const frag = document.createDocumentFragment();
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = t(label);
+    frag.appendChild(blank);
+    core.selectValues(values, current).forEach((value) => {
+      const opt = document.createElement("option");
+      opt.value = String(value);
+      opt.textContent = String(value);
+      frag.appendChild(opt);
+    });
+    select.replaceChildren(frag);
     select.value = current;
   }
 

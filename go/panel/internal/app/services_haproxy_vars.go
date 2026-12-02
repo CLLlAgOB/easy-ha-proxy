@@ -535,12 +535,8 @@ func saveWithRevision(op *Op, content []byte, expected any, clientIP ...string) 
 	return newMap("ok", true, "message", "vars.yml was saved. Validate and apply the pending configuration.", "revision", varsRevision(content), "vars_yaml", string(content)), nil
 }
 
-func dumpYAMLWide(data any) string {
-	out, err := pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true, Width: 1000})
-	if err != nil {
-		panic(err)
-	}
-	return out
+func dumpYAMLWide(data any) (string, error) {
+	return pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true, Width: 1000})
 }
 
 // SaveGuidedVars is save_guided_vars.
@@ -602,7 +598,11 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 			return newMap("ok", false, "error", err.Error(), "field_errors", newMap("admin_allowed_ips", err.Error()), "revision", rev), nil
 		}
 	}
-	result, err := saveWithRevision(op, []byte(dumpYAMLWide(data)), expected)
+	dumped, err := dumpYAMLWide(data)
+	if err != nil {
+		return nil, err
+	}
+	result, err := saveWithRevision(op, []byte(dumped), expected)
 	if err != nil {
 		return nil, err
 	}
@@ -657,7 +657,11 @@ func SaveACMEEmail(op *Op, email any, expected any) (*Map, error) {
 		return newMap("ok", true, "unchanged", true, "message", "The Let's Encrypt email is already up to date", "email", text, "revision", rev), nil
 	}
 	data.Set("certbot_email", text)
-	result, err := saveWithRevision(op, []byte(dumpYAMLWide(data)), expected)
+	dumped, err := dumpYAMLWide(data)
+	if err != nil {
+		return nil, err
+	}
+	result, err := saveWithRevision(op, []byte(dumped), expected)
 	if err != nil {
 		return nil, err
 	}

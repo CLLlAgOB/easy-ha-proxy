@@ -212,7 +212,11 @@ func SaveTCPFromJSON(op *Op, tcp any, originalName string, expectedRevision any)
 		proxies = append(proxies, out)
 	}
 	data.Set("tcp_proxies", proxies)
-	ok, msg = UpdateYAMLFile(op, "tcp", dumpYAML(data))
+	dumped, dumpErr := dumpYAML(data)
+	if dumpErr != nil {
+		return false, "Failed to serialize YAML: " + dumpErr.Error(), nil
+	}
+	ok, msg = UpdateYAMLFile(op, "tcp", dumped)
 	return ok, msg, nil
 }
 
@@ -244,7 +248,10 @@ func DeleteTCPProxy(op *Op, name string) (bool, string) {
 		return false, fmt.Sprintf("TCP proxy with name=%s not found", pyRepr(name))
 	}
 	data.Set("tcp_proxies", newList)
-	content := dumpYAML(data)
+	content, err := dumpYAML(data)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
 	kept, err := TrashKeep(op, "tcp", name, removed, nil)
 	if err != nil {
 		return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
@@ -301,7 +308,11 @@ func RestoreTCPProxy(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
 	}
 	proxies = append(proxies, entry)
 	data.Set("tcp_proxies", proxies)
-	ok, msg := UpdateYAMLFile(op, "tcp", dumpYAML(data))
+	dumped, dumpErr := dumpYAML(data)
+	if dumpErr != nil {
+		return false, "Failed to serialize YAML: " + dumpErr.Error(), pyyaml.NewMap()
+	}
+	ok, msg := UpdateYAMLFile(op, "tcp", dumped)
 	return ok, msg, pyyaml.NewMap()
 }
 

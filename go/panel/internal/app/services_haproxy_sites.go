@@ -394,7 +394,11 @@ func AddSiteMinimal(op *Op, name, domain, backendIP string, backendPort any, ext
 		sites = append(sites, gate)
 		data.Set("sites", sites)
 		setDeletedSiteCertificateState(data, gate, false)
-		ok, msg := UpdateYAMLFile(op, "websites", dumpYAML(data))
+		dumped, err := dumpYAML(data)
+		if err != nil {
+			return false, "Failed to serialize YAML: " + err.Error()
+		}
+		ok, msg := UpdateYAMLFile(op, "websites", dumped)
 		if ok {
 			ruleOK, ruleMsg := ensureAccessGateAutheliaRule(op, []string{domain})
 			return true, withGateRuleOutcome(msg, domain, ruleOK, ruleMsg)
@@ -437,7 +441,11 @@ func AddSiteMinimal(op *Op, name, domain, backendIP string, backendPort any, ext
 	sites = append(sites, site)
 	data.Set("sites", sites)
 	setDeletedSiteCertificateState(data, site, false)
-	return UpdateYAMLFile(op, "websites", dumpYAML(data))
+	dumped, err := dumpYAML(data)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
+	return UpdateYAMLFile(op, "websites", dumped)
 }
 
 // startWithDefaultCertificateSource gives a new site without a certificate
@@ -532,7 +540,10 @@ func deleteSiteByName(op *Op, name string, disableCertificate bool) (bool, strin
 	}
 	data.Set("sites", newSites)
 	setDeletedSiteCertificateState(data, removed, disableCertificate)
-	content := dumpYAML(data)
+	content, err := dumpYAML(data)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
 	kept, err := TrashKeep(op, "site", name, removed, nil)
 	if err != nil {
 		return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
@@ -622,7 +633,12 @@ func RestoreSite(op *Op, entry, extra *Map) (bool, string, *Map) {
 		sites = append(sites, entry)
 		data.Set("sites", sites)
 		setDeletedSiteCertificateState(data, entry, false)
-		ok, msg = UpdateYAMLFile(op, "websites", dumpYAML(data))
+		dumped, dumpErr := dumpYAML(data)
+		if dumpErr != nil {
+			msg = "Failed to serialize YAML: " + dumpErr.Error()
+			return
+		}
+		ok, msg = UpdateYAMLFile(op, "websites", dumped)
 		if ok && page != "" {
 			info.Set("access_page", TrashRestoreAccessPage(strOrEmpty(entry.Value("name")), page))
 		}
@@ -996,7 +1012,11 @@ func SaveSiteFromJSON(op *Op, siteV any, originalName string, expectedRevision a
 	}
 	data.Set("sites", sites)
 	setDeletedSiteCertificateState(data, out, false)
-	ok, msg := UpdateYAMLFile(op, "websites", dumpYAML(data))
+	dumped, dumpErr := dumpYAML(data)
+	if dumpErr != nil {
+		return false, "Failed to serialize YAML: " + dumpErr.Error(), nil
+	}
+	ok, msg := UpdateYAMLFile(op, "websites", dumped)
 	if !ok {
 		return ok, msg, nil
 	}
@@ -1075,7 +1095,11 @@ func ensureAccessGateAutheliaRule(op *Op, domains []string) (bool, string) {
 	for _, d := range missing {
 		rules = append(rules, newMap("domain", d, "policy", "one_factor"))
 	}
-	ok, msg := autheliaSaveRulesFromYAML(op, dumpYAML(rules))
+	dumped, err := dumpYAML(rules)
+	if err != nil {
+		return false, "Failed to serialize Authelia rules: " + err.Error()
+	}
+	ok, msg := autheliaSaveRulesFromYAML(op, dumped)
 	if !ok {
 		return ok, msg
 	}
@@ -1197,7 +1221,11 @@ func saveSiteRaw(op *Op, name string, newSite *Map) (bool, string) {
 	}
 	data.Set("sites", newSites)
 	setDeletedSiteCertificateState(data, newSite, false)
-	return UpdateYAMLFile(op, "websites", dumpYAML(data))
+	dumped, err := dumpYAML(data)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
+	return UpdateYAMLFile(op, "websites", dumped)
 }
 
 // EnsureCertsBeforeApply is ensure_certs_before_apply.

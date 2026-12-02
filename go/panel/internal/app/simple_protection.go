@@ -178,7 +178,11 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 	varsChanged := false
 	if len(changed) > 0 {
 		data.Set("site_defaults", sd)
-		res, err := saveWithRevision(op, []byte(dumpYAMLWide(data)), revision)
+		dumped, err := dumpYAMLWide(data)
+		if err != nil {
+			return newMap("ok", false, "error", err.Error())
+		}
+		res, err := saveWithRevision(op, []byte(dumped), revision)
 		if err != nil {
 			return newMap("ok", false, "error", err.Error())
 		}
@@ -293,7 +297,11 @@ func simpleSetGeo(c *Ctx, enable bool, country string) *Map {
 	} else {
 		data.Set("enable_geoip", false)
 	}
-	res, err := saveWithRevision(op, []byte(dumpYAMLWide(data)), varsRevision(raw))
+	dumped, err := dumpYAMLWide(data)
+	if err != nil {
+		return newMap("ok", false, "error", err.Error())
+	}
+	res, err := saveWithRevision(op, []byte(dumped), varsRevision(raw))
 	if err != nil {
 		return newMap("ok", false, "error", err.Error())
 	}

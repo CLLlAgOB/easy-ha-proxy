@@ -235,7 +235,10 @@ func udpSuccessMessage(state *Map) string {
 
 // writeAndApplyUDP is _write_and_apply.
 func writeAndApplyUDP(data *Map) (bool, string) {
-	content := dumpYAML(data)
+	content, err := dumpYAML(data)
+	if err != nil {
+		return false, "Failed to serialize YAML: " + err.Error()
+	}
 	if len(content) > maxUDPYAMLBytes {
 		return false, "udp.yml exceeds the size limit"
 	}
