@@ -70,7 +70,7 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 			if err != nil || raw == nil {
 				t.Fatal(err)
 			}
-			req, msg := parseSimpleSiteRequest(tc.payload, false)
+			req, msg := parseSimpleSiteFixture(tc.payload, false)
 			if msg != "" {
 				t.Fatal(msg)
 			}
@@ -113,7 +113,7 @@ func TestSimpleSaveLeavesAnUnreadableRuleAlone(t *testing.T) {
 			}
 			payload.Set("host", "192.0.2.1")
 			payload.Set("port", int64(81))
-			req, msg := parseSimpleSiteRequest(payload, false)
+			req, msg := parseSimpleSiteFixture(payload, false)
 			if msg != "" {
 				t.Fatal(msg)
 			}
@@ -143,7 +143,7 @@ func TestSimpleSaveDoesNotRewriteARuleThatBecameUnreadable(t *testing.T) {
 		return f.rules, nil
 	}
 	_, raw, _, _ := SiteRawAndEffective("app.example.test")
-	req, _ := parseSimpleSiteRequest(newMap("access", "signin", "two_factor", false), false)
+	req, _ := parseSimpleSiteFixture(newMap("access", "signin", "two_factor", false), false)
 	ok, _, note, _, err := simpleUpdateSite(NewOp(), "app.example.test", req, EntryRevision(raw))
 	if err != nil || !ok || note != simpleLoginUnread || len(f.saved) != 0 {
 		t.Fatalf("ok %v, note %q, written %v, %v", ok, note, f.saved, err)
@@ -153,7 +153,7 @@ func TestSimpleSaveDoesNotRewriteARuleThatBecameUnreadable(t *testing.T) {
 func TestSimpleCreateKeepsTheGroupsOfARuleAlreadyThere(t *testing.T) {
 	simpleFixture(t, accessBaseYML, "sites: []\n")
 	f := newLoginFixture(t, groupRule, "example.test")
-	req, msg := parseSimpleSiteRequest(newMap("domain", "app.example.test", "host", "192.0.2.1", "port", int64(80),
+	req, msg := parseSimpleSiteFixture(newMap("domain", "app.example.test", "host", "192.0.2.1", "port", int64(80),
 		"access", "signin", "two_factor", true), true)
 	if msg != "" {
 		t.Fatal(msg)
@@ -170,15 +170,15 @@ func TestSimpleRequestAccessDefaults(t *testing.T) {
 	server := func(extra ...any) *Map {
 		return newMap(append([]any{"domain", "app.example.test", "host", "192.0.2.1", "port", int64(80)}, extra...)...)
 	}
-	if req, msg := parseSimpleSiteRequest(server(), true); msg != "" || req.Access != "everyone" {
+	if req, msg := parseSimpleSiteFixture(server(), true); msg != "" || req.Access != "everyone" {
 		t.Fatalf("a new site is open by default: %+v %q", req, msg)
 	}
-	if req, msg := parseSimpleSiteRequest(server(), false); msg != "" || req.Access != "" || req.TwoFactor != nil {
+	if req, msg := parseSimpleSiteFixture(server(), false); msg != "" || req.Access != "" || req.TwoFactor != nil {
 		t.Fatalf("a save keeps what it leaves out: %+v %q", req, msg)
 	}
 	for _, bad := range []*Map{server("two_factor", "false"), server("access", "friends")} {
 		for _, create := range []bool{true, false} {
-			if _, msg := parseSimpleSiteRequest(bad, create); msg == "" {
+			if _, msg := parseSimpleSiteFixture(bad, create); msg == "" {
 				t.Errorf("accepted %v (create %v)", bad, create)
 			}
 		}

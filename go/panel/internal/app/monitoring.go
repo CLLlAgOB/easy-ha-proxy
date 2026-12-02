@@ -4,6 +4,7 @@ package app
 // services_monitoring.py and metricsd_client.py.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"errors"
 	"fmt"
 	"log"
@@ -209,37 +210,33 @@ func intOr0(v any) (int64, error) {
 	return pyInt(v)
 }
 
-func listSites() ([]any, error) {
+func listSites() ([]api.MonitoringSite, error) {
 	payload, err := metricsdGet("/api/v1/metrics/sites", nil, 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	sites := []*Map{}
+	sites := []api.MonitoringSite{}
 	for _, entry := range listOf(payload, "sites") {
 		proxy := orStr(get(entry, "proxy"))
 		if proxy == "" {
 			continue
 		}
-		sites = append(sites, newMap("proxy", proxy, "label", monitoringDisplayName(proxy)))
+		sites = append(sites, api.MonitoringSite{Proxy: proxy, Label: monitoringDisplayName(proxy)})
 	}
 	sort.SliceStable(sites, func(i, j int) bool {
-		return strings.ToLower(sites[i].Value("label").(string)) < strings.ToLower(sites[j].Value("label").(string))
+		return strings.ToLower(sites[i].Label) < strings.ToLower(sites[j].Label)
 	})
-	out := make([]any, len(sites))
-	for i, s := range sites {
-		out[i] = s
-	}
-	return out, nil
+	return sites, nil
 }
 
-func (c *Ctx) monitoringSite(sites []any) string {
+func (c *Ctx) monitoringSite(sites []api.MonitoringSite) string {
 	raw, _ := c.queryOpt("site")
 	candidate := pyStripSpace(raw)
 	if candidate == "" || strings.ToLower(candidate) == "all" {
 		return ""
 	}
 	for _, s := range sites {
-		if get(s, "proxy") == candidate {
+		if s.Proxy == candidate {
 			return candidate
 		}
 	}
@@ -829,7 +826,7 @@ func (c *Ctx) metricsdFailure(err error) error {
 		return err
 	}
 	log.Printf("metricsd unavailable: %v", err)
-	return c.JSON(503, newMap("ok", false, "unavailable", true, "error", err.Error()))
+	return c.apiJSON(503, api.Error{Unavailable: true, Error: err.Error()})
 }
 
 func (a *App) registerMonitoring() {
@@ -838,7 +835,7 @@ func (a *App) registerMonitoring() {
 		if err != nil {
 			return c.metricsdFailure(err)
 		}
-		return c.JSON(200, newMap("ok", true, "sites", sites))
+		return c.apiJSON(200, api.MonitoringSites{OK: true, Sites: sites})
 	})
 
 	windowed := func(f func(string, *monitoringWindow) (*Map, error)) HandlerFunc {
@@ -874,7 +871,7 @@ func (a *App) registerMonitoring() {
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("monitoring.channel_labels", entry)
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		payload, ok := asMap(raw)
 		if !ok {
@@ -902,7 +899,7 @@ func (a *App) registerMonitoring() {
 			if msg, refused := refusal(err); refused {
 				entry.Result, entry.Detail = auditResultFailure, msg
 				c.RecordRequest("monitoring.channel_labels", entry)
-				return c.JSON(400, newMap("ok", false, "error", msg))
+				return c.apiJSON(400, api.Error{Error: msg})
 			}
 			return c.metricsdFailure(err)
 		}
@@ -917,7 +914,7 @@ func (a *App) registerMonitoring() {
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("monitoring.monitors", entry)
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		payload, ok := asMap(raw)
 		if !ok {
@@ -954,7 +951,7 @@ func (a *App) registerMonitoring() {
 			if msg, refused := refusal(err); refused {
 				entry.Result, entry.Detail = auditResultFailure, msg
 				c.RecordRequest("monitoring.monitors", entry)
-				return c.JSON(400, newMap("ok", false, "error", msg))
+				return c.apiJSON(400, api.Error{Error: msg})
 			}
 			return c.metricsdFailure(err)
 		}
@@ -970,7 +967,7 @@ func (a *App) registerMonitoring() {
 				raw, _ := c.queryOpt("chart")
 				chartName = pick(monitoringCharts, strings.ToLower(pyStripSpace(raw)), "")
 				if chartName == "" {
-					return c.JSON(400, newMap("ok", false, "error", "unknown chart", "available", strList(monitoringCharts...)))
+					return c.apiJSON(400, api.ChartError{Error: api.Error{Error: "unknown chart"}, Available: monitoringCharts})
 				}
 			}
 			rangeKey := c.monitoringRange()

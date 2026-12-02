@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"easy-ha-proxy/panel/internal/api"
 	"errors"
 	"fmt"
 	"net"
@@ -582,10 +583,10 @@ type simpleSiteRequest struct {
 
 func simpleBool(v any) bool { b, _ := v.(bool); return b }
 
-func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string) {
-	req := &simpleSiteRequest{TLS: simpleBool(p.Value("tls")), Verify: simpleBool(p.Value("verify")),
-		Access: orStr(p.Value("access"))}
-	if v := p.Value("two_factor"); v != nil {
+func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRequest, string) {
+	req := &simpleSiteRequest{TLS: simpleBool(p.TLS), Verify: simpleBool(p.Verify),
+		Access: orStr(p.Access)}
+	if v := p.TwoFactor; v != nil {
 		b, ok := v.(bool)
 		if !ok {
 			return nil, "Choose who may open the site."
@@ -601,23 +602,23 @@ func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string
 		return nil, "Choose who may open the site."
 	}
 	if needDomain {
-		d, err := validateDomain(p.Value("domain"), "Site address", false)
+		d, err := validateDomain(p.Domain, "Site address", false)
 		if err != nil {
 			return nil, "Enter the site address, for example blog.example.com."
 		}
 		req.Domain = d
 	}
-	if !needDomain && p.Value("host") == nil {
+	if !needDomain && p.Host == nil {
 		return req, ""
 	}
-	host, err := validateHost(p.Value("host"), "Server address")
+	host, err := validateHost(p.Host, "Server address")
 	if err != nil {
 		return nil, "Enter the address of the server the site runs on: an IP address or a host name."
 	}
 	req.Host = host
-	port, err := pyInt(p.Value("port"))
+	port, err := pyInt(p.Port)
 	if err != nil {
-		if s, isStr := p.Value("port").(string); isStr {
+		if s, isStr := p.Port.(string); isStr {
 			port, err = parsePyIntString(strings.TrimSpace(s))
 		}
 	}
@@ -629,6 +630,14 @@ func parseSimpleSiteRequest(p *Map, needDomain bool) (*simpleSiteRequest, string
 		req.Verify = false
 	}
 	return req, ""
+}
+
+func simpleSiteInput(p *Map) api.SimpleSiteInput {
+	return api.SimpleSiteInput{
+		Domain: p.Value("domain"), Host: p.Value("host"), Port: p.Value("port"),
+		TLS: p.Value("tls"), Verify: p.Value("verify"), Access: p.Value("access"),
+		TwoFactor: p.Value("two_factor"), Revision: p.Value("revision"),
+	}
 }
 
 // login is the sign-in rule the request asks for. What the simple pages do

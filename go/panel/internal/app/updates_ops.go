@@ -4,6 +4,7 @@ package app
 // the superadmin controls backed by the root update broker.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"regexp"
 	"sort"
 	"strings"
@@ -77,7 +78,7 @@ func (c *Ctx) callDaemon(payload *Map, accepted bool) (*Map, error) {
 			c.RecordRequest(entry.action, AuditEntry{ObjectType: "system", ObjectID: "updates", Result: auditResultFailure,
 				Detail: truncRunes(err.Error(), 500)})
 		}
-		return nil, c.JSON(503, newMap("ok", false, "error", err.Error()))
+		return nil, c.apiJSON(503, api.Error{Error: err.Error()})
 	}
 	if audited {
 		ok := truthy(result.Value("ok"))
@@ -320,14 +321,15 @@ func (a *App) registerUpdatesOps() {
 		}
 		seen := map[string]bool{}
 		var sensitive []string
+		components := make([]string, 0, len(list))
 		for _, item := range list {
 			s, isStr := item.(string)
 			if !isStr || pick(updComponents, s, "") == "" {
 				return Abort(400, "unsupported update component")
 			}
+			components = append(components, s)
 		}
-		for _, item := range list {
-			s := item.(string)
+		for _, s := range components {
 			if seen[s] {
 				return Abort(400, "duplicate update component")
 			}
@@ -352,7 +354,11 @@ func (a *App) registerUpdatesOps() {
 		if seen["haproxy"] || seen["all"] {
 			ForgetHAProxyVersion()
 		}
-		return c.daemon(newMap("action", "start_apply", "plan_id", planID, "components", list, "confirmation", "UPDATE"), true)
+		command, err := apiObject(api.UpdateApply{Action: "start_apply", PlanID: planID, Components: components, Confirmation: "UPDATE"})
+		if err != nil {
+			return err
+		}
+		return c.daemon(command, true)
 	})
 
 	a.Handle("system_updates.start_haproxy_transition", func(c *Ctx) error {

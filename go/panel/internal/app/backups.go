@@ -4,6 +4,7 @@ package app
 // workflow, backed by the root backup daemon.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"errors"
 	"fmt"
 	"hash/adler32"
@@ -117,7 +118,7 @@ func (c *Ctx) backupCall(payload *Map, accepted bool, timeout time.Duration) err
 				ObjectID: pyStr(orValue(payload.Value("id"), payload.Value("upload_id"), "")),
 				Result:   auditResultFailure, Detail: truncRunes(err.Error(), 500)})
 		}
-		return c.JSON(503, newMap("ok", false, "error", err.Error()))
+		return c.apiJSON(503, api.Error{Error: err.Error()})
 	}
 	if audited {
 		ok := truthy(result.Value("ok"))
@@ -174,28 +175,28 @@ func (c *Ctx) uploadArchive() error {
 	maxUpload := backupMaxUpload()
 	length := c.R.ContentLength
 	if length < 0 {
-		return c.JSON(411, newMap("ok", false, "error", "Content-Length is required"))
+		return c.apiJSON(411, api.Error{Error: "Content-Length is required"})
 	}
 	if length < 1 {
-		return c.JSON(400, newMap("ok", false, "error", "the backup file is empty"))
+		return c.apiJSON(400, api.Error{Error: "the backup file is empty"})
 	}
 	if length > maxUpload {
-		return c.JSON(413, newMap("ok", false, "error", "the backup file is too large"))
+		return c.apiJSON(413, api.Error{Error: "the backup file is too large"})
 	}
 	if mt, _, _ := mime.ParseMediaType(c.R.Header.Get("Content-Type")); mt != "application/octet-stream" {
-		return c.JSON(415, newMap("ok", false, "error", "application/octet-stream is required"))
+		return c.apiJSON(415, api.Error{Error: "application/octet-stream is required"})
 	}
 	root := filepath.Join(backupExchangeRoot(), "uploads")
 	if !dirFollow(root) {
-		return c.JSON(503, newMap("ok", false, "error", "the restore upload spool is unavailable"))
+		return c.apiJSON(503, api.Error{Error: "the restore upload spool is unavailable"})
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(root, &st); err != nil {
-		return c.JSON(503, newMap("ok", false, "error", "cannot inspect free disk space: "+pyFileError(err, root)))
+		return c.apiJSON(503, api.Error{Error: "cannot inspect free disk space: " + pyFileError(err, root)})
 	}
 	free := int64(st.Bavail) * int64(st.Frsize)
 	if free-envInt64("EASY_HA_PROXY_BACKUP_DISK_RESERVE_BYTES", 512*1024*1024) < length {
-		return c.JSON(507, newMap("ok", false, "error", "not enough free disk space for the upload"))
+		return c.apiJSON(507, api.Error{Error: "not enough free disk space for the upload"})
 	}
 	uploadID := uuidHex()
 	temporary := filepath.Join(root, "."+uploadID+".part")
@@ -259,7 +260,7 @@ func (c *Ctx) uploadArchive() error {
 		_ = d.Sync()
 		d.Close()
 	}
-	return c.JSON(201, newMap("ok", true, "upload_id", uploadID, "size", written))
+	return c.apiJSON(201, api.BackupUpload{OK: true, UploadID: uploadID, Size: written})
 }
 
 // backupRecord is _backup_record.
@@ -338,8 +339,8 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		_, b1 := payload.Value("include_ssh").(bool)
-		_, b2 := payload.Value("quiesce").(bool)
+		includeSSH, b1 := payload.Value("include_ssh").(bool)
+		quiesce, b2 := payload.Value("quiesce").(bool)
 		if !b1 || !b2 {
 			return Abort(400, "include_ssh and quiesce must be boolean")
 		}
@@ -347,8 +348,11 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "start_backup", "passphrase", pass, "include_ssh", payload.Value("include_ssh"),
-			"quiesce", payload.Value("quiesce")), true, 10*time.Second)
+		command, err := apiObject(api.BackupStart{Action: "start_backup", Passphrase: pass, IncludeSSH: includeSSH, Quiesce: quiesce})
+		if err != nil {
+			return err
+		}
+		return c.backupCall(command, true, 10*time.Second)
 	})
 
 	a.Handle("system_backups.upload_archive", func(c *Ctx) error { return c.uploadArchive() })
@@ -411,8 +415,14 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "start_restore", "upload_id", uploadID, "inspection_job_id", inspection,
-			"passphrase", pass, "restore_ssh", restoreSSH, "confirmation", "RESTORE", "scope", scope), true, 10*time.Second)
+		command, err := apiObject(api.BackupRestore{
+			Action: "start_restore", UploadID: uploadID, InspectionJobID: inspection,
+			Passphrase: pass, RestoreSSH: restoreSSH, Confirmation: "RESTORE", Scope: scope.(string),
+		})
+		if err != nil {
+			return err
+		}
+		return c.backupCall(command, true, 10*time.Second)
 	})
 
 	a.Handle("system_backups.delete_artifact", func(c *Ctx) error {

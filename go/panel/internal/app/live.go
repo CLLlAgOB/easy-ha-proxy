@@ -4,6 +4,7 @@ package app
 // manual ban, with their routes from routes_monitoring.py.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"fmt"
 	"log"
 	"regexp"
@@ -45,7 +46,7 @@ func flagOn(v string) bool {
 }
 
 // normalizeLiveRequest is normalize_request: the query string, checked.
-func (c *Ctx) normalizeLiveRequest() *Map {
+func (c *Ctx) normalizeLiveRequest() api.LiveQuery {
 	arg := func(k string) string { v, _ := c.queryOpt(k); return v }
 	window := int64(60)
 	if raw := arg("window"); raw != "" {
@@ -53,31 +54,31 @@ func (c *Ctx) normalizeLiveRequest() *Map {
 			window = n
 		}
 	}
-	req := newMap("window", max(5, min(liveMaxWindow, window)))
+	req := api.LiveQuery{Window: max(5, min(liveMaxWindow, window))}
 	if ip := pyStripSpace(arg("ip")); ip != "" && liveIPRe.MatchString(ip) {
-		req.Set("ip", ip)
+		req.IP = ip
 	}
 	if host := strings.ToLower(pyStripSpace(arg("host"))); host != "" && liveHostRe.MatchString(host) {
-		req.Set("host", host)
+		req.Host = host
 	}
 	if q := pyStripSpace(arg("q")); q != "" {
-		req.Set("q", truncRunes(q, 120))
+		req.Query = truncRunes(q, 120)
 	}
 	if status := pyStripSpace(arg("status")); pick(liveStatusClasses, status, "") != "" {
-		req.Set("status", status)
+		req.Status = status
 	}
 	if flagOn(arg("blocked")) {
-		req.Set("blocked", true)
+		req.Blocked = true
 	}
 	if flagOn(arg("banned")) {
-		req.Set("banned", true)
+		req.Banned = true
 	}
 	if country := strings.ToUpper(pyStripSpace(arg("country"))); liveCountryRe.MatchString(country) {
-		req.Set("country", country)
+		req.Country = country
 	}
 	// The admin panel's own polling is most of a quiet gateway's traffic.
 	if flagOn(arg("hide_admin")) {
-		req.Set("hide_admin", true)
+		req.HideAdmin = true
 	}
 	var agent strings.Builder
 	for _, r := range arg("agent") {
@@ -86,24 +87,32 @@ func (c *Ctx) normalizeLiveRequest() *Map {
 		}
 	}
 	if a := pyStripSpace(agent.String()); a != "" {
-		req.Set("agent", truncRunes(a, 120))
+		req.Agent = truncRunes(a, 120)
 	}
 	return req
 }
 
-func fetchSnapshot(req *Map) (*Map, error) {
-	var params []QueryValue
-	req.Each(func(k, v any) {
-		key := k.(string)
-		if key == "country" {
-			return
+func fetchSnapshot(req api.LiveQuery) (*Map, error) {
+	params := []QueryValue{intParam("window", req.Window)}
+	add := func(key, value string) {
+		if value != "" {
+			params = append(params, QueryValue{Key: key, Value: value})
 		}
-		if b, ok := v.(bool); ok && b {
-			params = append(params, QueryValue{Key: key, Value: "1"})
-			return
-		}
-		params = append(params, QueryValue{Key: key, Value: pyStr(v)})
-	})
+	}
+	add("ip", req.IP)
+	add("host", req.Host)
+	add("q", req.Query)
+	add("status", req.Status)
+	if req.Blocked {
+		add("blocked", "1")
+	}
+	if req.Banned {
+		add("banned", "1")
+	}
+	if req.HideAdmin {
+		add("hide_admin", "1")
+	}
+	add("agent", req.Agent)
 	data, err := daemonClients().GuarddLive(params)
 	if err != nil {
 		if isUnavailable(err) {
@@ -271,7 +280,7 @@ func (c *Ctx) liveView() (*Map, error) {
 			event.(*Map).Set("country", liveCountry(ip, countries))
 		}
 	}
-	if wanted := strOrEmpty(req.Value("country")); wanted != "" {
+	if wanted := req.Country; wanted != "" {
 		keep := func(key string) {
 			kept := []any{}
 			for _, e := range listOf(snapshot, key) {
@@ -344,7 +353,11 @@ func (c *Ctx) liveView() (*Map, error) {
 	for _, k := range refusalLabelKeys {
 		refusals.Set(k, refusalLabels[k])
 	}
-	snapshot.Set("request", req)
+	request, err := apiObject(req)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Set("request", request)
 	snapshot.Set("banned", bannedList)
 	snapshot.Set("connection_limited", limitedList)
 	snapshot.Set("connection_limits", limits)
@@ -505,7 +518,7 @@ func (a *App) registerLive() {
 		if err != nil {
 			if lu, ok := err.(*LiveUnavailable); ok {
 				log.Printf("live activity unavailable: %s", lu.Msg)
-				return c.JSON(503, newMap("ok", false, "unavailable", true, "error", lu.Msg))
+				return c.apiJSON(503, api.Error{Unavailable: true, Error: lu.Msg})
 			}
 			return err
 		}
@@ -517,7 +530,7 @@ func (a *App) registerLive() {
 		if err != nil {
 			if isUnavailable(err) {
 				log.Printf("ban decisions unavailable: %v", err)
-				return c.JSON(503, newMap("ok", false, "unavailable", true, "error", err.Error()))
+				return c.apiJSON(503, api.Error{Unavailable: true, Error: err.Error()})
 			}
 			return err
 		}
@@ -527,7 +540,7 @@ func (a *App) registerLive() {
 	a.Handle("routes.api_live_ban", func(c *Ctx) error {
 		if !c.Superadmin() {
 			c.RecordRequest("ban.place", AuditEntry{ObjectType: "ip", Result: auditResultDenied, Detail: "superadmin required"})
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		raw := c.silentJSONMap()
 		payload, ok := asMap(raw)

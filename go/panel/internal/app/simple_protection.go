@@ -4,6 +4,7 @@ package app
 // switches, and an offer to keep visitors to the administrator's own country.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"net/netip"
 	"strings"
 	"time"
@@ -334,7 +335,7 @@ func (a *App) registerSimpleProtection() {
 		}
 		state, err := simpleProtectionState(c.trustedClientIP())
 		if err != nil {
-			return c.JSON(500, newMap("ok", false, "error", err.Error()))
+			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
 		return c.JSON(200, state)
 	})

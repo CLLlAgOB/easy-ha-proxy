@@ -125,7 +125,7 @@ func TestSimpleSiteViewStatusesAndReasons(t *testing.T) {
 
 func TestParseSimpleSiteRequest(t *testing.T) {
 	ok := newMap("domain", "Blog.Example.test", "host", "192.0.2.10", "port", int64(8080), "access", "signin", "two_factor", true, "verify", true)
-	req, msg := parseSimpleSiteRequest(ok, true)
+	req, msg := parseSimpleSiteFixture(ok, true)
 	if msg != "" || req.Domain != "blog.example.test" || req.Port != 8080 || req.Verify {
 		t.Fatalf("got %+v %q (verification needs TLS)", req, msg)
 	}
@@ -138,14 +138,14 @@ func TestParseSimpleSiteRequest(t *testing.T) {
 		newMap("domain", "a.example.test", "host", "192.0.2.10", "port", int64(70000)),
 		newMap("domain", "a.example.test", "host", "192.0.2.10", "port", int64(80), "access", "friends"),
 	} {
-		if _, msg := parseSimpleSiteRequest(bad, true); msg == "" {
+		if _, msg := parseSimpleSiteFixture(bad, true); msg == "" {
 			t.Errorf("accepted %v", bad)
 		}
 	}
-	if req, msg := parseSimpleSiteRequest(newMap("domain", "a.example.test", "host", "192.0.2.10", "port", "443"), true); msg != "" || req.Port != 443 {
+	if req, msg := parseSimpleSiteFixture(newMap("domain", "a.example.test", "host", "192.0.2.10", "port", "443"), true); msg != "" || req.Port != 443 {
 		t.Fatalf("a port typed as text is read: %+v %q", req, msg)
 	}
-	if req, msg := parseSimpleSiteRequest(newMap("access", "everyone"), false); msg != "" || req.Host != "" {
+	if req, msg := parseSimpleSiteFixture(newMap("access", "everyone"), false); msg != "" || req.Host != "" {
 		t.Fatalf("a change without a server keeps the server: %+v %q", req, msg)
 	}
 }
@@ -318,4 +318,8 @@ func TestUnwrapGuardAnswers(t *testing.T) {
 	if got := unwrapGuard(flat, "engine").Value("mode"); got != "monitor" {
 		t.Fatalf("an unwrapped answer is read as it is: %v", got)
 	}
+}
+
+func parseSimpleSiteFixture(p *Map, needDomain bool) (*simpleSiteRequest, string) {
+	return parseSimpleSiteInput(simpleSiteInput(p), needDomain)
 }

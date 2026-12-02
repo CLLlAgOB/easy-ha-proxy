@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"strings"
 
 	"easy-ha-proxy/panel/internal/i18n"
@@ -16,7 +17,7 @@ func (c *Ctx) simpleDenied() error {
 }
 
 func (c *Ctx) simpleJSONDenied() error {
-	return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+	return c.apiJSON(403, api.Error{Error: "superadmin required"})
 }
 
 func (a *App) registerSimpleMode() {
@@ -106,9 +107,13 @@ func (a *App) registerSimpleMode() {
 		}
 		sites, err := simpleSites(true)
 		if err != nil {
-			return c.JSON(500, newMap("ok", false, "error", err.Error()))
+			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
-		return c.JSON(200, newMap("ok", true, "sites", sites))
+		items, err := decodeDTO[[]api.SimpleSite](sites)
+		if err != nil {
+			return err
+		}
+		return c.apiJSON(200, api.SimpleSites{OK: true, Sites: items})
 	})
 
 	a.Handle("simple.api_site", func(c *Ctx) error {
@@ -117,12 +122,16 @@ func (a *App) registerSimpleMode() {
 		}
 		site, err := simpleSiteByName(c.Args["name"])
 		if err != nil {
-			return c.JSON(500, newMap("ok", false, "error", err.Error()))
+			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
 		if site == nil {
-			return c.JSON(404, newMap("ok", false, "error", "The site was not found. It may have been deleted in another session."))
+			return c.apiJSON(404, api.Error{Error: "The site was not found. It may have been deleted in another session."})
 		}
-		return c.JSON(200, newMap("ok", true, "site", site))
+		item, err := decodeDTO[api.SimpleSite](site)
+		if err != nil {
+			return err
+		}
+		return c.apiJSON(200, api.SimpleSiteResult{OK: true, Site: item})
 	})
 
 	a.Handle("simple.api_dns_check", func(c *Ctx) error {
@@ -135,7 +144,7 @@ func (a *App) registerSimpleMode() {
 		}
 		domain, err := validateDomain(p.Value("domain"), "Site address", false)
 		if err != nil {
-			return c.JSON(400, newMap("ok", false, "error", "Enter the site address, for example blog.example.com."))
+			return c.apiJSON(400, api.Error{Error: "Enter the site address, for example blog.example.com."})
 		}
 		return c.JSON(200, simpleDNSCheck(domain))
 	})
@@ -148,10 +157,11 @@ func (a *App) registerSimpleMode() {
 		if p == nil {
 			p = newMap()
 		}
-		p.Set("access", "everyone")
-		req, msg := parseSimpleSiteRequest(p, false)
+		input := simpleSiteInput(p)
+		input.Access = "everyone"
+		req, msg := parseSimpleSiteInput(input, false)
 		if msg != "" {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
 		return c.JSON(200, simpleBackendProbe(req.Host, req.Port))
 	})
@@ -162,19 +172,19 @@ func (a *App) registerSimpleMode() {
 		}
 		p, _ := asMap(c.silentJSONMap())
 		if p == nil {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid request"))
+			return c.apiJSON(400, api.Error{Error: "Invalid request"})
 		}
-		req, msg := parseSimpleSiteRequest(p, true)
+		req, msg := parseSimpleSiteInput(simpleSiteInput(p), true)
 		if msg != "" {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
 		ok, msg, note := simpleCreateSite(c.op(), req)
 		c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: req.Domain, Result: recordResult(ok),
 			Summary: simpleSummary(req), Detail: detailIfFailed(ok, msg)})
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		return c.JSON(200, newMap("ok", true, "name", req.Domain, "message", msg, "detail", note))
+		return c.apiJSON(200, api.SimpleChange{OK: true, Name: req.Domain, Message: msg, Detail: &note})
 	})
 
 	a.Handle("simple.api_update", func(c *Ctx) error {
@@ -184,13 +194,14 @@ func (a *App) registerSimpleMode() {
 		name := c.Args["name"]
 		p, _ := asMap(c.silentJSONMap())
 		if p == nil {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid request"))
+			return c.apiJSON(400, api.Error{Error: "Invalid request"})
 		}
-		req, msg := parseSimpleSiteRequest(p, false)
+		input := simpleSiteInput(p)
+		req, msg := parseSimpleSiteInput(input, false)
 		if msg != "" {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		ok, msg, note, _, err := simpleUpdateSite(c.op(), name, req, p.Value("revision"))
+		ok, msg, note, _, err := simpleUpdateSite(c.op(), name, req, input.Revision)
 		if err != nil {
 			return err
 		}
@@ -206,7 +217,7 @@ func (a *App) registerSimpleMode() {
 			}
 			return c.JSON(status, newMap("ok", false, "error", msg))
 		}
-		return c.JSON(200, newMap("ok", true, "message", msg, "detail", note))
+		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg, Detail: &note})
 	})
 
 	a.Handle("simple.api_pause", func(c *Ctx) error {
@@ -223,9 +234,9 @@ func (a *App) registerSimpleMode() {
 		}
 		c.RecordRequest(action, AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		return c.JSON(200, newMap("ok", true, "message", msg))
+		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg})
 	})
 
 	a.Handle("simple.api_delete", func(c *Ctx) error {
@@ -236,8 +247,8 @@ func (a *App) registerSimpleMode() {
 		ok, msg := DeleteSiteByName(c.op(), name, false)
 		c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", msg))
+			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		return c.JSON(200, newMap("ok", true, "message", msg))
+		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg})
 	})
 }

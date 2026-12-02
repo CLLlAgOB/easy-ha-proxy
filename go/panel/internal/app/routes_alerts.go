@@ -5,6 +5,8 @@ package app
 // read and its settings written.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -48,7 +50,7 @@ func (c *Ctx) alertsUnavailable(err error) error {
 		return err
 	}
 	log.Printf("alertd unavailable: %s", down.Msg)
-	return c.JSON(503, newMap("ok", false, "unavailable", true, "error", down.Msg))
+	return c.apiJSON(503, api.Error{Unavailable: true, Error: down.Msg})
 }
 
 // pyIntArgOr is int(value) for a query value (None when absent).
@@ -168,13 +170,13 @@ func (a *App) registerAlerts() {
 	a.Handle("routes.api_alerts_config", func(c *Ctx) error {
 		payload, ok := c.alertsObject()
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "a JSON object is required"))
+			return c.apiJSON(400, api.Error{Error: "a JSON object is required"})
 		}
 		entry := AuditEntry{ObjectType: "alerts", ObjectID: "settings"}
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("alerts.config", entry)
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		result, err := alertdPost("/api/v1/alerts/config", payload, 15*time.Second)
 		if err != nil {
@@ -203,17 +205,25 @@ func (a *App) registerAlerts() {
 	a.Handle("routes.api_alerts_quieten", func(c *Ctx) error {
 		payload, ok := c.alertsObject()
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "a JSON object is required"))
+			return c.apiJSON(400, api.Error{Error: "a JSON object is required"})
 		}
 		rule, subject := alertKey(payload)
 		mode := strOrEmpty(payload.Value("mode"))
-		body := newMap("rule", rule, "subject", subject, "mode", mode, "by", c.User())
+		body := api.AlertMute{AlertTarget: api.AlertTarget{Rule: rule, Subject: subject, By: c.User()}, Mode: mode}
 		summary := "mode: " + mode
 		if seconds, has := payload.Get("seconds"); has {
-			body.Set("seconds", seconds)
+			raw, err := json.Marshal(seconds)
+			if err != nil {
+				return err
+			}
+			body.Seconds = raw
 			summary += ", seconds: " + pyStr(seconds)
 		}
-		result, err := alertdPost("/api/v1/alerts/quieten", body, 15*time.Second)
+		request, err := apiObject(body)
+		if err != nil {
+			return err
+		}
+		result, err := alertdPost("/api/v1/alerts/quieten", request, 15*time.Second)
 		if err != nil {
 			return c.alertsUnavailable(err)
 		}
@@ -229,10 +239,14 @@ func (a *App) registerAlerts() {
 	a.Handle("routes.api_alerts_dismiss", func(c *Ctx) error {
 		payload, ok := c.alertsObject()
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "a JSON object is required"))
+			return c.apiJSON(400, api.Error{Error: "a JSON object is required"})
 		}
 		rule, subject := alertKey(payload)
-		result, err := alertdPost("/api/v1/alerts/dismiss", newMap("rule", rule, "subject", subject, "by", c.User()), 15*time.Second)
+		request, err := apiObject(api.AlertTarget{Rule: rule, Subject: subject, By: c.User()})
+		if err != nil {
+			return err
+		}
+		result, err := alertdPost("/api/v1/alerts/dismiss", request, 15*time.Second)
 		if err != nil {
 			return c.alertsUnavailable(err)
 		}
@@ -265,10 +279,10 @@ func (a *App) registerAlerts() {
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("alerts.history_delete", entry)
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		if !isObject {
-			return c.JSON(400, newMap("ok", false, "error", "a JSON object is required"))
+			return c.apiJSON(400, api.Error{Error: "a JSON object is required"})
 		}
 		body := newMap()
 		summary := ""
@@ -307,7 +321,7 @@ func (a *App) registerAlerts() {
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("alerts.test", entry)
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		// The webhook can take as long as its own timeout: a longer budget.
 		result, err := alertdPost("/api/v1/alerts/test", newMap(), 60*time.Second)
