@@ -6,7 +6,6 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
-	"encoding/base64"
 	"fmt"
 	"log"
 	"net/http"
@@ -394,5 +393,3 @@ func (a *App) registerCertRoutes() {
 		return c.Redirect(c.URLFor("routes.haproxy_certs_page"), 302)
 	})
 }
-
-var _ = base64.StdEncoding

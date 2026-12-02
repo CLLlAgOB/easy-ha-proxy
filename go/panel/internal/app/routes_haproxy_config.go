@@ -5,11 +5,9 @@ package app
 import (
 	"archive/zip"
 	"bytes"
-	"crypto/sha256"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -578,6 +576,3 @@ func configApply(c *Ctx) (*pycompat.Map, int, error) {
 		"confirm_by", pycompat.OrValue(res.Value("confirm_by"), res.Value("deadline")), "remaining_seconds", res.Value("remaining_seconds"),
 		"diff_summary", diff), status, nil
 }
-
-var _ = hex.EncodeToString
-var _ = sha256.Sum256

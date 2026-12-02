@@ -587,8 +587,8 @@ func (deps *Deps) IssueSignInPortalCertificate(domain string) (bool, string) {
 	return false, signInErrNotFound
 }
 
-// lookupHost resolves a name for the page's DNS hint; a variable for tests.
-var lookupHost = func(name string) []string {
+// lookupHost resolves a name for the page's DNS hint.
+func lookupHost(name string) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupHost(ctx, name)

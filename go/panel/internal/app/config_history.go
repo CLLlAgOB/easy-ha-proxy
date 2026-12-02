@@ -69,7 +69,7 @@ func decodeSources(sources any) map[string]string {
 	m.Each(func(k, v any) {
 		name := pyStr(k)
 		valid := false
-		for _, n := range configSourceOrder {
+		for _, n := range haproxy.ConfigSourceOrder {
 			if n == name {
 				valid = true
 			}
@@ -259,7 +259,7 @@ func compareSources(before, after map[string]string) *pycompat.Map {
 		changes = append(changes, pycompat.NewMap("kind", "variable", "name", "", "change", "modified", "fields", f))
 	}
 	var files []string
-	for _, n := range configSourceOrder {
+	for _, n := range haproxy.ConfigSourceOrder {
 		if before[n] != after[n] {
 			files = append(files, n)
 		}
@@ -404,7 +404,7 @@ func (deps *Deps) historyRestore(op *Op, id, clientIP string) (*pycompat.Map, er
 		return nil, err
 	}
 	var missing []string
-	for _, n := range configSourceOrder {
+	for _, n := range haproxy.ConfigSourceOrder {
 		if _, ok := sources[n]; !ok {
 			missing = append(missing, n)
 		}

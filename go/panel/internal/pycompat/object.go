@@ -3,6 +3,8 @@ package pycompat
 import (
 	"easy-ha-proxy/panel/shared/jinja"
 	"fmt"
+	"math"
+	"strconv"
 )
 
 // ListEntries is (payload.get(key) or []) iterated as entries.
@@ -27,4 +29,14 @@ func MissingAttribute(v any, attr string) error {
 func IntOrDefaultZero(v any) int64 {
 	n, _ := Int(v)
 	return n
+}
+
+// Round is round(x, ndigits) on a float (half to even on the exact value).
+func Round(x float64, ndigits int) float64 {
+	s := strconv.FormatFloat(x, 'f', ndigits, 64)
+	r, _ := strconv.ParseFloat(s, 64)
+	if math.IsNaN(r) {
+		return x
+	}
+	return r
 }

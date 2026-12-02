@@ -208,9 +208,9 @@ func TestSimpleGeoOfferNamesEveryCountryLetIn(t *testing.T) {
 
 // The button promises "only this country" only when that is what happens.
 func TestSimpleGeoPagePromisesWhatTheFilterDoes(t *testing.T) {
-	savedLookup := simpleLookupHost
-	simpleLookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("offline") }
-	t.Cleanup(func() { simpleLookupHost = savedLookup })
+	savedLookup := testDeps.diagnosticLookup
+	testDeps.diagnosticLookup = func(context.Context, string) ([]string, error) { return nil, errors.New("offline") }
+	t.Cleanup(func() { testDeps.diagnosticLookup = savedLookup })
 	const only, these = "Let in only visitors from this country", "Let in visitors from these countries"
 	for _, tc := range []struct {
 		vars, want, not string

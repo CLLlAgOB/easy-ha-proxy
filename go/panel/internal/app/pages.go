@@ -5,7 +5,6 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
-	"math"
 	"net/http"
 	"net/netip"
 	"os"
@@ -88,17 +87,7 @@ func maxUploadGiB() float64 {
 			n = p
 		}
 	}
-	return pyRound(float64(n)/float64(1024*1024*1024), 1)
-}
-
-// pyRound is round(x, ndigits) on a float (half to even on the exact value).
-func pyRound(x float64, ndigits int) float64 {
-	s := strconv.FormatFloat(x, 'f', ndigits, 64)
-	r, _ := strconv.ParseFloat(s, 64)
-	if math.IsNaN(r) {
-		return x
-	}
-	return r
+	return pycompat.Round(float64(n)/float64(1024*1024*1024), 1)
 }
 
 func (a *App) registerPages() {

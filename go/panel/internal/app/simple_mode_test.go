@@ -5,7 +5,6 @@ import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -213,75 +212,10 @@ func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 	}
 }
 
-func TestSimpleDNSCheck(t *testing.T) {
-	simpleFixture(t, "root_domain: example.test\nadmin_domain: adm.example.test\nsite_defaults: {certificate_source: letsencrypt}\n", "sites: []\n")
-	answers := map[string][]string{
-		"adm.example.test":   {"203.0.113.10"},
-		"example.test":       {"203.0.113.10"},
-		"ok.example.test":    {"203.0.113.10"},
-		"other.example.test": {"198.51.100.7"},
-	}
-	saved := simpleLookupHost
-	simpleLookupHost = func(_ context.Context, host string) ([]string, error) {
-		if a, ok := answers[host]; ok {
-			return a, nil
-		}
-		if host == "broken.example.test" {
-			return nil, errors.New("server misbehaving")
-		}
-		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
-	}
-	t.Cleanup(func() { simpleLookupHost = saved })
-	for host, want := range map[string]string{
-		"ok.example.test": "ok", "other.example.test": "elsewhere", "new.example.test": "missing", "broken.example.test": "unknown",
-	} {
-		got := testDeps.simpleDNSCheck(host)
-		if got.Status != want {
-			t.Errorf("%s: status %v, want %s", host, got.Status, want)
-		}
-		if got.SuggestedAddress != "203.0.113.10" || !got.DNSRequired {
-			t.Errorf("%s: %v", host, got)
-		}
-	}
-}
-
-func TestSimpleBackendProbe(t *testing.T) {
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
-	defer plain.Close()
-	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
-	defer secure.Close()
-	target := ""
-	saved := simpleDial
-	simpleDial = func(ctx context.Context, _ string) (net.Conn, error) {
-		if target == "" {
-			return nil, errors.New("connection refused")
-		}
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", target)
-	}
-	t.Cleanup(func() { simpleDial = saved })
-
-	target = plain.Listener.Addr().String()
-	if r := simpleBackendProbe("192.0.2.10", 80); !r.Reachable || r.TLS {
-		t.Fatalf("plain HTTP: %v", r)
-	}
-	target = secure.Listener.Addr().String()
-	if r := simpleBackendProbe("192.0.2.10", 443); !r.TLS || r.Trusted || r.Private {
-		t.Fatalf("a self-signed HTTPS server: %v", r)
-	}
-	target = ""
-	if r := simpleBackendProbe("10.0.0.5", 80); r.Reachable || !r.Private {
-		t.Fatalf("an unreachable server: %v", r)
-	}
-	if r := simpleBackendProbe("127.0.0.1", 8080); r.Checked {
-		t.Fatalf("the gateway's own address cannot be checked from the panel: %v", r)
-	}
-}
-
 func TestSimplePagesRenderForSuperadmin(t *testing.T) {
-	savedLookup := simpleLookupHost
-	simpleLookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("offline") }
-	t.Cleanup(func() { simpleLookupHost = savedLookup })
+	savedLookup := testDeps.diagnosticLookup
+	testDeps.diagnosticLookup = func(context.Context, string) ([]string, error) { return nil, errors.New("offline") }
+	t.Cleanup(func() { testDeps.diagnosticLookup = savedLookup })
 	simpleFixture(t, "root_domain: example.test\naut_domain: aut.example.test\npanel_default_ui_mode: simple\nsite_defaults: {}\n", simpleSitesYAML)
 	a := testApp(t)
 	serve := func(path string, admin bool) *httptest.ResponseRecorder {

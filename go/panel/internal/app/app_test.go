@@ -54,6 +54,17 @@ func TestAppDependenciesAreIsolated(t *testing.T) {
 	if b, _ := second.freshBadge(); b != "os" {
 		t.Fatalf("second update badge = %v", b)
 	}
+	if len(first.Deps.editableFields) == 0 {
+		t.Fatal("settings editor fields were not indexed")
+	}
+	delete(first.Deps.editableFields, "enable_http80")
+	if _, ok := second.Deps.editableFields["enable_http80"]; !ok {
+		t.Fatal("panel instances share the settings editor field index")
+	}
+	first.Deps.autheliaBans.value = pycompat.NewMap("ips", []any{})
+	if second.Deps.autheliaBans.value != nil {
+		t.Fatal("panel instances share the Authelia ban cache")
+	}
 }
 
 // TestURLForVectors builds every endpoint's URL the way Flask did

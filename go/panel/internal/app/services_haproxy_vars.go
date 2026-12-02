@@ -8,7 +8,6 @@ import (
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
 	"encoding/hex"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,12 +27,10 @@ const (
 )
 
 var (
-	hstsLegacyRe   = regexp.MustCompile(`^([0-9]+)([smhd])$`)
-	hstsUnit       = map[string]int64{"s": 1, "m": 60, "h": 3600, "d": 86400}
-	listSplitRe    = regexp.MustCompile(`[\n,]+`)
-	acmeEmailRe    = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,253}\.[A-Za-z0-9-]{2,63}$`)
-	schemaFields   = map[string]*pycompat.Map{}
-	editableFields = map[string]*pycompat.Map{}
+	hstsLegacyRe = regexp.MustCompile(`^([0-9]+)([smhd])$`)
+	hstsUnit     = map[string]int64{"s": 1, "m": 60, "h": 3600, "d": 86400}
+	listSplitRe  = regexp.MustCompile(`[\n,]+`)
+	acmeEmailRe  = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,253}\.[A-Za-z0-9-]{2,63}$`)
 )
 
 type fieldOpt struct {
@@ -65,6 +62,7 @@ func (deps *Deps) initVarsEditor() {
 		}
 		return pycompat.NewMap("title", title, "description", desc, "fields", list)
 	}
+	deps.editableFields = map[string]*pycompat.Map{}
 	deps.varsSections = []*pycompat.Map{
 		sec("Frontends and access", "Global switches used directly by the HAProxy template.",
 			vfield("enable_http80", "Listen on HTTP port 80", "boolean", fieldOpt{help: "Keep enabled when HTTP redirects or ACME challenges are required."}),
@@ -128,9 +126,8 @@ func (deps *Deps) initVarsEditor() {
 		for _, f := range s.Value("fields").([]any) {
 			fm := f.(*pycompat.Map)
 			path := fm.Value("path").(string)
-			schemaFields[path] = fm
 			if fm.Value("readonly") != true {
-				editableFields[path] = fm
+				deps.editableFields[path] = fm
 			}
 		}
 	}
@@ -228,8 +225,6 @@ func displayValue(v any, typ string) any {
 func ValidateAdminAccessForClient(data *pycompat.Map, clientIP string) error {
 	return validation.ValidateAdminAccessForClient(data, clientIP)
 }
-
-var _ = netip.Addr{}
 
 func hstsEditorValue(v any) int64 {
 	switch x := v.(type) {
@@ -381,7 +376,7 @@ func coerceValue(field *pycompat.Map, value any) (any, error) {
 			return nil, validation.ValueErr("%s: unsupported value %s", label, pycompat.Repr(text))
 		}
 	}
-	if typ == "interval" && !intervalRe.MatchString(text) {
+	if typ == "interval" && !validation.IntervalRe.MatchString(text) {
 		return nil, validation.ValueErr("%s: use a value such as 500ms, 5s, 2m or 1h", label)
 	}
 	return text, nil
@@ -465,7 +460,7 @@ func (deps *Deps) SaveGuidedVars(op *Op, valuesV any, expected any, clientIP str
 	}
 	var unknown []string
 	for _, k := range values.Keys() {
-		if _, ok := editableFields[pyStr(k)]; !ok {
+		if _, ok := deps.editableFields[pyStr(k)]; !ok {
 			unknown = append(unknown, pyStr(k))
 		}
 	}
@@ -492,7 +487,7 @@ func (deps *Deps) SaveGuidedVars(op *Op, valuesV any, expected any, clientIP str
 			return
 		}
 		path := pyStr(k)
-		parsed, err := coerceValue(editableFields[path], supplied)
+		parsed, err := coerceValue(deps.editableFields[path], supplied)
 		if err != nil {
 			cerr = err
 			return

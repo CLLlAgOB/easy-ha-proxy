@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"easy-ha-proxy/panel/internal/forwards"
 	"easy-ha-proxy/panel/internal/pycompat"
 	websites "easy-ha-proxy/panel/internal/sites"
@@ -15,11 +16,17 @@ import (
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/geoip"
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/monitoring"
 	"easy-ha-proxy/panel/internal/proxyruntime"
+	"easy-ha-proxy/panel/internal/sitediagnostics"
 )
 
 // Deps owns configuration and process-local state for one panel.
 type Deps struct {
+	diagnosticLookup        func(context.Context, string) ([]string, error)
+	portalDownloadSlots     chan struct{}
+	autheliaBans            autheliaBansCache
+	monitoring              monitoring.Service
 	runtime                 *proxyruntime.Service
 	displayNames            proxyruntime.DisplayNames
 	portalHostsMu           sync.Mutex
@@ -34,6 +41,7 @@ type Deps struct {
 	autheliaUsersSocket     string
 	autheliaUsersTimeout    int64
 	varsSections            []*pycompat.Map
+	editableFields          map[string]*pycompat.Map
 	backupDirectory         string
 	backupUploadLimit       int64
 	haproxy.Paths
@@ -80,6 +88,7 @@ func newDeps(cfg *config.Config) *Deps {
 	backup := filepath.Join(base, "backups", "haproxy")
 	controld := configured(cfg.ControldSocket, "/run/easy-ha-proxy/haproxy-controld.sock")
 	deps := &Deps{
+		portalDownloadSlots:     make(chan struct{}, 4),
 		portalHosts:             make(map[string]portalHostsEntry),
 		autheliaBansMaxResponse: envBounded("AUTHELIA_BANS_MAX_RESPONSE_BYTES", 2*1024*1024, 4096, 16*1024*1024),
 		autheliaBansSocket:      envStrip("AUTHELIA_BANS_SOCKET", ""),
@@ -136,6 +145,7 @@ func newDeps(cfg *config.Config) *Deps {
 		alertToken:            strings.TrimSpace(envOr("ALERTD_TOKEN", cfg.AlertdToken)),
 	}
 	deps.displayNames.Path = strings.TrimSpace(envOr("HAPROXY_CFG", "/etc/haproxy/haproxy.cfg"))
+	deps.monitoring = monitoring.Service{Socket: deps.metricsSocket, Display: &deps.displayNames, Audit: deps.Audit(), AlertGet: deps.alertdGet}
 	deps.runtime = proxyruntime.New(proxyruntime.Config{
 		Socket: deps.SOCKET, WhitelistFile: deps.WhitelistFile, WhitelistGlobalFile: deps.WhitelistGlobalFile,
 		ExcludeExact:  envOr("UI_EXCLUDE_EXACT", "be_admin,be_stats,be_http_challenge,be_tls_terminator,be_maintenance"),
@@ -185,4 +195,8 @@ func (deps *Deps) restoreTCP(op *Op, entry, extra *pycompat.Map) (bool, string, 
 
 func (deps *Deps) restoreUDP(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
 	return deps.forwardsService().RestoreUDPForward(op, entry, extra)
+}
+
+func (deps *Deps) siteDiagnostics() sitediagnostics.Service {
+	return sitediagnostics.Service{ConfigYAML: deps.ConfigYAML, LookupHost: deps.diagnosticLookup}
 }

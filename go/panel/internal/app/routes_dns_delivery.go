@@ -6,6 +6,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"fmt"
 	"log"
@@ -88,7 +89,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("dns_provider.save", "dns_provider", name)
 		}
-		if !dnsProfileRe.MatchString(name) {
+		if !validation.DnsProfileRe.MatchString(name) {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "the profile name may use a-z, 0-9 and dashes"))
 		}
 		if !containsAny(dnsProviders, provider) {
@@ -145,7 +146,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("dns_provider.delete", "dns_provider", name)
 		}
-		if !dnsProfileRe.MatchString(name) {
+		if !validation.DnsProfileRe.MatchString(name) {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "invalid profile name"))
 		}
 		result, err := a.Deps.clients.CertdDNS("dns-providers/delete", pycompat.NewMap("name", name, "actor", c.User()))

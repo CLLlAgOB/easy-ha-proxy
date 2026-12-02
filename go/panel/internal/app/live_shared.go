@@ -333,12 +333,13 @@ func (deps *Deps) banHistory(ip string) (*pycompat.Map, error) {
 	return pycompat.NewMap("decisions", rows, "reason", reason, "observed", observed), nil
 }
 
-// Authelia's list of banned addresses, kept 30 s between address pages.
-var (
-	autheliaBansMu    sync.Mutex
-	autheliaBansAt    time.Time
-	autheliaBansValue *pycompat.Map
-)
+// autheliaBansCache keeps Authelia's list of banned addresses 30 s between
+// address pages.
+type autheliaBansCache struct {
+	mu    sync.Mutex
+	at    time.Time
+	value *pycompat.Map
+}
 
 // autheliaSignInBan is authelia_sign_in_ban: Authelia's own ban on signing
 // in from this address, or nil.
@@ -347,13 +348,14 @@ func (deps *Deps) autheliaSignInBan(ip string) *pycompat.Map {
 	if !ok {
 		return nil
 	}
-	autheliaBansMu.Lock()
-	if autheliaBansValue == nil || time.Since(autheliaBansAt) > 30*time.Second {
-		autheliaBansValue = deps.GetAutheliaBans()
-		autheliaBansAt = time.Now()
+	cache := &deps.autheliaBans
+	cache.mu.Lock()
+	if cache.value == nil || time.Since(cache.at) > 30*time.Second {
+		cache.value = deps.GetAutheliaBans()
+		cache.at = time.Now()
 	}
-	bans := autheliaBansValue
-	autheliaBansMu.Unlock()
+	bans := cache.value
+	cache.mu.Unlock()
 	if truthy(bans.Value("error")) {
 		return nil
 	}

@@ -28,8 +28,6 @@ const (
 	portalHostHeader           = "X-Easy-HA-Proxy-Portal-Host"
 )
 
-var portalDownloadSlots = make(chan struct{}, 4)
-
 // portalSite is _site: the raw site, or 404 unless it is an access gate.
 func (deps *Deps) portalSite(name string) (*pycompat.Map, error) {
 	_, raw, eff, err := deps.sitesService().SiteRawAndEffective(name)
@@ -397,14 +395,14 @@ func (a *App) registerAccessPortal() {
 			return c.portalRefused("You already have a download in progress. Please wait for it to finish.")
 		}
 		select {
-		case portalDownloadSlots <- struct{}{}:
+		case a.Deps.portalDownloadSlots <- struct{}{}:
 		default:
 			turn.Close()
 			return c.portalRefused("Downloads are busy. Please try again in 10 seconds.")
 		}
 		release := func() {
 			turn.Close()
-			<-portalDownloadSlots
+			<-a.Deps.portalDownloadSlots
 		}
 		// Given back however this returns, a panic included, until the
 		// download itself takes it over.

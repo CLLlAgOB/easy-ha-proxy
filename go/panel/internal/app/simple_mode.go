@@ -7,24 +7,17 @@ package app
 // site entry in place, as the advanced editor's form fallback does.
 
 import (
-	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
-	websites "easy-ha-proxy/panel/internal/sites"
 	"easy-ha-proxy/panel/internal/validation"
-	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -386,183 +379,6 @@ func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
 }
 
 // ---- checks before publishing ----
-
-var simpleLookupHost = func(ctx context.Context, host string) ([]string, error) {
-	return net.DefaultResolver.LookupHost(ctx, host)
-}
-
-func lookupSorted(host string) ([]string, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	addrs, err := simpleLookupHost(ctx, host)
-	if err != nil {
-		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-			return nil, true, nil
-		}
-		return nil, false, err
-	}
-	sort.Strings(addrs)
-	return addrs, false, nil
-}
-
-// gatewayAddresses are the public addresses of this gateway as DNS knows
-// them: the administration and main domains point here by construction. No
-// outside service is asked.
-func (deps *Deps) gatewayAddresses() []string {
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, key := range []string{"admin_domain", "aut_domain", "root_domain"} {
-		name := pycompat.OrStr(cv.Value(key))
-		if name == "" {
-			continue
-		}
-		addrs, _, err := lookupSorted(name)
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			if !seen[a] {
-				seen[a] = true
-				out = append(out, a)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func (deps *Deps) siteCertificateSource() string {
-	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
-	if err != nil {
-		return "letsencrypt"
-	}
-	sd, _ := pycompat.AsMap(cv.Value("site_defaults"))
-	if sd != nil {
-		if src := pycompat.OrStr(sd.Value("certificate_source")); websites.ValidCertificateSource(src) {
-			return src
-		}
-	}
-	if src := pycompat.OrStr(cv.Value("easy_ha_proxy_certificate_source")); websites.ValidCertificateSource(src) {
-		return src
-	}
-	return "letsencrypt"
-}
-
-// simpleDNSCheck says whether a domain already points at this gateway. Only
-// Let's Encrypt needs that before a certificate can be issued; an internal
-// certificate is issued either way.
-func (deps *Deps) simpleDNSCheck(domain string) api.SimpleDNSCheck {
-	gateway := deps.gatewayAddresses()
-	needs := deps.siteCertificateSource() == "letsencrypt"
-	addrs, missing, err := lookupSorted(domain)
-	status := "unknown"
-	switch {
-	case missing || (err == nil && len(addrs) == 0):
-		status = "missing"
-	case err != nil:
-		status = "unknown"
-	case len(gateway) == 0:
-		status = "unknown"
-	default:
-		status = "elsewhere"
-		set := map[string]bool{}
-		for _, g := range gateway {
-			set[g] = true
-		}
-		for _, a := range addrs {
-			if set[a] {
-				status = "ok"
-				break
-			}
-		}
-	}
-	suggested := ""
-	for _, g := range gateway {
-		if a, err := netip.ParseAddr(g); err == nil && a.Is4() {
-			suggested = g
-			break
-		}
-	}
-	if suggested == "" && len(gateway) > 0 {
-		suggested = gateway[0]
-	}
-	if addrs == nil {
-		addrs = []string{}
-	}
-	if gateway == nil {
-		gateway = []string{}
-	}
-	return api.SimpleDNSCheck{
-		OK: true, Domain: domain, Status: status, Addresses: addrs,
-		GatewayAddresses: gateway, SuggestedAddress: suggested, DNSRequired: needs,
-	}
-}
-
-var simpleDial = func(ctx context.Context, address string) (net.Conn, error) {
-	var d net.Dialer
-	return d.DialContext(ctx, "tcp", address)
-}
-
-// simpleIsLoopback: from the panel's container such an address is the
-// container itself, while HAProxy (on the host) reaches the host's service.
-func simpleIsLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && a.IsLoopback()
-}
-
-func simpleIsPrivate(host string) bool {
-	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && (a.IsPrivate() || a.IsLinkLocalUnicast())
-}
-
-// simpleBackendProbe connects to a site's server and finds out whether it
-// speaks HTTPS, and whether its certificate is one HAProxy can verify.
-func simpleBackendProbe(host string, port int64) api.SimpleBackendProbe {
-	out := api.SimpleBackendProbe{OK: true, Host: host, Port: port, Checked: true, Private: simpleIsPrivate(host)}
-	if simpleIsLoopback(host) {
-		out.Checked = false
-		return out
-	}
-	address := net.JoinHostPort(strings.Trim(host, "[]"), strconv.FormatInt(port, 10))
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	conn, err := simpleDial(ctx, address)
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	out.Reachable = true
-	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
-	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} // #nosec G402 -- only to read the certificate
-	if net.ParseIP(strings.Trim(host, "[]")) == nil {
-		cfg.ServerName = host
-	}
-	client := tls.Client(conn, cfg)
-	err = client.Handshake()
-	defer client.Close()
-	if err != nil {
-		return out
-	}
-	out.TLS = true
-	state := client.ConnectionState()
-	if len(state.PeerCertificates) > 0 {
-		pool := x509.NewCertPool()
-		for _, ca := range state.PeerCertificates[1:] {
-			pool.AddCert(ca)
-		}
-		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: strings.Trim(host, "[]"), Intermediates: pool})
-		out.Trusted = verr == nil
-	}
-	return out
-}
 
 // ---- changes ----
 

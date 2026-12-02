@@ -88,7 +88,7 @@ func (a *App) registerSimpleMode() {
 
 	a.Handle("simple.publish", page("simple_publish.html", func(c *Ctx) (map[string]any, error) {
 		return map[string]any{
-			"certificate_source": a.Deps.siteCertificateSource(),
+			"certificate_source": a.Deps.siteDiagnostics().CertificateSource(),
 			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
 		}, nil
 	}))
@@ -148,7 +148,7 @@ func (a *App) registerSimpleMode() {
 		if err != nil {
 			return c.apiJSON(400, api.Error{Error: "Enter the site address, for example blog.example.com."})
 		}
-		return c.apiJSON(200, a.Deps.simpleDNSCheck(domain))
+		return c.apiJSON(200, a.Deps.siteDiagnostics().DNSCheck(domain))
 	})
 
 	a.Handle("simple.api_backend_probe", func(c *Ctx) error {
@@ -165,7 +165,7 @@ func (a *App) registerSimpleMode() {
 		if msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		return c.apiJSON(200, simpleBackendProbe(req.Host, req.Port))
+		return c.apiJSON(200, a.Deps.siteDiagnostics().BackendProbe(req.Host, req.Port))
 	})
 
 	a.Handle("simple.api_create", func(c *Ctx) error {

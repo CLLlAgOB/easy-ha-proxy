@@ -3,6 +3,7 @@ package app
 // Ports of services_authelia_settings.py and routes_authelia_settings.py.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
@@ -128,7 +129,7 @@ func mailText(v any, label string, maximum int, required bool) (string, error) {
 	if required && t == "" {
 		return "", validation.ValueErr("%s is required", label)
 	}
-	if pycompat.Len(t) > maximum || controlRe.MatchString(t) {
+	if pycompat.Len(t) > maximum || validation.ControlRe.MatchString(t) {
 		return "", validation.ValueErr("%s contains invalid characters or is too long", label)
 	}
 	return t, nil
@@ -237,7 +238,7 @@ func validateMailSettingsPayload(v any) (*pycompat.Map, error) {
 	if !ok {
 		return nil, &ValueError{Msg: "password must be a string"}
 	}
-	if pycompat.Len(password) > 1024 || controlRe.MatchString(password) {
+	if pycompat.Len(password) > 1024 || validation.ControlRe.MatchString(password) {
 		return nil, &ValueError{Msg: "password contains invalid characters or is too long"}
 	}
 	if pa == "replace" && password == "" {
@@ -290,7 +291,7 @@ func validateMailSettingsPayload(v any) (*pycompat.Map, error) {
 
 func validRevision(v any) bool {
 	s, ok := v.(string)
-	return ok && hex64Re.MatchString(s)
+	return ok && haproxy.Hex64Re.MatchString(s)
 }
 
 func (deps *Deps) saveMailSettings(payload any, revision any) *pycompat.Map {

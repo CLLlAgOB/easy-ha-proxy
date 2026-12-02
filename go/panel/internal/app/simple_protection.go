@@ -96,7 +96,7 @@ func (deps *Deps) simpleGeoSuggestion(clientIP string) (string, string) {
 			return cc, "you"
 		}
 	}
-	for _, ip := range deps.gatewayAddresses() {
+	for _, ip := range deps.siteDiagnostics().GatewayAddresses() {
 		if public(ip) {
 			if cc := strings.ToUpper(deps.countryReader.CountryCode(ip)); cc != "" {
 				return cc, "gateway"

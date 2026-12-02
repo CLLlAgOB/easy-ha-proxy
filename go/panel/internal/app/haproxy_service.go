@@ -14,10 +14,6 @@ type RenderError = haproxy.RenderError
 type Op = haproxy.Op
 type StaleEntry = haproxy.StaleEntry
 
-var configSourceOrder = haproxy.ConfigSourceOrder
-var hex64Re = haproxy.Hex64Re
-var isoCountryRe = haproxy.IsoCountryRe
-
 func (deps *Deps) haproxyService() *haproxy.Service {
 	return &haproxy.Service{
 		Paths: deps.Paths, ControlSocket: deps.haproxyControlSocket,

@@ -6,7 +6,6 @@ import (
 	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"io"
-	"strings"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -217,5 +216,3 @@ func (a *App) registerSiteRoutes() {
 		return c.JSON(200, pycompat.NewMap("ok", ok, okKey(ok), msg))
 	})
 }
-
-var _ = strings.TrimSpace

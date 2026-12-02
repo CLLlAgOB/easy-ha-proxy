@@ -1,0 +1,793 @@
+package monitoring
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/audit"
+	"easy-ha-proxy/panel/internal/daemon"
+	"easy-ha-proxy/panel/internal/proxyruntime"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/jinja"
+)
+
+type Service struct {
+	Socket   string
+	Display  *proxyruntime.DisplayNames
+	Audit    *audit.AuditLog
+	AlertGet func(string, []router.QueryValue, time.Duration) (any, error)
+}
+
+// Kept in step with RANGES/CHART_SERIES in easy-ha-proxy-metricsd.py.
+var (
+	monitoringRangeSec = map[string]int64{"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400,
+		"30d": 30 * 86400, "90d": 90 * 86400, "1y": 365 * 86400}
+	monitoringCharts = []string{"requests", "traffic", "responses", "latency", "connections", "cpu", "memory",
+		"disk", "diskio", "network", "temperature", "percentiles", "refusals"}
+	// The monitors the page can switch, as the daemon names them.
+	monitoringMonitors = []string{"machine", "components", "disk", "network", "temperature", "percentiles", "refusals",
+		"requests", "traffic", "responses", "latency", "connections", "uplinks", "availability"}
+	componentPrefixes = []string{"easy-ha-proxy-", "haproxy-"}
+)
+
+const (
+	monitoringDefaultRange = "24h"
+	maxWindowSeconds       = 366 * 86400
+	minWindowSeconds       = 60
+	maxMonitoringEvents    = 200
+	maxAttention           = 8
+)
+
+func (service *Service) transport() *daemon.UnixHTTP {
+	return &daemon.UnixHTTP{Service: "metricsd", SocketPath: service.Socket}
+}
+
+// get is metricsd_client._get_json; a non-object answer is the
+// AttributeError the service layer's payload.get raised.
+func (service *Service) get(path string, params []router.QueryValue, timeout time.Duration) (*pycompat.Map, error) {
+	v, err := service.transport().Get(path, daemon.HTTPOptions{Params: params, Timeout: timeout})
+	if err != nil {
+		return nil, err
+	}
+	m, ok := pycompat.AsMap(v)
+	if !ok {
+		return nil, pycompat.MissingAttribute(v, "get")
+	}
+	return m, nil
+}
+
+// save is a settings POST: a refused value comes back as a Rejected.
+func (service *Service) save(path string, body *pycompat.Map) (*pycompat.Map, error) {
+	v, err := service.transport().Post(path, body, daemon.HTTPOptions{Timeout: 10 * time.Second, RejectedStatus: 400, RequireObject: true})
+	if err != nil {
+		return nil, err
+	}
+	m, _ := pycompat.AsMap(v)
+	return m, nil
+}
+
+// Window is normalize_window: a since/until pair, or nil for the preset.
+type Window struct{ since, until int64 }
+
+func NormalizeWindow(since, until string, hasSince, hasUntil bool) *Window {
+	if !hasSince || !hasUntil {
+		return nil
+	}
+	start, err1 := pycompat.ParseInt(since)
+	end, err2 := pycompat.ParseInt(until)
+	if err1 != nil || err2 != nil || start <= 0 || end <= 0 || end-start < minWindowSeconds {
+		return nil
+	}
+	if end-start > maxWindowSeconds {
+		start = end - maxWindowSeconds
+	}
+	return &Window{start, end}
+}
+
+// windowParams is _window_params.
+func windowParams(rangeKey, site string, w *Window) []router.QueryValue {
+	params := []router.QueryValue{{Key: "range", Value: rangeKey}}
+	if site != "" {
+		params = append(params, router.QueryValue{Key: "site", Value: site})
+	}
+	if w != nil {
+		params = append(params, router.QueryValue{Key: "since", Value: fmt.Sprint(w.since)}, router.QueryValue{Key: "until", Value: fmt.Sprint(w.until)})
+	}
+	return params
+}
+
+func componentLabel(name, group string) string {
+	if group == "service" {
+		for _, prefix := range componentPrefixes {
+			if strings.HasPrefix(name, prefix) && len(name) > len(prefix) {
+				return name[len(prefix):]
+			}
+		}
+	}
+	return name
+}
+
+func (service *Service) Sites() ([]api.MonitoringSite, error) {
+	payload, err := service.get("/api/v1/metrics/sites", nil, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	sites := []api.MonitoringSite{}
+	for _, entry := range pycompat.ListEntries(payload, "sites") {
+		proxy := pycompat.OrStr(pycompat.Get(entry, "proxy"))
+		if proxy == "" {
+			continue
+		}
+		sites = append(sites, api.MonitoringSite{Proxy: proxy, Label: service.Display.Label(proxy)})
+	}
+	sort.SliceStable(sites, func(i, j int) bool {
+		return strings.ToLower(sites[i].Label) < strings.ToLower(sites[j].Label)
+	})
+	return sites, nil
+}
+
+func labelEntries(list []any, label func(entry *pycompat.Map) string) {
+	for _, e := range list {
+		if m, ok := pycompat.AsMap(e); ok {
+			m.Set("label", label(m))
+		}
+	}
+}
+
+func (service *Service) labelStates(payload *pycompat.Map) {
+	objects := pycompat.ListEntries(payload, "objects")
+	serversPerProxy := map[string]int{}
+	hasBackendRow := map[string]bool{}
+	for _, entry := range objects {
+		proxy := pycompat.StrOrEmpty(pycompat.Get(entry, "proxy"))
+		if jinja.Truthy(pycompat.Get(entry, "server")) {
+			serversPerProxy[proxy]++
+		} else {
+			hasBackendRow[proxy] = true
+		}
+	}
+	kept := []any{}
+	for _, entry := range objects {
+		proxy := pycompat.StrOrEmpty(pycompat.Get(entry, "proxy"))
+		// Only ever collapse into a row that exists.
+		if !jinja.Truthy(pycompat.Get(entry, "server")) || !hasBackendRow[proxy] || serversPerProxy[proxy] > 1 {
+			kept = append(kept, entry)
+		}
+	}
+	labelEntries(kept, func(m *pycompat.Map) string { return service.Display.Label(pycompat.StrOrEmpty(m.Value("proxy"))) })
+	payload.Set("objects", kept)
+	payload.Set("collapsed", int64(len(objects)-len(kept)))
+}
+
+func Range(raw string) string {
+	value := strings.ToLower(pycompat.StripSpace(raw))
+	if _, ok := monitoringRangeSec[value]; ok {
+		return value
+	}
+	return monitoringDefaultRange
+}
+
+// ---- uplinks ----
+
+func isLocalHost(host string) bool {
+	text := strings.Trim(host, "[]")
+	if text == "localhost" || text == "" {
+		return true
+	}
+	// ipaddress.ip_address(text).is_loopback: Python 3.12 does not unmap
+	// ::ffff:127.0.0.1, so neither does this.
+	a, ok := validation.PyIPAddress(text)
+	return ok && a.IsLoopback() && !a.Is4In6()
+}
+
+func share(part, total int64) float64 {
+	if total == 0 {
+		return 0.0
+	}
+	return pycompat.Round(100.0*float64(part)/float64(total), 1)
+}
+
+func rangeOf(payload *pycompat.Map, rangeKey string) api.MetricsWindow {
+	r, has := payload.Get("range")
+	if !has {
+		r = rangeKey
+	}
+	since, has := payload.Get("since")
+	if !has {
+		since = int64(0)
+	}
+	until, has := payload.Get("until")
+	if !has {
+		until = int64(0)
+	}
+	return api.MetricsWindow{Range: r, Since: since, Until: until}
+}
+
+func (service *Service) Channels(rangeKey string, w *Window) (*api.MonitoringChannels, error) {
+	servers := service.Display.BackendServers()
+	payload, err := service.get("/api/v1/metrics/servers", windowParams(rangeKey, "", w), 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	labels, _ := pycompat.AsMap(pycompat.OrValue(payload.Value("labels"), pycompat.NewMap()))
+	if labels == nil {
+		labels = pycompat.NewMap()
+	}
+	hidden := map[string]bool{}
+	for _, h := range pycompat.ListEntries(payload, "hidden") {
+		if hs, ok := h.(string); ok {
+			hidden[hs] = true
+		}
+	}
+	measured := map[[2]string]*pycompat.Map{}
+	for _, row := range pycompat.ListEntries(payload, "servers") {
+		if m, ok := pycompat.AsMap(row); ok {
+			measured[[2]string{jinja.Str(m.Value("proxy")), jinja.Str(m.Value("server"))}] = m
+		}
+	}
+	type channel struct {
+		host                        string
+		label                       any
+		names, backends             []string
+		backup                      bool
+		bytesIn, bytesOut, sessions int64
+		hidden                      bool
+	}
+	var order []*channel
+	grouped := map[string]*channel{}
+	for _, entry := range servers {
+		if isLocalHost(entry.Host) {
+			continue
+		}
+		ch := grouped[entry.Host]
+		if ch == nil {
+			label, found := labels.Get(entry.Host)
+			if !found {
+				label = ""
+			}
+			ch = &channel{host: entry.Host, label: label, backup: true}
+			grouped[entry.Host] = ch
+			order = append(order, ch)
+		}
+		ch.names = append(ch.names, entry.Server)
+		ch.backends = append(ch.backends, entry.Proxy)
+		// A link is only a reserve if every server on it is one.
+		if !entry.Backup {
+			ch.backup = false
+		}
+		if row := measured[[2]string{entry.Proxy, entry.Server}]; row != nil {
+			for _, col := range []struct {
+				key string
+				dst *int64
+			}{{"bytes_in", &ch.bytesIn}, {"bytes_out", &ch.bytesOut}, {"sessions", &ch.sessions}} {
+				n, err := pycompat.IntOrZero(row.Value(col.key))
+				if err != nil {
+					return nil, err
+				}
+				*col.dst += n
+			}
+		}
+	}
+	for _, ch := range order {
+		ch.hidden = hidden[ch.host]
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		if a.hidden != b.hidden {
+			return !a.hidden
+		}
+		if a.backup != b.backup {
+			return !a.backup
+		}
+		ta, tb := a.bytesIn+a.bytesOut, b.bytesIn+b.bytesOut
+		if ta != tb {
+			return ta > tb
+		}
+		return a.host < b.host
+	})
+	var total int64
+	for _, ch := range order {
+		if !ch.hidden {
+			total += ch.bytesIn + ch.bytesOut
+		}
+	}
+	shown, put := []api.MonitoringChannel{}, []api.MonitoringChannel{}
+	for _, ch := range order {
+		// The name HAProxy was given is the best default label there is.
+		counts := map[string]int{}
+		common, best := "", 0
+		for _, n := range ch.names {
+			counts[n]++
+		}
+		for _, n := range ch.names {
+			if counts[n] > best {
+				common, best = n, counts[n]
+			}
+		}
+		uniq := map[string]bool{}
+		var backends []string
+		for _, b := range ch.backends {
+			if !uniq[b] {
+				uniq[b] = true
+				backends = append(backends, b)
+			}
+		}
+		sort.Strings(backends)
+		bytesTotal := ch.bytesIn + ch.bytesOut
+		sh := 0.0
+		if !ch.hidden {
+			sh = share(bytesTotal, total)
+		}
+		item := api.MonitoringChannel{
+			Host: ch.host, Label: ch.label, Backends: backends, Backup: ch.backup,
+			BytesIn: ch.bytesIn, BytesOut: ch.bytesOut, Sessions: ch.sessions, Hidden: ch.hidden,
+			DefaultLabel: common, BackendCount: len(backends), BytesTotal: bytesTotal, Share: api.Percentage(sh),
+		}
+		if ch.hidden {
+			put = append(put, item)
+		} else {
+			shown = append(shown, item)
+		}
+	}
+	return &api.MonitoringChannels{OK: true, MetricsWindow: rangeOf(payload, rangeKey), Channels: shown, Hidden: put, BytesTotal: total}, nil
+}
+
+func (service *Service) BackendTraffic(rangeKey string, w *Window) (*api.MonitoringTraffic, error) {
+	payload, err := service.get("/api/v1/metrics/servers", windowParams(rangeKey, "", w), 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		proxy, label                string
+		bytesIn, bytesOut, sessions int64
+	}
+	var order []*entry
+	grouped := map[string]*entry{}
+	for _, row := range pycompat.ListEntries(payload, "servers") {
+		proxy := pycompat.StrOrEmpty(pycompat.Get(row, "proxy"))
+		if proxy == "" {
+			continue
+		}
+		e := grouped[proxy]
+		if e == nil {
+			e = &entry{proxy: proxy}
+			grouped[proxy] = e
+			order = append(order, e)
+		}
+		for _, col := range []struct {
+			key string
+			dst *int64
+		}{{"bytes_in", &e.bytesIn}, {"bytes_out", &e.bytesOut}, {"sessions", &e.sessions}} {
+			n, err := pycompat.IntOrZero(pycompat.Get(row, col.key))
+			if err != nil {
+				return nil, err
+			}
+			*col.dst += n
+		}
+	}
+	var total int64
+	for _, e := range order {
+		e.label = service.Display.Label(e.proxy)
+		total += e.bytesIn + e.bytesOut
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		ti, tj := order[i].bytesIn+order[i].bytesOut, order[j].bytesIn+order[j].bytesOut
+		if ti != tj {
+			return ti > tj
+		}
+		return strings.ToLower(order[i].label) < strings.ToLower(order[j].label)
+	})
+	items := make([]api.MonitoringTrafficRow, 0, len(order))
+	for _, e := range order {
+		bt := e.bytesIn + e.bytesOut
+		items = append(items, api.MonitoringTrafficRow{
+			Proxy: e.proxy, BytesIn: e.bytesIn, BytesOut: e.bytesOut, Sessions: e.sessions,
+			Label: e.label, BytesTotal: bt, Share: api.Percentage(share(bt, total)),
+		})
+	}
+	return &api.MonitoringTraffic{OK: true, MetricsWindow: rangeOf(payload, rangeKey), Backends: items, BytesTotal: total}, nil
+}
+
+func (service *Service) BackendRequests(rangeKey string, w *Window) (*api.MonitoringRequests, error) {
+	payload, err := service.get("/api/v1/metrics/backends", windowParams(rangeKey, "", w), 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	items := []api.MonitoringRequestRow{}
+	for _, entry := range pycompat.ListEntries(payload, "backends") {
+		proxy := pycompat.StrOrEmpty(pycompat.Get(entry, "proxy"))
+		requests, err := pycompat.IntOrZero(pycompat.Get(entry, "requests"))
+		if err != nil {
+			return nil, err
+		}
+		if proxy == "" || requests <= 0 {
+			continue
+		}
+		classes := map[string]int64{}
+		var answered int64
+		for _, col := range []string{"resp_2xx", "resp_3xx", "resp_4xx", "resp_5xx"} {
+			n, err := pycompat.IntOrZero(pycompat.Get(entry, col))
+			if err != nil {
+				return nil, err
+			}
+			classes[col] = n
+			answered += n
+		}
+		msValue := func(key string) (*int64, error) {
+			v := pycompat.Get(entry, key)
+			if v == nil {
+				return nil, nil
+			}
+			n, err := pycompat.Int(v)
+			return &n, err
+		}
+		avg, err := msValue("response_ms_avg")
+		if err != nil {
+			return nil, err
+		}
+		peak, err := msValue("response_ms_max")
+		if err != nil {
+			return nil, err
+		}
+		bin, err := pycompat.IntOrZero(pycompat.Get(entry, "bytes_in"))
+		if err != nil {
+			return nil, err
+		}
+		bout, err := pycompat.IntOrZero(pycompat.Get(entry, "bytes_out"))
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, api.MonitoringRequestRow{
+			Proxy: proxy, Label: service.Display.Label(proxy), Requests: requests, Answered: answered,
+			Response4xx: classes["resp_4xx"], Response5xx: classes["resp_5xx"],
+			Share4xx: api.Percentage(share(classes["resp_4xx"], answered)), Share5xx: api.Percentage(share(classes["resp_5xx"], answered)),
+			ResponseMSAvg: avg, ResponseMSMax: peak, BytesTotal: bin + bout,
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Requests != items[j].Requests {
+			return items[i].Requests > items[j].Requests
+		}
+		return strings.ToLower(items[i].Label) < strings.ToLower(items[j].Label)
+	})
+	var total int64
+	for _, it := range items {
+		total += it.Requests
+	}
+	return &api.MonitoringRequests{OK: true, MetricsWindow: rangeOf(payload, rangeKey), Backends: items, RequestsTotal: total}, nil
+}
+
+// ---- events and attention ----
+
+var eventActions = []struct{ action, label string }{
+	{"config.apply", "Configuration applied"}, {"config.rollback", "Configuration rolled back"},
+	{"config.revert", "Configuration reverted"}, {"config.restore", "Configuration restored"},
+	{"config.upload", "Configuration uploaded"}, {"site.create", "Site added"}, {"site.update", "Site changed"},
+	{"site.delete", "Site removed"}, {"tcp_proxy.create", "TCP proxy added"}, {"tcp_proxy.update", "TCP proxy changed"},
+	{"tcp_proxy.delete", "TCP proxy removed"}, {"udp_forward.create", "UDP forward added"},
+	{"udp_forward.update", "UDP forward changed"}, {"udp_forward.delete", "UDP forward removed"},
+	{"vars.update", "Variables changed"}, {"backend.state", "Server state changed"},
+	{"backend.weight", "Server weight changed"}, {"service.control", "Service action"},
+	{"update.apply", "Update started"}, {"restore.start", "Restore from a backup started"},
+	{"system.reboot", "Reboot"}, {"geoip.countries", "Country rules changed"},
+	{"adaptive.mode", "Adaptive protection mode changed"}, {"certificate.issue", "Certificate issued"},
+	{"certificate.restore", "Certificate restored"}, {"certificate.standby_activate", "Standby certificate activated"},
+}
+
+var eventTransitions = map[string]string{"fired": "alert", "escalated": "alert", "recovered": "recovered"}
+
+func ruleTitles(catalogue []any, needName bool) map[string]string {
+	titles := map[string]string{}
+	for _, rule := range catalogue {
+		m, ok := pycompat.AsMap(rule)
+		if !ok || (needName && !jinja.Truthy(m.Value("name"))) {
+			continue
+		}
+		titles[pycompat.StrOrEmpty(m.Value("name"))] = pycompat.StrOrEmpty(m.Value("title"))
+	}
+	return titles
+}
+
+func (service *Service) alertdStateMap(limit int) (*pycompat.Map, error) {
+	v, err := service.AlertGet("/api/v1/alerts/state", []router.QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := pycompat.AsMap(v)
+	if !ok {
+		return nil, pycompat.MissingAttribute(v, "get")
+	}
+	return m, nil
+}
+
+func (service *Service) Events(rangeKey string, w *Window) (*api.MonitoringEvents, error) {
+	now := time.Now().Unix()
+	since, until := now-monitoringRangeSec[rangeKey], now
+	if w != nil {
+		since, until = w.since, w.until
+	}
+	labels := map[string]string{}
+	actions := make([]string, 0, len(eventActions))
+	for _, ea := range eventActions {
+		labels[ea.action] = ea.label
+		actions = append(actions, ea.action)
+	}
+	found := []api.MonitoringEvent{}
+	changes := service.Audit.Query(audit.AuditQuery{Actions: actions, Result: audit.AuditResultSuccess, Since: since, Until: until, Limit: maxMonitoringEvents})
+	totalChanges, err := pycompat.IntOrZero(changes.Value("total"))
+	if err != nil {
+		return nil, err
+	}
+	truncated := totalChanges > maxMonitoringEvents
+	for _, row := range pycompat.ListEntries(changes, "events") {
+		action := pycompat.StrOrEmpty(pycompat.Get(row, "action"))
+		ts, err := pycompat.IntOrZero(pycompat.Get(row, "ts"))
+		if err != nil {
+			return nil, err
+		}
+		label := labels[action]
+		if label == "" {
+			label = action
+		}
+		found = append(found, api.MonitoringEvent{
+			TS: ts, Kind: "change", Label: label,
+			Object:  pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "object_id")), 120),
+			Actor:   pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "actor")), 60),
+			Summary: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "summary")), 160),
+		})
+	}
+	available := true
+	var history *pycompat.Map
+	hv, err := service.AlertGet("/api/v1/alerts/history", []router.QueryValue{{Key: "since", Value: fmt.Sprint(since)}, {Key: "until", Value: fmt.Sprint(until)}, {Key: "limit", Value: "500"}}, 15*time.Second)
+	if err != nil {
+		if !daemon.IsUnavailable(err) {
+			return nil, err
+		}
+		available = false
+		history = pycompat.NewMap()
+	} else if history, _ = pycompat.AsMap(hv); history == nil {
+		return nil, pycompat.MissingAttribute(hv, "get")
+	}
+	titles := map[string]string{}
+	if available {
+		state, err := service.alertdStateMap(1)
+		if err != nil && !daemon.IsUnavailable(err) {
+			return nil, err
+		}
+		if err == nil {
+			titles = ruleTitles(pycompat.ListEntries(state, "catalogue"), true)
+		}
+	}
+	var alertRows []api.MonitoringEvent
+	for _, row := range pycompat.ListEntries(history, "events") {
+		kind := eventTransitions[pycompat.StrOrEmpty(pycompat.Get(row, "transition"))]
+		ts, err := pycompat.IntOrZero(pycompat.Get(row, "ts"))
+		if err != nil {
+			return nil, err
+		}
+		// An engine older than the `until` filter answers with everything after `since`.
+		if kind == "" || ts < since || ts > until {
+			continue
+		}
+		rule := pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "rule")), 80)
+		label := "Recovered"
+		if kind == "alert" {
+			label = "Alert"
+		}
+		title := titles[rule]
+		if title == "" {
+			title = rule
+		}
+		severity := pycompat.StrOrEmpty(pycompat.Get(row, "severity"))
+		alertRows = append(alertRows, api.MonitoringEvent{
+			TS: ts, Kind: kind, Label: label,
+			Object:   pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "subject")), 120),
+			Summary:  pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "summary")), 160),
+			Severity: &severity, Rule: &rule, Title: &title,
+		})
+	}
+	sort.SliceStable(alertRows, func(i, j int) bool { return alertRows[i].TS < alertRows[j].TS })
+	if len(alertRows) > maxMonitoringEvents {
+		alertRows = alertRows[len(alertRows)-maxMonitoringEvents:]
+		truncated = true
+	}
+	found = append(found, alertRows...)
+	sort.SliceStable(found, func(i, j int) bool { return found[i].TS < found[j].TS })
+	return &api.MonitoringEvents{OK: true, Since: since, Until: until, Events: found, Truncated: truncated, AlertsAvailable: available}, nil
+}
+
+var attentionSeverities = []string{"critical", "warning"}
+
+func (service *Service) Attention() (*api.MonitoringAttention, error) {
+	state, err := service.alertdStateMap(1)
+	if err != nil {
+		if daemon.IsUnavailable(err) {
+			return &api.MonitoringAttention{OK: true, Items: []api.MonitoringAlert{}}, nil
+		}
+		return nil, err
+	}
+	titles := ruleTitles(pycompat.ListEntries(state, "catalogue"), false)
+	type item struct {
+		row  api.MonitoringAlert
+		rank int
+	}
+	var items []item
+	for _, group := range []struct {
+		key     string
+		pending bool
+	}{{"active", false}, {"pending", true}} {
+		for _, row := range pycompat.ListEntries(state, group.key) {
+			severity := pycompat.StrOrEmpty(pycompat.Get(row, "severity"))
+			sev := -1
+			for i, s := range attentionSeverities {
+				if s == severity {
+					sev = i
+				}
+			}
+			if sev < 0 {
+				continue
+			}
+			rule := pycompat.StrOrEmpty(pycompat.Get(row, "rule"))
+			since, err := pycompat.IntOrZero(pycompat.Get(row, "since_ts"))
+			if err != nil {
+				return nil, err
+			}
+			title := titles[rule]
+			if title == "" {
+				title = rule
+			}
+			items = append(items, item{row: api.MonitoringAlert{
+				Rule: rule, Title: title, Subject: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "subject")), 120),
+				Severity: severity, Pending: group.pending, Since: since,
+				Summary: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "summary")), 200),
+			}, rank: sev})
+		}
+	}
+	// Firing before pending, critical before warning, the newest first.
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.row.Pending != b.row.Pending {
+			return !a.row.Pending
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		return a.row.Since > b.row.Since
+	})
+	shown := min(maxAttention, len(items))
+	out := make([]api.MonitoringAlert, 0, shown)
+	for _, it := range items[:shown] {
+		out = append(out, it.row)
+	}
+	return &api.MonitoringAttention{OK: true, Available: true, Items: out, More: len(items) - shown}, nil
+}
+
+// ---- the routes ----
+
+type SiteQuery struct {
+	Range      string
+	Site       string
+	Window     *Window
+	Chart      string
+	Components string
+}
+
+func (service *Service) ForSite(path string, query SiteQuery) (*pycompat.Map, error) {
+	sites, err := service.Sites()
+	if err != nil {
+		return nil, err
+	}
+	site := pickSite(sites, query.Site)
+	params := windowParams(query.Range, site, query.Window)
+	if query.Chart != "" {
+		components := strings.ToLower(pycompat.StripSpace(query.Components))
+		on := "1"
+		if components == "0" || components == "false" || components == "no" {
+			on = "0"
+		}
+		params = append(params, router.QueryValue{Key: "chart", Value: query.Chart}, router.QueryValue{Key: "components", Value: on})
+	}
+	payload, err := service.get(path, params, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	switch path {
+	case "/api/v1/metrics/summary":
+		health, _ := pycompat.AsMap(pycompat.OrValue(payload.Value("health"), pycompat.NewMap()))
+		if health != nil {
+			for _, group := range []string{"backends", "servers"} {
+				labelEntries(pycompat.ListEntries(health, group), func(m *pycompat.Map) string { return service.Display.Label(pycompat.StrOrEmpty(m.Value("proxy"))) })
+			}
+		}
+		label := ""
+		if site != "" {
+			label = service.Display.Label(site)
+		}
+		payload.Set("site_label", label)
+	case "/api/v1/metrics/series":
+		labelEntries(pycompat.ListEntries(payload, "components"), func(m *pycompat.Map) string {
+			return componentLabel(pycompat.StrOrEmpty(m.Value("name")), pycompat.StrOrEmpty(m.Value("group")))
+		})
+	case "/api/v1/metrics/states":
+		service.labelStates(payload)
+	}
+	return payload, nil
+}
+
+func pickSite(sites []api.MonitoringSite, raw string) string {
+	candidate := pycompat.StripSpace(raw)
+	if candidate == "" || strings.EqualFold(candidate, "all") {
+		return ""
+	}
+	for _, site := range sites {
+		if site.Proxy == candidate {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func Chart(raw string) string {
+	name := strings.ToLower(pycompat.StripSpace(raw))
+	if slices.Contains(monitoringCharts, name) {
+		return name
+	}
+	return ""
+}
+
+func Charts() []string { return slices.Clone(monitoringCharts) }
+
+func (service *Service) Storage() (any, error) {
+	return service.transport().Get("/api/v1/metrics/storage", daemon.HTTPOptions{Timeout: 10 * time.Second})
+}
+
+func (service *Service) SaveChannelLabels(labels, hiddenValue any) (*pycompat.Map, error) {
+	mapping, ok := pycompat.AsMap(labels)
+	if !ok {
+		return nil, &validation.ValueError{Msg: "labels must be an object"}
+	}
+	body := pycompat.NewMap("labels", mapping)
+	// Leaving hidden out asks metricsd to preserve the existing list.
+	if hiddenValue != nil {
+		hidden, ok := hiddenValue.([]any)
+		if !ok {
+			return nil, &validation.ValueError{Msg: "hidden must be a list"}
+		}
+		body.Set("hidden", hidden)
+	}
+	return service.save("/api/v1/metrics/channel-labels", body)
+}
+
+func (service *Service) SaveMonitors(value any) (*pycompat.Map, error) {
+	changes, ok := pycompat.AsMap(value)
+	if !ok || changes.Len() == 0 {
+		return nil, &validation.ValueError{Msg: "monitors must be a non-empty object"}
+	}
+	cleaned := pycompat.NewMap()
+	var err error
+	changes.Each(func(key, value any) {
+		if err != nil {
+			return
+		}
+		name := jinja.Str(key)
+		if !slices.Contains(monitoringMonitors, name) {
+			err = &validation.ValueError{Msg: "unknown monitor: " + pycompat.TruncateRunes(name, 40)}
+			return
+		}
+		if _, ok := value.(bool); !ok {
+			err = &validation.ValueError{Msg: name + " must be true or false"}
+			return
+		}
+		cleaned.Set(name, value)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return service.save("/api/v1/metrics/monitors", pycompat.NewMap("monitors", cleaned))
+}

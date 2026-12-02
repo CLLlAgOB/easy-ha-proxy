@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/daemon"
 	"fmt"
 	"log"
 	"os"
@@ -180,3 +181,14 @@ func (deps *Deps) ControldGetAttackers(timeout time.Duration) *pyyaml.Map {
 	}
 	return fail("controld payload is not a JSON object")
 }
+
+func pick(list []string, value string, def string) string {
+	for _, v := range list {
+		if v == value {
+			return v
+		}
+	}
+	return def
+}
+
+func isUnavailable(err error) bool { return daemon.IsUnavailable(err) }

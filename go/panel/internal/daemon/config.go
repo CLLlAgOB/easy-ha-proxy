@@ -1,7 +1,10 @@
 // Package daemon contains the panel clients for the host's Unix sockets.
 package daemon
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // Config specifies the daemon sockets and credentials used by a client set.
 type Config struct {
@@ -35,4 +38,10 @@ func (e *OSError) Error() string { return e.Msg }
 // FormatFileError includes the path in the Python-compatible file error.
 func FormatFileError(err error, path string) string {
 	return FormatOSError(err) + ": '" + path + "'"
+}
+
+// IsUnavailable reports loss of the daemon transport.
+func IsUnavailable(err error) bool {
+	var down *Unavailable
+	return errors.As(err, &down)
 }

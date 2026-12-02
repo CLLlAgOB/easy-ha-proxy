@@ -124,7 +124,7 @@ func (deps *Deps) promHAProxy() (any, error) {
 }
 
 func (deps *Deps) promStorage() (any, error) {
-	v, err := deps.metricsdTransport().Get("/api/v1/metrics/storage", HTTPOptions{Timeout: 10 * time.Second})
+	v, err := deps.monitoring.Storage()
 	if err != nil {
 		return nil, err
 	}

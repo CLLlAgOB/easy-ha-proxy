@@ -11,8 +11,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-
-	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
 var pauseActions = map[string]struct {
@@ -189,5 +187,3 @@ func (a *App) registerSitesPage() {
 		return c.JSON(status, res)
 	})
 }
-
-var _ = pyyaml.NewMap

@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -850,5 +849,3 @@ func (a *App) registerAutheliaACL() {
 		return render(ui, &active)
 	})
 }
-
-var _ = sort.Strings
