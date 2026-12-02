@@ -887,9 +887,9 @@ func (a *App) registerMonitoring() {
 		var err error
 		switch {
 		case !isMap:
-			err = &ValueError{"labels must be an object"}
+			err = &ValueError{Msg: "labels must be an object"}
 		case hiddenV != nil && !isList:
-			err = &ValueError{"hidden must be a list"}
+			err = &ValueError{Msg: "hidden must be a list"}
 		default:
 			body := newMap("labels", labels)
 			// Omitted rather than empty when unchanged: "absent" means "leave it".
@@ -928,7 +928,7 @@ func (a *App) registerMonitoring() {
 		var err error
 		changes, isMap := asMap(changesV)
 		if !isMap || changes.Len() == 0 {
-			err = &ValueError{"monitors must be a non-empty object"}
+			err = &ValueError{Msg: "monitors must be a non-empty object"}
 		} else {
 			cleaned := newMap()
 			changes.Each(func(k, v any) {
@@ -937,11 +937,11 @@ func (a *App) registerMonitoring() {
 				}
 				name := pyStr(k)
 				if pick(monitoringMonitors, name, "") == "" {
-					err = &ValueError{"unknown monitor: " + truncRunes(name, 40)}
+					err = &ValueError{Msg: "unknown monitor: " + truncRunes(name, 40)}
 					return
 				}
 				if _, isB := v.(bool); !isB {
-					err = &ValueError{name + " must be true or false"}
+					err = &ValueError{Msg: name + " must be true or false"}
 					return
 				}
 				cleaned.Set(name, v)

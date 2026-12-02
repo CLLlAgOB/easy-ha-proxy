@@ -118,7 +118,7 @@ func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string
 		}
 		out.Set("backend_host", host)
 		if strings.ToLower(host) == "localhost" || isLoopbackLiteral(host) {
-			return &ValueError{"backend_host must not use a loopback address; use a container or LAN backend"}
+			return &ValueError{Msg: "backend_host must not use a loopback address; use a container or LAN backend"}
 		}
 		bs, be, bv, err := parsePortRange(raw.Value("backend_port"), "backend_port")
 		if err != nil {
@@ -126,7 +126,7 @@ func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string
 		}
 		out.Set("backend_port", bv)
 		if le-ls != be-bs {
-			return &ValueError{"listen_port and backend_port ranges must contain the same number of ports"}
+			return &ValueError{Msg: "listen_port and backend_port ranges must contain the same number of ports"}
 		}
 		for _, f := range []struct {
 			name string
@@ -169,10 +169,10 @@ func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
 	}
 	out.Set("backup_host", bh)
 	if strings.ToLower(bh) == "localhost" || isLoopbackLiteral(bh) {
-		return &ValueError{"backup_host must not use a loopback address"}
+		return &ValueError{Msg: "backup_host must not use a loopback address"}
 	}
 	if strings.ToLower(bh) == strings.ToLower(pyStr(out.Value("backend_host"))) {
-		return &ValueError{"backup_host must be different from backend_host"}
+		return &ValueError{Msg: "backup_host must be different from backend_host"}
 	}
 	if port := orStr(raw.Value("backup_port")); port != "" {
 		s, e, v, err := parsePortRange(port, "backup_port")
@@ -180,20 +180,20 @@ func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
 			return err
 		}
 		if e-s != backendEnd-backendStart {
-			return &ValueError{"backup_port must contain as many ports as backend_port"}
+			return &ValueError{Msg: "backup_port must contain as many ports as backend_port"}
 		}
 		out.Set("backup_port", v)
 	}
 	check := strings.ToLower(orStr(orValue(raw.Value("health_check"), "ping")))
 	if check != "ping" && check != "tcp" {
-		return &ValueError{"health_check must be ping or tcp"}
+		return &ValueError{Msg: "health_check must be ping or tcp"}
 	}
 	out.Set("health_check", check)
 	if check == "tcp" {
 		text := orStr(raw.Value("health_port"))
 		n, err := strconv.ParseInt(text, 10, 64)
 		if !pyIsDigit(text) || err != nil || n < 1 || n > 65535 {
-			return &ValueError{"health_port must be a TCP port (1-65535) for the tcp check"}
+			return &ValueError{Msg: "health_port must be a TCP port (1-65535) for the tcp check"}
 		}
 		out.Set("health_port", n)
 	}

@@ -446,7 +446,7 @@ func (a *App) registerSecurity() {
 		}
 		var resultV any
 		if !ok {
-			err = &ValueError{"expected a list of names"}
+			err = &ValueError{Msg: "expected a list of names"}
 		} else {
 			resultV, err = daemonClients().GuarddChangeAny("/api/v1/guard/traps", newMap("hosts", hosts), 15*time.Second)
 		}
@@ -517,7 +517,7 @@ func (a *App) registerSecurity() {
 		payload, isMap := asMap(raw)
 		var resultV any
 		if !isMap {
-			err = &ValueError{"expected an object"}
+			err = &ValueError{Msg: "expected an object"}
 		} else {
 			resultV, err = daemonClients().GuarddChangeAny("/api/v1/guard/signatures", newMap(
 				"added", orValue(payload.Value("added"), newMap()), "disabled", orValue(payload.Value("disabled"), []any{})), 30*time.Second)
@@ -600,35 +600,35 @@ func (a *App) registerSecurity() {
 	boolField := func(payload *Map) (bool, error) {
 		v, isBool := payload.Value("enabled").(bool)
 		if !isBool {
-			return false, &ValueError{"enabled must be true or false"}
+			return false, &ValueError{Msg: "enabled must be true or false"}
 		}
 		return v, nil
 	}
 	a.Handle("routes.api_adaptive_ban_durations", setting("adaptive.ban_durations", func(payload *Map) (any, error) {
 		list, ok := payload.Value("durations").([]any)
 		if !ok || len(list) == 0 {
-			return nil, &ValueError{"ban durations must be a non-empty list"}
+			return nil, &ValueError{Msg: "ban durations must be a non-empty list"}
 		}
 		if len(list) > 6 {
-			return nil, &ValueError{"at most 6 steps"}
+			return nil, &ValueError{Msg: "at most 6 steps"}
 		}
 		steps := []any{}
 		for _, v := range list {
 			if _, isBool := v.(bool); isBool {
-				return nil, &ValueError{"each step must be a whole number of seconds"}
+				return nil, &ValueError{Msg: "each step must be a whole number of seconds"}
 			}
 			n, err := pyInt(v)
 			if err != nil {
-				return nil, &ValueError{"each step must be a whole number of seconds"}
+				return nil, &ValueError{Msg: "each step must be a whole number of seconds"}
 			}
 			if n < 60 || n > 365*86400 {
-				return nil, &ValueError{"each step must be between 60 seconds and 365 days"}
+				return nil, &ValueError{Msg: "each step must be between 60 seconds and 365 days"}
 			}
 			steps = append(steps, n)
 		}
 		for i := 1; i < len(steps); i++ {
 			if steps[i].(int64) < steps[i-1].(int64) {
-				return nil, &ValueError{"each step must be at least as long as the one before"}
+				return nil, &ValueError{Msg: "each step must be at least as long as the one before"}
 			}
 		}
 		return newMap("durations", steps), nil
@@ -687,7 +687,7 @@ func (a *App) registerSecurity() {
 		var resultV any
 		var err error
 		if pick(securityModes, mode, "") == "" {
-			err = &ValueError{"mode must be one of " + strings.Join(securityModes, ", ")}
+			err = &ValueError{Msg: "mode must be one of " + strings.Join(securityModes, ", ")}
 		} else {
 			resultV, err = daemonClients().GuarddSetMode(mode)
 		}

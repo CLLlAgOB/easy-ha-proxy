@@ -60,7 +60,7 @@ func portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
 		}
 	}
 	if site == nil {
-		return false, &ValueError{"Access page not found"}
+		return false, &ValueError{Msg: "Access page not found"}
 	}
 	if truthy(site.Value("access_portal_enabled")) == enabled {
 		return false, nil
@@ -68,10 +68,10 @@ func portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
 	site.Set("access_portal_enabled", enabled)
 	dumped, err := dumpYAML(data)
 	if err != nil {
-		return false, &ValueError{err.Error()}
+		return false, &ValueError{Msg: err.Error()}
 	}
 	if ok, message := UpdateYAMLFile(op, "websites", dumped); !ok {
-		return false, &ValueError{message}
+		return false, &ValueError{Msg: message}
 	}
 	return true, nil
 }

@@ -394,7 +394,7 @@ func shlexSplit(s string) ([]string, error) {
 			}
 		case c == '\\':
 			if i+1 >= len(rs) {
-				return nil, &ValueError{"No escaped character"}
+				return nil, &ValueError{Msg: "No escaped character"}
 			}
 			i++
 			tok.WriteRune(rs[i])
@@ -406,7 +406,7 @@ func shlexSplit(s string) ([]string, error) {
 				j++
 			}
 			if j >= len(rs) {
-				return nil, &ValueError{"No closing quotation"}
+				return nil, &ValueError{Msg: "No closing quotation"}
 			}
 			tok.WriteString(string(rs[i+1 : j]))
 			i = j
@@ -416,7 +416,7 @@ func shlexSplit(s string) ([]string, error) {
 			for ; j < len(rs) && rs[j] != '"'; j++ {
 				if rs[j] == '\\' {
 					if j+1 >= len(rs) {
-						return nil, &ValueError{"No closing quotation"}
+						return nil, &ValueError{Msg: "No closing quotation"}
 					}
 					if rs[j+1] == '"' || rs[j+1] == '\\' {
 						j++
@@ -427,7 +427,7 @@ func shlexSplit(s string) ([]string, error) {
 				tok.WriteRune(rs[j])
 			}
 			if j >= len(rs) {
-				return nil, &ValueError{"No closing quotation"}
+				return nil, &ValueError{Msg: "No closing quotation"}
 			}
 			i = j
 		default:

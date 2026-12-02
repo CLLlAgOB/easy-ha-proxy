@@ -3,7 +3,6 @@ package app
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -52,10 +51,8 @@ func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
 		m := pyyaml.NewMap()
 		m.Set("short", "2.8.30")
 		m.Set("full", full)
-		haproxyVer.mu.Lock()
-		haproxyVer.value = m
-		haproxyVer.at = time.Now()
-		haproxyVer.mu.Unlock()
+		ForgetHAProxyVersion()
+		buildInfoCache.HAProxyVersion(func() any { return m })
 	}
 
 	// Steady-state status with matching version keeps the cache warm.
@@ -68,7 +65,7 @@ func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
 		}),
 	)
 	SyncHAProxyVersionFromStatus(steady)
-	if got := cachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
 		t.Fatalf("matching status must keep cached version, got %q", got)
 	}
 
@@ -78,7 +75,7 @@ func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
 		"haproxy_operation", newMap("phase", "committed", "target_runtime_version", "3.4.8-0+ha34+ubuntu24.04u1"),
 	)
 	SyncHAProxyVersionFromStatus(committed)
-	if got := cachedHAProxyVersionFull(); got != "" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("committed version change must clear cache, got %q", got)
 	}
 
@@ -89,7 +86,7 @@ func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
 		"haproxy_operation", newMap("phase", "rolled_back", "old_version", "2.8.30-0ubuntu0.24.04.2"),
 	)
 	SyncHAProxyVersionFromStatus(rolledBack)
-	if got := cachedHAProxyVersionFull(); got != "" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("rollback version change must clear cache, got %q", got)
 	}
 
@@ -102,18 +99,18 @@ func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
 		}),
 	)
 	SyncHAProxyVersionFromStatus(planDiff)
-	if got := cachedHAProxyVersionFull(); got != "" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("plan running_version mismatch must clear cache, got %q", got)
 	}
 
 	// An active HAProxy job clears the cache; an unrelated OS job does not.
 	seed("2.8.30-0ubuntu0.24.04.2")
 	SyncHAProxyVersionFromStatus(newMap("ok", true, "active_job", newMap("operation", "apply", "components", []any{"os"})))
-	if got := cachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
 		t.Fatalf("unrelated active job must not clear cache, got %q", got)
 	}
 	SyncHAProxyVersionFromStatus(newMap("ok", true, "active_job", newMap("operation", "haproxy-transition", "components", []any{"haproxy"})))
-	if got := cachedHAProxyVersionFull(); got != "" {
+	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("active haproxy-transition must clear cache, got %q", got)
 	}
 }

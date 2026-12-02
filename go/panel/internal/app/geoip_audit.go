@@ -35,20 +35,20 @@ func geoipRequest(command string, payload *Map) *Map {
 func normalizeCountries(v any) ([]any, error) {
 	list, ok := v.([]any)
 	if !ok {
-		return nil, &ValueError{"countries must be a list"}
+		return nil, &ValueError{Msg: "countries must be a list"}
 	}
 	if len(list) > 249 {
-		return nil, &ValueError{"at most 249 countries can be selected"}
+		return nil, &ValueError{Msg: "at most 249 countries can be selected"}
 	}
 	set := map[string]bool{}
 	for _, raw := range list {
 		s, ok := raw.(string)
 		if !ok {
-			return nil, &ValueError{"country codes must be strings"}
+			return nil, &ValueError{Msg: "country codes must be strings"}
 		}
 		code := strings.ToUpper(pyStripSpace(s))
 		if !geoipCountryRe.MatchString(code) {
-			return nil, &ValueError{"invalid ISO country code: " + pyRepr(s)}
+			return nil, &ValueError{Msg: "invalid ISO country code: " + pyRepr(s)}
 		}
 		set[code] = true
 	}
@@ -113,29 +113,29 @@ func attachToStatus(result *Map) *Map {
 func siteGeoIPCountryUsage() (map[string][]string, error) {
 	raw, err := os.ReadFile(WebsitesYAML)
 	if err != nil {
-		return nil, &ValueError{"Cannot read websites.yml GeoIP policies: " + pyFileError(err, WebsitesYAML)}
+		return nil, &ValueError{Msg: "Cannot read websites.yml GeoIP policies: " + pyFileError(err, WebsitesYAML)}
 	}
 	v, err := pyyaml.Load(raw)
 	if err != nil {
-		return nil, &ValueError{"Cannot read websites.yml GeoIP policies: " + err.Error()}
+		return nil, &ValueError{Msg: "Cannot read websites.yml GeoIP policies: " + err.Error()}
 	}
 	if !truthy(v) {
 		v = newMap()
 	}
 	websites, ok := asMap(v)
 	if !ok {
-		return nil, &ValueError{"websites.yml root must be a mapping"}
+		return nil, &ValueError{Msg: "websites.yml root must be a mapping"}
 	}
 	sitesV := orValue(websites.Value("sites"), []any{})
 	sites, ok := sitesV.([]any)
 	if !ok {
-		return nil, &ValueError{"websites.yml sites value must be a list"}
+		return nil, &ValueError{Msg: "websites.yml sites value must be a list"}
 	}
 	usage := map[string][]string{}
 	for i, s := range sites {
 		site, ok := asMap(s)
 		if !ok {
-			return nil, &ValueError{fmt.Sprintf("sites[%d] must be an object", i)}
+			return nil, &ValueError{Msg: fmt.Sprintf("sites[%d] must be an object", i)}
 		}
 		rawCountries := site.Value("geo_countries")
 		if l, isList := rawCountries.([]any); rawCountries == nil || (isList && len(l) == 0) {
@@ -143,7 +143,7 @@ func siteGeoIPCountryUsage() (map[string][]string, error) {
 		}
 		codes, err := normalizeCountries(rawCountries)
 		if err != nil {
-			return nil, &ValueError{fmt.Sprintf("sites[%d].geo_countries: %s", i, err.Error())}
+			return nil, &ValueError{Msg: fmt.Sprintf("sites[%d].geo_countries: %s", i, err.Error())}
 		}
 		label := pyStr(orValue(site.Value("domain"), site.Value("name"), fmt.Sprintf("sites[%d]", i)))
 		for _, code := range codes {

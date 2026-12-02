@@ -48,7 +48,7 @@ func (c *Ctx) JSONBody() (any, error) {
 	}
 	v, err := pyyaml.JSONLoads(raw)
 	if err != nil {
-		return nil, &ValueError{"400 Bad Request: Failed to decode JSON object: Expecting value: line 1 column 1 (char 0)"}
+		return nil, &ValueError{Msg: "400 Bad Request: Failed to decode JSON object: Expecting value: line 1 column 1 (char 0)"}
 	}
 	return v, nil
 }

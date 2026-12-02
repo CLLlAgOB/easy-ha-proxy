@@ -115,7 +115,7 @@ func currentSources() (map[string]string, error) {
 func appliedSources() (map[string]string, error) {
 	b, err := readConfigSourceBundle(appliedConfigSourcePaths(), "applied")
 	if err != nil {
-		return nil, &ValueError{"Nothing has been applied on this gateway yet"}
+		return nil, &ValueError{Msg: "Nothing has been applied on this gateway yet"}
 	}
 	return bundleText(b), nil
 }
@@ -322,26 +322,26 @@ func writeSources(sources map[string]string) error {
 	}()
 	for _, np := range currentConfigSourcePaths() {
 		mode := os.FileMode(0o600)
-		files = append(files, staged{target: np.path})
+		files = append(files, staged{target: np.Path})
 		file := &files[len(files)-1]
-		info, err := os.Lstat(np.path)
+		info, err := os.Lstat(np.Path)
 		if err == nil {
 			if !info.Mode().IsRegular() {
-				return fmt.Errorf("expected a regular managed source: %s", np.name)
+				return fmt.Errorf("expected a regular managed source: %s", np.Name)
 			}
 			mode = info.Mode().Perm()
-			original, err := os.ReadFile(np.path)
+			original, err := os.ReadFile(np.Path)
 			if err != nil {
 				return err
 			}
-			file.previous, err = stageHistorySource(np.path, original, mode)
+			file.previous, err = stageHistorySource(np.Path, original, mode)
 			if err != nil {
 				return err
 			}
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		file.next, err = stageHistorySource(np.path, []byte(sources[np.name]), mode)
+		file.next, err = stageHistorySource(np.Path, []byte(sources[np.Name]), mode)
 		if err != nil {
 			return err
 		}

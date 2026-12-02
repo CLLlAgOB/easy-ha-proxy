@@ -127,15 +127,15 @@ func tokenHex(n int) string {
 func NormalizePreset(raw any) (*Map, error) {
 	m, ok := asMap(raw)
 	if !ok {
-		return nil, &ValueError{"Invalid backend set (expected an object)"}
+		return nil, &ValueError{Msg: "Invalid backend set (expected an object)"}
 	}
 	name := orStr(m.Value("name"))
 	if !presetNameOK(name) {
-		return nil, &ValueError{"Backend set name: up to 48 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit"}
+		return nil, &ValueError{Msg: "Backend set name: up to 48 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit"}
 	}
 	in, ok := asList(m.Value("servers"))
 	if !ok {
-		return nil, &ValueError{"A backend set needs a list of addresses"}
+		return nil, &ValueError{Msg: "A backend set needs a list of addresses"}
 	}
 	var servers []any
 	seen := map[string]bool{}
@@ -177,7 +177,7 @@ func NormalizePreset(raw any) (*Map, error) {
 		servers = append(servers, server)
 	}
 	if len(servers) == 0 {
-		return nil, &ValueError{"A backend set needs at least one address"}
+		return nil, &ValueError{Msg: "A backend set needs at least one address"}
 	}
 	if len(servers) > maxServers {
 		return nil, valueErr("A backend set holds at most %d addresses", maxServers)
@@ -189,7 +189,7 @@ func NormalizePreset(raw any) (*Map, error) {
 		}
 	}
 	if !hasPrimary {
-		return nil, &ValueError{"A backend set needs at least one primary address"}
+		return nil, &ValueError{Msg: "A backend set needs at least one primary address"}
 	}
 	return newMap("name", name, "servers", servers), nil
 }
@@ -757,7 +757,7 @@ func followBackendSets(op *Op, where string, result *Map, mark bool) string {
 	if mark {
 		markBackendSets(op, where)
 	}
-	if op.holdsAny() {
+	if op.HoldsAny() {
 		return ""
 	}
 	note := followUDP(op, mark)

@@ -4,8 +4,8 @@ package app
 
 import (
 	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/validation"
 	"encoding/hex"
-	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -144,7 +144,7 @@ func readVarsBytes() ([]byte, error) {
 		return nil, err
 	}
 	if len(raw) > maxVarsBytes {
-		return nil, &ValueError{"vars.yml exceeds the 2 MB size limit"}
+		return nil, &ValueError{Msg: "vars.yml exceeds the 2 MB size limit"}
 	}
 	return raw, nil
 }
@@ -167,7 +167,7 @@ func parseVars(raw []byte) (*Map, error) {
 	}
 	data, ok := asMap(v)
 	if !ok {
-		return nil, &ValueError{"The vars.yml root must be a mapping"}
+		return nil, &ValueError{Msg: "The vars.yml root must be a mapping"}
 	}
 	if err := ValidateConfigData("vars", data); err != nil {
 		return nil, err
@@ -223,92 +223,9 @@ func displayValue(v any, typ string) any {
 	return v
 }
 
-func normalizeAdminAllowedIPs(value any) ([]any, error) {
-	var items []any
-	if l, ok := asList(value); ok {
-		items = l
-	} else {
-		for _, s := range listSplitRe.Split(strOrEmpty(value), -1) {
-			items = append(items, s)
-		}
-	}
-	if len(items) > 256 {
-		return nil, &ValueError{"Admin frontend allowed IPs and networks: at most 256 entries"}
-	}
-	out := []any{}
-	seen := map[string]bool{}
-	for _, raw := range items {
-		text := strip(raw)
-		if text == "" {
-			continue
-		}
-		var parsed string
-		if strings.Contains(text, "/") {
-			p, ok := pyIPNetwork(text)
-			if !ok {
-				return nil, valueErr("Admin frontend allowed IPs and networks: invalid IP/network %s", pyRepr(text))
-			}
-			parsed = p.String()
-		} else {
-			a, ok := pyIPAddress(text)
-			if !ok {
-				return nil, valueErr("Admin frontend allowed IPs and networks: invalid IP/network %s", pyRepr(text))
-			}
-			parsed = a.String()
-		}
-		if !seen[parsed] {
-			out = append(out, parsed)
-			seen[parsed] = true
-		}
-	}
-	return out, nil
-}
-
-func clientInAdminAllowlist(clientIP string, entries []any) bool {
-	addr, ok := pyIPAddress(strings.TrimSpace(clientIP))
-	if !ok {
-		return false
-	}
-	for _, e := range entries {
-		text := pyStr(e)
-		if !strings.Contains(text, "/") {
-			bits := 32
-			if !addr.Is4() {
-				bits = 128
-			}
-			text = fmt.Sprintf("%s/%d", text, bits)
-		}
-		p, ok := pyIPNetwork(text)
-		if !ok {
-			continue
-		}
-		a := addr
-		if p.Addr().Is4() != a.Is4() {
-			continue
-		}
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
 // ValidateAdminAccessForClient is validate_admin_access_for_client.
 func ValidateAdminAccessForClient(data *Map, clientIP string) error {
-	if data.Value("admin_ips_enabled") != true {
-		return nil
-	}
-	entries, err := normalizeAdminAllowedIPs(data.Value("admin_allowed_ips"))
-	if err != nil {
-		return err
-	}
-	if len(entries) == 0 {
-		return &ValueError{"Add at least one trusted IP address or network before enabling the admin IP restriction"}
-	}
-	if !clientInAdminAllowlist(clientIP, entries) {
-		return &ValueError{"Add the current connection IP to the admin allow list before enabling or applying this restriction"}
-	}
-	return nil
+	return validation.ValidateAdminAccessForClient(data, clientIP)
 }
 
 var _ = netip.Addr{}
@@ -671,4 +588,8 @@ func SaveACMEEmail(op *Op, email any, expected any) (*Map, error) {
 	}
 	result.Delete("vars_yaml")
 	return result, nil
+}
+
+func clientInAdminAllowlist(clientIP string, entries []any) bool {
+	return validation.ClientInAdminAllowlist(clientIP, entries)
 }

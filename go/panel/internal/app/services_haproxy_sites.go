@@ -53,10 +53,10 @@ func normalizeAllowIPs(value any) ([]any, error) {
 		if value == nil {
 			return []any{}, nil
 		}
-		return nil, &ValueError{"The access list must be a list of addresses or networks"}
+		return nil, &ValueError{Msg: "The access list must be a list of addresses or networks"}
 	}
 	if len(list) > 64 {
-		return nil, &ValueError{"The access list may hold at most 64 addresses"}
+		return nil, &ValueError{Msg: "The access list may hold at most 64 addresses"}
 	}
 	seen := []any{}
 	for i, e := range list {
@@ -243,16 +243,16 @@ func normalizeSiteGeoCountries(value any) ([]any, error) {
 	}
 	list, ok := asList(value)
 	if !ok {
-		return nil, &ValueError{"geo_countries must be a list of ISO alpha-2 country codes"}
+		return nil, &ValueError{Msg: "geo_countries must be a list of ISO alpha-2 country codes"}
 	}
 	if len(list) > 249 {
-		return nil, &ValueError{"geo_countries must contain at most 249 country codes"}
+		return nil, &ValueError{Msg: "geo_countries must contain at most 249 country codes"}
 	}
 	set := map[string]bool{}
 	for _, r := range list {
 		s, ok := r.(string)
 		if !ok {
-			return nil, &ValueError{"geo_countries must contain only strings"}
+			return nil, &ValueError{Msg: "geo_countries must contain only strings"}
 		}
 		code := strings.ToUpper(strings.TrimSpace(s))
 		if !isoCountryRe.MatchString(code) {
@@ -272,7 +272,7 @@ func normalizeSiteGeoCountries(value any) ([]any, error) {
 		}
 	}
 	if len(unavailable) > 0 {
-		return nil, &ValueError{"Select these countries on the global GeoIP page first: " + strings.Join(unavailable, ", ")}
+		return nil, &ValueError{Msg: "Select these countries on the global GeoIP page first: " + strings.Join(unavailable, ", ")}
 	}
 	return strList(normalized...), nil
 }

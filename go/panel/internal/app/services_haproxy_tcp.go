@@ -63,7 +63,7 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 	if balance == "" {
 		balance = "source"
 	}
-	if !balanceValues[balance] {
+	if !isBalanceAlgorithm(balance) {
 		return false, "Unsupported balance algorithm", nil
 	}
 	out.Set("balance", balance)

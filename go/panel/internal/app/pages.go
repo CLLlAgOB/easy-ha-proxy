@@ -3,6 +3,7 @@ package app
 // Page views that only render a template (routes.py, routes_*.py).
 
 import (
+	"easy-ha-proxy/panel/internal/trash"
 	"math"
 	"net/http"
 	"net/netip"
@@ -53,7 +54,7 @@ var (
 	liveWindows  = intList(30, 60, 300, 900)
 )
 
-const trashMaxKeepDays = 3650
+const trashMaxKeepDays = trash.MaxKeepDays
 
 func debugRoutesEnabled() bool {
 	switch strings.ToLower(os.Getenv("HAPROXY_ADMIN_DEBUG_ROUTES")) {

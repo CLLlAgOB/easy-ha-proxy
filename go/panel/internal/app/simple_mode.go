@@ -86,7 +86,7 @@ func loadUIPrefs() map[string]string {
 
 func saveUserUIMode(user, mode string) error {
 	if user == "" || !validUIMode(mode) {
-		return &ValueError{"Unsupported interface mode"}
+		return &ValueError{Msg: "Unsupported interface mode"}
 	}
 	uiPrefsMu.Lock()
 	defer uiPrefsMu.Unlock()

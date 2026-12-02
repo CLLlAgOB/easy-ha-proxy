@@ -146,7 +146,7 @@ func mailHost(v any) (string, error) {
 	}
 	for _, l := range strings.Split(strings.TrimRight(host, "."), ".") {
 		if !dnsLabelRe.MatchString(l) {
-			return "", &ValueError{"SMTP host must be a valid IP address or DNS name"}
+			return "", &ValueError{Msg: "SMTP host must be a valid IP address or DNS name"}
 		}
 	}
 	return strings.TrimRight(host, "."), nil
@@ -166,7 +166,7 @@ func mailEmail(v any, label string) (string, error) {
 func validateMailSettingsPayload(v any) (*Map, error) {
 	p, ok := asMap(v)
 	if !ok {
-		return nil, &ValueError{"settings must be an object"}
+		return nil, &ValueError{Msg: "settings must be an object"}
 	}
 	allowed := map[string]bool{}
 	for _, f := range mailFields {
@@ -192,19 +192,19 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 		if len(unexpected) > 0 {
 			details = append(details, "unsupported: "+strings.Join(unexpected, ", "))
 		}
-		return nil, &ValueError{"invalid mail settings fields (" + strings.Join(details, "; ") + ")"}
+		return nil, &ValueError{Msg: "invalid mail settings fields (" + strings.Join(details, "; ") + ")"}
 	}
 	mode := strings.ToLower(orStr(p.Value("mode")))
 	if mode != "filesystem" && mode != "relay" {
-		return nil, &ValueError{"mode must be filesystem or relay"}
+		return nil, &ValueError{Msg: "mode must be filesystem or relay"}
 	}
 	tls := strings.ToLower(orStr(p.Value("tls_mode")))
 	if tls != "smtps" && tls != "starttls" && tls != "plain" {
-		return nil, &ValueError{"tls_mode must be smtps, starttls, or plain"}
+		return nil, &ValueError{Msg: "tls_mode must be smtps, starttls, or plain"}
 	}
 	pa := strings.ToLower(orStr(p.Value("password_action")))
 	if pa != "keep" && pa != "replace" && pa != "clear" {
-		return nil, &ValueError{"password_action must be keep, replace, or clear"}
+		return nil, &ValueError{Msg: "password_action must be keep, replace, or clear"}
 	}
 	var host string
 	rawHost := p.Value("host")
@@ -222,31 +222,31 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 		portV = int64(25)
 	}
 	if isBool(portV) {
-		return nil, &ValueError{"SMTP port must be an integer"}
+		return nil, &ValueError{Msg: "SMTP port must be an integer"}
 	}
 	port, err := pyInt(portV)
 	if err != nil {
-		return nil, &ValueError{"SMTP port must be an integer"}
+		return nil, &ValueError{Msg: "SMTP port must be an integer"}
 	}
 	if port < 1 || port > 65535 {
-		return nil, &ValueError{"SMTP port must be between 1 and 65535"}
+		return nil, &ValueError{Msg: "SMTP port must be between 1 and 65535"}
 	}
 	password, ok := p.Value("password").(string)
 	if !ok {
-		return nil, &ValueError{"password must be a string"}
+		return nil, &ValueError{Msg: "password must be a string"}
 	}
 	if pyLen(password) > 1024 || controlRe.MatchString(password) {
-		return nil, &ValueError{"password contains invalid characters or is too long"}
+		return nil, &ValueError{Msg: "password contains invalid characters or is too long"}
 	}
 	if pa == "replace" && password == "" {
-		return nil, &ValueError{"a non-empty password is required when replacing it"}
+		return nil, &ValueError{Msg: "a non-empty password is required when replacing it"}
 	}
 	if pa != "replace" && password != "" {
-		return nil, &ValueError{"password must be empty unless password_action is replace"}
+		return nil, &ValueError{Msg: "password must be empty unless password_action is replace"}
 	}
 	skip, ok := p.Value("tls_skip_verify").(bool)
 	if !ok {
-		return nil, &ValueError{"tls_skip_verify must be true or false"}
+		return nil, &ValueError{Msg: "tls_skip_verify must be true or false"}
 	}
 	var sender, recipient, subject string
 	if mode == "filesystem" {
@@ -294,7 +294,7 @@ func validRevision(v any) bool {
 func saveMailSettings(payload any, revision any) *Map {
 	settings, err := validateMailSettingsPayload(payload)
 	if err == nil && !mailTimeoutRe.MatchString(pyStr(settings.Value("timeout"))) {
-		err = &ValueError{"Timeout must look like 10s, 2m, 1h, or 500ms"}
+		err = &ValueError{Msg: "Timeout must look like 10s, 2m, 1h, or 500ms"}
 	}
 	if err != nil {
 		return newMap("ok", false, "validation_error", true, "error", err.Error())
@@ -354,7 +354,7 @@ func allowlistNotification(resp *Map, allowed []string) *Map {
 
 func notificationRef(id, rev any) error {
 	if !validRevision(id) || !validRevision(rev) {
-		return &ValueError{"id and revision must be current 64-character values"}
+		return &ValueError{Msg: "id and revision must be current 64-character values"}
 	}
 	return nil
 }

@@ -246,7 +246,7 @@ func analyzeSiteLogin(rules []any, names []string) siteLogin {
 
 func loadAutheliaRuleList() ([]any, error) {
 	if autheliaLoadRulesYAML == nil {
-		return nil, &ValueError{"authelia rules helper unavailable"}
+		return nil, &ValueError{Msg: "authelia rules helper unavailable"}
 	}
 	text, err := autheliaLoadRulesYAML()
 	if err != nil {
@@ -254,7 +254,7 @@ func loadAutheliaRuleList() ([]any, error) {
 	}
 	v, err := pyyaml.Load([]byte(text))
 	if err != nil {
-		return nil, &ValueError{pyYAMLErrorText(err)}
+		return nil, &ValueError{Msg: pyYAMLErrorText(err)}
 	}
 	rules, ok := asList(v)
 	if !ok || !truthy(v) {
@@ -546,7 +546,7 @@ func EffectiveSiteSettings(site *Map) (*Map, error) {
 	}
 	eff, ok := effV.(*Map)
 	if !ok {
-		return nil, &ValueError{"the site's effective settings are not a mapping"}
+		return nil, &ValueError{Msg: "the site's effective settings are not a mapping"}
 	}
 	return eff, nil
 }

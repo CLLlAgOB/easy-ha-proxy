@@ -8,6 +8,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/netip"
 	"os"
@@ -720,7 +721,7 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 		return &OSError{Msg: pyOSError(err)}
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	raw, err := readAll(f)
+	raw, err := io.ReadAll(f)
 	if err != nil {
 		return &OSError{Msg: pyOSError(err)}
 	}
@@ -1208,7 +1209,7 @@ func pyFloatStrict(v any) (float64, error) {
 	case string:
 		f, err := strconv.ParseFloat(pyStripSpace(x), 64)
 		if err != nil {
-			return 0, &ValueError{fmt.Sprintf("could not convert string to float: %s", pyRepr(x))}
+			return 0, &ValueError{Msg: fmt.Sprintf("could not convert string to float: %s", pyRepr(x))}
 		}
 		return f, nil
 	}

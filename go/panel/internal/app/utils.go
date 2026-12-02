@@ -4,8 +4,6 @@ package app
 
 import (
 	"bytes"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -56,7 +54,7 @@ var (
 // HAProxyRuntimeCommand is haproxy_runtime_command.
 func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (string, error) {
 	if strings.ContainsAny(command, "\n\r\x00") {
-		return "", &ValueError{"invalid HAProxy runtime command"}
+		return "", &ValueError{Msg: "invalid HAProxy runtime command"}
 	}
 	conn, err := net.DialTimeout("unix", socketPath, timeout)
 	if err != nil {
@@ -76,7 +74,7 @@ func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (s
 		n, err := conn.Read(chunk)
 		buf.Write(chunk[:n])
 		if buf.Len() > 16*1024*1024 {
-			return "", &ValueError{"HAProxy runtime response is too large"}
+			return "", &ValueError{Msg: "HAProxy runtime response is too large"}
 		}
 		if err != nil {
 			break
@@ -86,10 +84,6 @@ func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (s
 }
 
 // ValueError and OSError mirror the Python exception classes callers catch.
-type ValueError struct{ Msg string }
-
-func (e *ValueError) Error() string { return e.Msg }
-
 var tableMetaRe = regexp.MustCompile(`table:\s+(\w+).*type:\s+(\w+).*size:(\d+).*used:(\d+)`)
 
 // ParseTableOutput is parse_table_output.
@@ -185,18 +179,6 @@ func ParseTableOutput(output string) *pyyaml.Map {
 	out.Set("rows", rowList)
 	out.Set("meta", meta)
 	return out
-}
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // pySplitlines is str.splitlines() for the line breaks that occur in text.
@@ -395,20 +377,6 @@ func GrepLastLogsForIP(ip string, limit int) []string {
 }
 
 // pyB64Decode is base64.b64decode(validate=False): non-alphabet bytes are dropped.
-func pyB64Decode(s string) ([]byte, error) {
-	var b strings.Builder
-	for _, c := range s {
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
-			b.WriteRune(c)
-		}
-	}
-	clean := strings.TrimRight(b.String(), "=")
-	raw, err := base64.RawStdEncoding.DecodeString(clean)
-	if err != nil {
-		return nil, errors.New("Incorrect padding")
-	}
-	return raw, nil
-}
 
 // ControldGetAttackers is controld_get_attackers.
 func ControldGetAttackers(timeout time.Duration) *pyyaml.Map {

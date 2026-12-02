@@ -63,7 +63,7 @@ func isRealDir(path string) bool {
 	return err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.IsDir()
 }
 
-func errInvalidPortalDir() error { return &ValueError{"Invalid portal storage directory"} }
+func errInvalidPortalDir() error { return &ValueError{Msg: "Invalid portal storage directory"} }
 
 // portalMkdir is path.mkdir(parents=True, exist_ok=True, mode=0o700) followed
 // by the symlink/directory check every caller makes.
@@ -149,7 +149,7 @@ func portalOpen(path string, flags int) (*os.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, &ValueError{"Portal storage must contain regular files"}
+		return nil, &ValueError{Msg: "Portal storage must contain regular files"}
 	}
 	return f, nil
 }
@@ -322,20 +322,20 @@ func portalLoad(dir string) (*Map, error) {
 	}
 	v, err := pyyaml.JSONLoads(raw)
 	if err != nil {
-		return nil, &ValueError{"Invalid portal settings"}
+		return nil, &ValueError{Msg: "Invalid portal settings"}
 	}
 	value, ok := asMap(v)
 	if !ok {
-		return nil, &ValueError{"Invalid portal settings"}
+		return nil, &ValueError{Msg: "Invalid portal settings"}
 	}
 	if _, ok := value.Value("files").([]any); !ok {
-		return nil, &ValueError{"Invalid portal settings"}
+		return nil, &ValueError{Msg: "Invalid portal settings"}
 	}
 	if !has(value, "language") {
 		value.Set("language", "auto")
 	}
 	if lang, ok := value.Value("language").(string); !ok || !portalLanguages[lang] {
-		return nil, &ValueError{"Unsupported access-page language"}
+		return nil, &ValueError{Msg: "Unsupported access-page language"}
 	}
 	return value, nil
 }
@@ -375,7 +375,7 @@ func portalSave(dir string, value *Map) error {
 func portalText(v any, limit int, label string) (string, error) {
 	s, ok := v.(string)
 	if !ok || pyLen(s) > limit || portalTextBadRe.MatchString(s) {
-		return "", &ValueError{"Invalid " + label}
+		return "", &ValueError{Msg: "Invalid " + label}
 	}
 	return pyStripSpace(s), nil
 }
@@ -438,16 +438,16 @@ func PortalConfigure(site string, payloadV any, beforeSave func(enabled bool) er
 		delete(keys, "language")
 	}
 	if !ok || !sameKeys(keys, "enabled", "text", "files", "revision") {
-		return nil, &ValueError{"Invalid portal settings fields"}
+		return nil, &ValueError{Msg: "Invalid portal settings fields"}
 	}
 	enabled, isB := payload.Value("enabled").(bool)
 	items, isList := payload.Value("files").([]any)
 	if !isB || !isList || len(items) > portalMaxFiles {
-		return nil, &ValueError{"Invalid portal settings"}
+		return nil, &ValueError{Msg: "Invalid portal settings"}
 	}
 	if has(payload, "language") {
 		if lang, ok := payload.Value("language").(string); !ok || !portalLanguages[lang] {
-			return nil, &ValueError{"Unsupported access-page language"}
+			return nil, &ValueError{Msg: "Unsupported access-page language"}
 		}
 	}
 	text, err := portalText(payload.Value("text"), 12000, "instructions")
@@ -481,10 +481,10 @@ func PortalConfigure(site string, payloadV any, beforeSave func(enabled bool) er
 			id, ok = item.Value("id").(string)
 		}
 		if !ok || !sameKeys(keySet(item), "id", "title", "description") || existing[id] == nil {
-			return nil, &ValueError{"Invalid attachment settings"}
+			return nil, &ValueError{Msg: "Invalid attachment settings"}
 		}
 		if seen[id] {
-			return nil, &ValueError{"Duplicate attachment"}
+			return nil, &ValueError{Msg: "Duplicate attachment"}
 		}
 		title, err := portalText(item.Value("title"), 160, "attachment title")
 		if err != nil {
@@ -501,7 +501,7 @@ func PortalConfigure(site string, payloadV any, beforeSave func(enabled bool) er
 		seen[id] = true
 	}
 	if len(seen) != len(existing) {
-		return nil, &ValueError{"Use the delete button to remove attachments"}
+		return nil, &ValueError{Msg: "Use the delete button to remove attachments"}
 	}
 	lang := old.Value("language")
 	if has(payload, "language") {
@@ -526,7 +526,7 @@ func PortalUpload(site, filename string, stream io.Reader) (*Map, error) {
 		return nil, err
 	}
 	if filename == "" || strings.ContainsAny(filename, `/\`) || portalNameBadRe.MatchString(filename) || filename == "." || filename == ".." {
-		return nil, &ValueError{"Invalid filename"}
+		return nil, &ValueError{Msg: "Invalid filename"}
 	}
 	dir, release, err := portalLocked(site)
 	if err != nil {
@@ -539,7 +539,7 @@ func PortalUpload(site, filename string, stream io.Reader) (*Map, error) {
 	}
 	files := portalFiles(value)
 	if len(files) >= portalMaxFiles {
-		return nil, &ValueError{"Too many attachments"}
+		return nil, &ValueError{Msg: "Too many attachments"}
 	}
 	if _, err := PortalPurge(pyTimeNow()); err != nil {
 		return nil, err
@@ -585,7 +585,7 @@ func PortalUpload(site, filename string, stream io.Reader) (*Map, error) {
 		if n > 0 {
 			size += int64(n)
 			if size > remaining {
-				return fail(&ValueError{"Attachment storage limit exceeded"})
+				return fail(&ValueError{Msg: "Attachment storage limit exceeded"})
 			}
 			if _, err := out.Write(buf[:n]); err != nil {
 				return fail(err)
@@ -600,7 +600,7 @@ func PortalUpload(site, filename string, stream io.Reader) (*Map, error) {
 		}
 	}
 	if size == 0 {
-		return fail(&ValueError{"The attachment is empty"})
+		return fail(&ValueError{Msg: "The attachment is empty"})
 	}
 	if err := out.Sync(); err != nil {
 		return fail(err)
@@ -621,7 +621,7 @@ func PortalUpload(site, filename string, stream io.Reader) (*Map, error) {
 // PortalDelete is delete.
 func PortalDelete(site, identifier string) (*Map, error) {
 	if !portalIDRe.MatchString(identifier) {
-		return nil, &ValueError{"Invalid attachment identifier"}
+		return nil, &ValueError{Msg: "Invalid attachment identifier"}
 	}
 	dir, release, err := portalLocked(site)
 	if err != nil {
@@ -684,7 +684,7 @@ func portalOpenDownload(site, identifier string) (*os.File, *Map, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, nil, &ValueError{"Attachment size mismatch"}
+		return nil, nil, &ValueError{Msg: "Attachment size mismatch"}
 	}
 	return f, item, nil
 }
@@ -809,7 +809,7 @@ func portalHostsOf(websites, variables string) (map[string]*Map, error) {
 func portalSiteByHost(host string) (*Map, error) {
 	hostname, err := validateDomain(host, "domain", false)
 	if err != nil {
-		return nil, &ValueError{err.Error()}
+		return nil, &ValueError{Msg: err.Error()}
 	}
 	hostname = strings.ToLower(hostname)
 	for _, pair := range [][2]string{{StateWebsites, StateVars}, {WebsitesYAML, ConfigYAML}} {
