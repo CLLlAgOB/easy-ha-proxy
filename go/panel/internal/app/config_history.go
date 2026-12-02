@@ -3,6 +3,9 @@ package app
 // Ports of services_config_history.py and routes_config_history.py.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"fmt"
 	"log"
@@ -36,30 +39,30 @@ type RestoreError struct {
 
 func (e *RestoreError) Error() string { return e.Msg }
 
-func historyRequest(command string) (*Map, error) {
-	res := controldJSONRequest(command, 20)
+func (deps *Deps) historyRequest(command string) (*pycompat.Map, error) {
+	res := deps.haproxyService().ControldJSONRequest(command, 20)
 	if !truthy(res.Value("ok")) {
-		return nil, &HistoryUnavailable{pyStr(orValue(res.Value("failure"), res.Value("error"), "history unavailable"))}
+		return nil, &HistoryUnavailable{pyStr(pycompat.OrValue(res.Value("failure"), res.Value("error"), "history unavailable"))}
 	}
 	return res, nil
 }
 
-func listVersions(limit int64) ([]any, error) {
+func (deps *Deps) listVersions(limit int64) ([]any, error) {
 	if limit == 0 {
 		limit = 50
 	}
 	limit = max(1, min(limit, historyMaxVersion))
-	res, err := historyRequest(fmt.Sprintf("config-versions %d", limit))
+	res, err := deps.historyRequest(fmt.Sprintf("config-versions %d", limit))
 	if err != nil {
 		return nil, err
 	}
-	list, _ := asList(orValue(res.Value("versions"), []any{}))
+	list, _ := pycompat.AsList(pycompat.OrValue(res.Value("versions"), []any{}))
 	return append([]any{}, list...), nil
 }
 
 func decodeSources(sources any) map[string]string {
 	out := map[string]string{}
-	m, ok := asMap(sources)
+	m, ok := pycompat.AsMap(sources)
 	if !ok {
 		return out
 	}
@@ -74,7 +77,7 @@ func decodeSources(sources any) map[string]string {
 		if !valid {
 			return
 		}
-		raw, err := pyB64DecodeStrict(pyStr(v))
+		raw, err := haproxy.PyB64DecodeStrict(pyStr(v))
 		if err != nil {
 			out[name] = ""
 			return
@@ -84,16 +87,16 @@ func decodeSources(sources any) map[string]string {
 	return out
 }
 
-func versionSources(id string) (*Map, map[string]string, error) {
-	res, err := historyRequest("config-version " + id)
+func (deps *Deps) versionSources(id string) (*pycompat.Map, map[string]string, error) {
+	res, err := deps.historyRequest("config-version " + id)
 	if err != nil {
 		return nil, nil, err
 	}
-	payload, ok := asMap(orValue(res.Value("version"), newMap()))
+	payload, ok := pycompat.AsMap(pycompat.OrValue(res.Value("version"), pycompat.NewMap()))
 	if !ok {
-		payload = newMap()
+		payload = pycompat.NewMap()
 	}
-	return payload, decodeSources(orValue(payload.Value("sources"), newMap())), nil
+	return payload, decodeSources(pycompat.OrValue(payload.Value("sources"), pycompat.NewMap())), nil
 }
 
 func bundleText(b Bundle) map[string]string {
@@ -104,16 +107,16 @@ func bundleText(b Bundle) map[string]string {
 	return out
 }
 
-func currentSources() (map[string]string, error) {
-	b, err := readConfigSourceBundle(currentConfigSourcePaths(), "current")
+func (deps *Deps) currentSources() (map[string]string, error) {
+	b, err := haproxy.ReadConfigSourceBundle(deps.haproxyService().CurrentConfigSourcePaths(), "current")
 	if err != nil {
 		return nil, err
 	}
 	return bundleText(b), nil
 }
 
-func appliedSources() (map[string]string, error) {
-	b, err := readConfigSourceBundle(appliedConfigSourcePaths(), "applied")
+func (deps *Deps) appliedSources() (map[string]string, error) {
+	b, err := haproxy.ReadConfigSourceBundle(deps.haproxyService().AppliedConfigSourcePaths(), "applied")
 	if err != nil {
 		return nil, &ValueError{Msg: "Nothing has been applied on this gateway yet"}
 	}
@@ -132,44 +135,44 @@ func sameSources(a, b map[string]string) bool {
 	return true
 }
 
-func unappliedChanges() any {
-	cur, err := currentSources()
+func (deps *Deps) unappliedChanges() any {
+	cur, err := deps.currentSources()
 	if err != nil {
 		return nil
 	}
-	app, err := appliedSources()
+	app, err := deps.appliedSources()
 	if err != nil {
 		return nil
 	}
 	return !sameSources(cur, app)
 }
 
-func historyLoad(text string) *Map {
+func historyLoad(text string) *pycompat.Map {
 	v, err := pyyaml.Load([]byte(text))
 	if err != nil || !truthy(v) {
-		return newMap()
+		return pycompat.NewMap()
 	}
-	if m, ok := asMap(v); ok {
+	if m, ok := pycompat.AsMap(v); ok {
 		return m
 	}
-	return newMap()
+	return pycompat.NewMap()
 }
 
-func historyEntries(data *Map, keys []string) (*Map, []string) {
+func historyEntries(data *pycompat.Map, keys []string) (*pycompat.Map, []string) {
 	var items []any
 	for _, k := range keys {
-		if l, ok := asList(data.Value(k)); ok {
+		if l, ok := pycompat.AsList(data.Value(k)); ok {
 			items = l
 			break
 		}
 	}
 	out := pyyaml.NewMap()
 	for i, it := range items {
-		m, ok := asMap(it)
+		m, ok := pycompat.AsMap(it)
 		if !ok {
 			continue
 		}
-		out.Set(pyStr(orValue(m.Value("name"), m.Value("domain"), m.Value("id"), int64(i))), m)
+		out.Set(pyStr(pycompat.OrValue(m.Value("name"), m.Value("domain"), m.Value("id"), int64(i))), m)
 	}
 	var names []string
 	for _, k := range out.Keys() {
@@ -180,13 +183,13 @@ func historyEntries(data *Map, keys []string) (*Map, []string) {
 
 func shortRepr(v any) string {
 	t := pyStr(v)
-	if pyLen(t) <= 60 {
+	if pycompat.Len(t) <= 60 {
 		return t
 	}
-	return truncRunes(t, 59) + "…"
+	return pycompat.TruncateRunes(t, 59) + "…"
 }
 
-func fieldChanges(before, after *Map) []any {
+func fieldChanges(before, after *pycompat.Map) []any {
 	keys := map[string]any{}
 	for _, k := range before.Keys() {
 		keys[pyStr(k)] = k
@@ -203,7 +206,7 @@ func fieldChanges(before, after *Map) []any {
 	for _, n := range names {
 		k := keys[n]
 		old, nw := before.Value(k), after.Value(k)
-		if pyEqual(old, nw) {
+		if validation.PyEqual(old, nw) {
 			continue
 		}
 		_, inB := before.Get(k)
@@ -231,29 +234,29 @@ func compareCollection(beforeText, afterText string, keys []string, label string
 		names[k.(string)] = true
 	}
 	out := []any{}
-	for _, n := range sortedKeys(names) {
+	for _, n := range haproxy.SortedKeys(names) {
 		b, inB := before.Get(n)
 		a, inA := after.Get(n)
 		switch {
 		case !inB:
-			out = append(out, newMap("kind", label, "name", n, "change", "added"))
+			out = append(out, pycompat.NewMap("kind", label, "name", n, "change", "added"))
 		case !inA:
-			out = append(out, newMap("kind", label, "name", n, "change", "removed"))
+			out = append(out, pycompat.NewMap("kind", label, "name", n, "change", "removed"))
 		default:
-			if f := fieldChanges(b.(*Map), a.(*Map)); len(f) > 0 {
-				out = append(out, newMap("kind", label, "name", n, "change", "modified", "fields", f))
+			if f := fieldChanges(b.(*pycompat.Map), a.(*pycompat.Map)); len(f) > 0 {
+				out = append(out, pycompat.NewMap("kind", label, "name", n, "change", "modified", "fields", f))
 			}
 		}
 	}
 	return out
 }
 
-func compareSources(before, after map[string]string) *Map {
+func compareSources(before, after map[string]string) *pycompat.Map {
 	changes := []any{}
 	changes = append(changes, compareCollection(before["websites.yml"], after["websites.yml"], []string{"sites"}, "site")...)
 	changes = append(changes, compareCollection(before["tcp.yml"], after["tcp.yml"], []string{"tcp_proxies", "tcp"}, "tcp")...)
 	if f := fieldChanges(historyLoad(before["vars.yml"]), historyLoad(after["vars.yml"])); len(f) > 0 {
-		changes = append(changes, newMap("kind", "variable", "name", "", "change", "modified", "fields", f))
+		changes = append(changes, pycompat.NewMap("kind", "variable", "name", "", "change", "modified", "fields", f))
 	}
 	var files []string
 	for _, n := range configSourceOrder {
@@ -262,20 +265,20 @@ func compareSources(before, after map[string]string) *Map {
 		}
 	}
 	sort.Strings(files)
-	return newMap("changes", changes, "identical", len(changes) == 0, "files_changed", strList(files...))
+	return pycompat.NewMap("changes", changes, "identical", len(changes) == 0, "files_changed", pycompat.StrList(files...))
 }
 
-func historyDiff(left, right string) (*Map, error) {
-	load := func(id string) (*Map, map[string]string, error) {
+func (deps *Deps) historyDiff(left, right string) (*pycompat.Map, error) {
+	load := func(id string) (*pycompat.Map, map[string]string, error) {
 		switch id {
 		case historyCurrent:
-			s, err := currentSources()
-			return newMap("id", historyCurrent), s, err
+			s, err := deps.currentSources()
+			return pycompat.NewMap("id", historyCurrent), s, err
 		case historyApplied:
-			s, err := appliedSources()
-			return newMap("id", historyApplied), s, err
+			s, err := deps.appliedSources()
+			return pycompat.NewMap("id", historyApplied), s, err
 		}
-		return versionSources(id)
+		return deps.versionSources(id)
 	}
 	lm, ls, err := load(left)
 	if err != nil {
@@ -309,7 +312,7 @@ func stageHistorySource(path string, data []byte, mode os.FileMode) (string, err
 	return name, nil
 }
 
-func writeSources(sources map[string]string) error {
+func (deps *Deps) writeSources(sources map[string]string) error {
 	type staged struct{ target, next, previous string }
 	var files []staged
 	defer func() {
@@ -320,7 +323,7 @@ func writeSources(sources map[string]string) error {
 			}
 		}
 	}()
-	for _, np := range currentConfigSourcePaths() {
+	for _, np := range deps.haproxyService().CurrentConfigSourcePaths() {
 		mode := os.FileMode(0o600)
 		files = append(files, staged{target: np.Path})
 		file := &files[len(files)-1]
@@ -363,8 +366,8 @@ func writeSources(sources map[string]string) error {
 	return nil
 }
 
-func setAside(sources map[string]string) (string, error) {
-	root := filepath.Join(BaseDir, "backups")
+func (deps *Deps) setAside(sources map[string]string) (string, error) {
+	root := filepath.Join(deps.BaseDir, "backups")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", err
 	}
@@ -395,8 +398,8 @@ func setAside(sources map[string]string) (string, error) {
 	return "backups/" + filepath.Base(folder), nil
 }
 
-func historyRestore(op *Op, id, clientIP string) (*Map, error) {
-	meta, sources, err := versionSources(id)
+func (deps *Deps) historyRestore(op *Op, id, clientIP string) (*pycompat.Map, error) {
+	meta, sources, err := deps.versionSources(id)
 	if err != nil {
 		return nil, err
 	}
@@ -414,62 +417,62 @@ func historyRestore(op *Op, id, clientIP string) (*Map, error) {
 		return nil, err
 	}
 	defer release()
-	original, err := currentSources()
+	original, err := deps.currentSources()
 	if err != nil {
 		return nil, err
 	}
 	unapplied := true
-	if app, err := appliedSources(); err == nil {
+	if app, err := deps.appliedSources(); err == nil {
 		unapplied = !sameSources(original, app)
 	}
 	aside := ""
 	if unapplied {
-		if aside, err = setAside(original); err != nil {
+		if aside, err = deps.setAside(original); err != nil {
 			return nil, &RestoreError{"The unapplied changes could not be set aside, so nothing was restored: " + pyOSError(err), "set_aside_failed"}
 		}
 	}
-	if err := writeSources(sources); err != nil {
+	if err := deps.writeSources(sources); err != nil {
 		return nil, &RestoreError{"The version could not be written, so nothing was restored: " + pyOSError(err), "restore_write_failed"}
 	}
-	result, err := applyRestored(op, original, clientIP)
+	result, err := deps.applyRestored(op, original, clientIP)
 	if err != nil {
 		return nil, err
 	}
-	result.Set("restored_version", orValue(meta.Value("id"), id))
+	result.Set("restored_version", pycompat.OrValue(meta.Value("id"), id))
 	if aside != "" {
 		result.Set("set_aside", aside)
 	}
 	return result, nil
 }
 
-func applyRestored(op *Op, original map[string]string, clientIP string) (*Map, error) {
-	res, err := func() (*Map, error) {
-		cfg, err := RenderHAProxyCfg(nil)
+func (deps *Deps) applyRestored(op *Op, original map[string]string, clientIP string) (*pycompat.Map, error) {
+	res, err := func() (*pycompat.Map, error) {
+		cfg, err := deps.haproxyService().RenderHAProxyCfg(nil)
 		if err != nil {
 			return nil, err
 		}
-		cv, err := loadYAML(ConfigYAML)
+		cv, err := haproxy.LoadYAML(deps.ConfigYAML)
 		if err != nil {
 			return nil, err
 		}
 		if err := ValidateAdminAccessForClient(cv, clientIP); err != nil {
 			return nil, err
 		}
-		pre, err := PreflightCfgConfirmation(cfg, false, "")
+		pre, err := deps.haproxyService().PreflightCfgConfirmation(cfg, false, "")
 		if err != nil {
 			return nil, err
 		}
 		if !truthy(pre.Value("ok")) {
-			return nil, &RestoreError{pyStr(orValue(pre.Value("error"), "the restored configuration was refused")), pyStr(orValue(pre.Value("error_code"), "restore_refused"))}
+			return nil, &RestoreError{pyStr(pycompat.OrValue(pre.Value("error"), "the restored configuration was refused")), pyStr(pycompat.OrValue(pre.Value("error_code"), "restore_refused"))}
 		}
-		started, err := BeginCfgConfirmation(op, cfg, 0, false, "")
+		started, err := deps.haproxyService().BeginCfgConfirmation(op, cfg, 0, false, "")
 		if err == nil && !truthy(started.Value("ok")) {
-			err = &RestoreError{pyStr(orValue(started.Value("error"), "the restored configuration was refused")), pyStr(orValue(started.Value("error_code"), "restore_refused"))}
+			err = &RestoreError{pyStr(pycompat.OrValue(started.Value("error"), "the restored configuration was refused")), pyStr(pycompat.OrValue(started.Value("error_code"), "restore_refused"))}
 		}
 		return started, err
 	}()
 	if err != nil {
-		if werr := writeSources(original); werr != nil {
+		if werr := deps.writeSources(original); werr != nil {
 			log.Printf("could not restore the managed sources after a failed restore: %v", werr)
 			return nil, &RestoreError{"The restore failed and the managed configuration could not be returned to its previous state; inspect it on the server", "restore_dirty"}
 		}
@@ -482,9 +485,9 @@ func applyRestored(op *Op, original map[string]string, clientIP string) (*Map, e
 	return res, nil
 }
 
-func historyUnavailablePayload(err error) *Map {
+func historyUnavailablePayload(err error) *pycompat.Map {
 	log.Printf("configuration history unavailable: %v", err)
-	return newMap("ok", false, "unavailable", true, "error", err.Error())
+	return pycompat.NewMap("ok", false, "unavailable", true, "error", err.Error())
 }
 
 func (c *Ctx) clientIP() string {
@@ -498,7 +501,7 @@ func (c *Ctx) clientIP() string {
 func (a *App) registerConfigHistoryRoutes() {
 	a.Handle("routes.api_config_versions", func(c *Ctx) error {
 		if !c.Superadmin() {
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
 		limit := int64(50)
 		if v := c.Query("limit"); v != nil {
@@ -506,54 +509,54 @@ func (a *App) registerConfigHistoryRoutes() {
 				limit = n
 			}
 		}
-		versions, err := listVersions(limit)
+		versions, err := a.Deps.listVersions(limit)
 		if err != nil {
 			return c.JSON(503, historyUnavailablePayload(err))
 		}
-		return c.JSON(200, newMap("ok", true, "versions", versions, "unapplied", unappliedChanges()))
+		return c.JSON(200, pycompat.NewMap("ok", true, "versions", versions, "unapplied", a.Deps.unappliedChanges()))
 	})
 	a.Handle("routes.api_config_version_diff", func(c *Ctx) error {
 		if !c.Superadmin() {
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
 		left := strings.TrimSpace(c.QueryStr("left"))
-		right := strings.TrimSpace(orStr(orValue(c.Query("right"), historyApplied)))
+		right := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.Query("right"), historyApplied)))
 		if left == "" {
-			return c.JSON(400, newMap("ok", false, "error", "left version is required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "left version is required"))
 		}
-		payload, err := historyDiff(left, right)
+		payload, err := a.Deps.historyDiff(left, right)
 		if err != nil {
 			if _, unavailable := err.(*HistoryUnavailable); unavailable {
 				return c.JSON(503, historyUnavailablePayload(err))
 			}
-			return c.JSON(400, newMap("ok", false, "error", err.Error()))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", err.Error()))
 		}
 		payload.Set("ok", true)
 		return c.JSON(200, payload)
 	})
 	a.Handle("routes.api_config_version_restore", func(c *Ctx) error {
 		payload := c.silentJSONMap()
-		id := orStr(get(payload, "version"))
+		id := pycompat.OrStr(pycompat.Get(payload, "version"))
 		if !c.Superadmin() {
 			c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Result: auditResultDenied, Detail: "superadmin required"})
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
 		if id == "" {
-			return c.JSON(400, newMap("ok", false, "error", "version is required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "version is required"))
 		}
-		result, err := historyRestore(c.op(), id, c.clientIP())
+		result, err := a.Deps.historyRestore(c.op(), id, c.clientIP())
 		if err != nil {
 			c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Result: auditResultFailure, Detail: err.Error()})
 			var re *RestoreError
 			if errors.As(err, &re) {
-				return c.JSON(400, newMap("ok", false, "error", re.Msg, "error_code", re.Code))
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", re.Msg, "error_code", re.Code))
 			}
 			if _, unavailable := err.(*HistoryUnavailable); unavailable {
 				return c.JSON(503, historyUnavailablePayload(err))
 			}
 			return err
 		}
-		c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Summary: "restore started, awaiting confirmation", Detail: strOrEmpty(result.Value("state"))})
+		c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Summary: "restore started, awaiting confirmation", Detail: pycompat.StrOrEmpty(result.Value("state"))})
 		return c.JSON(200, result)
 	})
 }

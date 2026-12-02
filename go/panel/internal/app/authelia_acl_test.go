@@ -1,13 +1,14 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"strings"
 	"testing"
 )
 
 func TestItsDumpsLoadsHMACSHA256(t *testing.T) {
 	secret := []byte("unit-test-secret")
-	payload := newMap("revision", "abc", "user", "admin")
+	payload := pycompat.NewMap("revision", "abc", "user", "admin")
 
 	token := itsDumps(secret, aclSalt, payload)
 	// HMAC-SHA256 base64url raw encoding is 43 characters (32 bytes), not 27 (SHA-1).
@@ -20,7 +21,7 @@ func TestItsDumpsLoadsHMACSHA256(t *testing.T) {
 	if !ok {
 		t.Fatal("itsLoads rejected valid token")
 	}
-	m, ok := asMap(got)
+	m, ok := pycompat.AsMap(got)
 	if !ok || m.Value("revision") != "abc" || m.Value("user") != "admin" {
 		t.Fatalf("unexpected decoded payload: %#v", got)
 	}

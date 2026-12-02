@@ -80,20 +80,20 @@ func TestReadBoundedBodyLimitsAndIncompleteDetection(t *testing.T) {
 func TestSocketPathFallbacksHonorLegacyEnvVars(t *testing.T) {
 	t.Setenv("EASY_HA_PROXY_BACKUPD_SOCKET", "")
 	t.Setenv("BACKUPD_SOCKET_PATH", "/tmp/alt-backupd.sock")
-	if got := backupdSocketPath(); got != "/tmp/alt-backupd.sock" {
+	if got := newDeps(&config.Config{}).backupdSocketPath(); got != "/tmp/alt-backupd.sock" {
 		t.Fatalf("backupdSocketPath = %q", got)
 	}
 
 	t.Setenv("EASY_HA_PROXY_UPDATED_SOCKET", "")
 	t.Setenv("UPDATED_SOCKET_PATH", "/tmp/alt-updated.sock")
-	if got := updatedSocketPath(); got != "/tmp/alt-updated.sock" {
+	if got := newDeps(&config.Config{}).updatedSocketPath(); got != "/tmp/alt-updated.sock" {
 		t.Fatalf("updatedSocketPath = %q", got)
 	}
 }
 
 func TestStartTrashPurgerStopsOnContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	StartTrashPurger(ctx)
+	testDeps.StartTrashPurger(ctx)
 	cancel()
 	time.Sleep(20 * time.Millisecond)
 }

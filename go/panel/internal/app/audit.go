@@ -1,9 +1,7 @@
 package app
 
 import (
-	"os"
 	"strings"
-	"sync"
 
 	"easy-ha-proxy/panel/internal/audit"
 )
@@ -19,21 +17,9 @@ const auditResultDenied = audit.AuditResultDenied
 func AuditRedact(v any) any                   { return audit.AuditRedact(v) }
 func AuditSummarize(before, after any) string { return audit.AuditSummarize(before, after) }
 
-var (
-	auditOnce sync.Once
-	auditInst *AuditLog
-)
-
-// Audit is audit_log(): the process-wide store.
-func Audit() *AuditLog {
-	auditOnce.Do(func() {
-		path := os.Getenv("AUDIT_DATABASE")
-		if path == "" {
-			path = "/var/lib/easy-ha-proxy/audit/audit.db"
-		}
-		auditInst = audit.New(path)
-	})
-	return auditInst
+// Audit returns the application instance's audit store.
+func (deps *Deps) Audit() *AuditLog {
+	return deps.auditLog
 }
 
 func (c *Ctx) RecordRequest(action string, e AuditEntry) bool {
@@ -51,7 +37,7 @@ func (c *Ctx) RecordRequest(action string, e AuditEntry) bool {
 		}
 		e.SourceIP = ip
 	}
-	return Audit().Record(action, e)
+	return c.App.Deps.Audit().Record(action, e)
 }
 
 func remoteHost(addr string) string {

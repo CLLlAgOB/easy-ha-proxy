@@ -5,6 +5,8 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/portal"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"errors"
 	"fmt"
 	"hash/adler32"
@@ -44,22 +46,18 @@ var (
 		"allow_insecure", "allow_private", "verify", "auth", "password"}
 )
 
-func backupExchangeRoot() string {
-	return envOr("EASY_HA_PROXY_BACKUP_EXCHANGE_ROOT", "/var/lib/easy-ha-proxy/backup-web")
-}
+func (deps *Deps) backupExchangeRoot() string { return deps.backupDirectory }
 
 func envInt64(name string, def int64) int64 {
 	if v, ok := os.LookupEnv(name); ok {
-		if n, err := parsePyIntString(v); err == nil {
+		if n, err := pycompat.ParseInt(v); err == nil {
 			return n
 		}
 	}
 	return def
 }
 
-func backupMaxUpload() int64 {
-	return envInt64("EASY_HA_PROXY_BACKUP_MAX_UPLOAD_BYTES", 8*1024*1024*1024)
-}
+func (deps *Deps) backupMaxUpload() int64 { return deps.backupUploadLimit }
 
 func envOrFirst(names []string, def string) string {
 	for _, n := range names {
@@ -70,27 +68,27 @@ func envOrFirst(names []string, def string) string {
 	return def
 }
 
-func backupdSocketPath() string {
-	return envOrFirst([]string{"EASY_HA_PROXY_BACKUPD_SOCKET", "BACKUPD_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-backupd.sock")
+func (deps *Deps) backupdSocketPath() string {
+	return deps.backupSocket
 }
 
-func updatedSocketPath() string {
-	return envOrFirst([]string{"EASY_HA_PROXY_UPDATED_SOCKET", "UPDATED_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-updated.sock")
+func (deps *Deps) updatedSocketPath() string {
+	return deps.updateSocket
 }
 
-func backupRequest(payload *Map, timeout time.Duration) (*Map, error) {
-	return JSONLineRequest(backupdSocketPath(),
+func (deps *Deps) backupRequest(payload *pycompat.Map, timeout time.Duration) (*pycompat.Map, error) {
+	return JSONLineRequest(deps.backupdSocketPath(),
 		payload, "full-backup", timeout, 64*1024, 4*1024*1024)
 }
 
-func (c *Ctx) backupResponse(result *Map, accepted bool) error {
+func (c *Ctx) backupResponse(result *pycompat.Map, accepted bool) error {
 	if truthy(result.Value("ok")) {
 		if accepted {
 			return c.JSON(202, result)
 		}
 		return c.JSON(200, result)
 	}
-	code := strOrEmpty(result.Value("error_code"))
+	code := pycompat.StrOrEmpty(result.Value("error_code"))
 	status := 502
 	switch {
 	case code == "busy" || code == "conflict" || code == "operation_active" || truthy(result.Value("conflict")):
@@ -109,14 +107,14 @@ func (c *Ctx) backupResponse(result *Map, accepted bool) error {
 
 // backupCall is _call_daemon: one audit point; the summary comes from an
 // allow-list because the payload can carry the archive passphrase.
-func (c *Ctx) backupCall(payload *Map, accepted bool, timeout time.Duration) error {
-	entry, audited := backupAudited[strOrEmpty(payload.Value("action"))]
-	result, err := backupRequest(payload, timeout)
+func (c *Ctx) backupCall(payload *pycompat.Map, accepted bool, timeout time.Duration) error {
+	entry, audited := backupAudited[pycompat.StrOrEmpty(payload.Value("action"))]
+	result, err := c.App.Deps.backupRequest(payload, timeout)
 	if err != nil {
 		if audited {
 			c.RecordRequest(entry.action, AuditEntry{ObjectType: "backup",
-				ObjectID: pyStr(orValue(payload.Value("id"), payload.Value("upload_id"), "")),
-				Result:   auditResultFailure, Detail: truncRunes(err.Error(), 500)})
+				ObjectID: pyStr(pycompat.OrValue(payload.Value("id"), payload.Value("upload_id"), "")),
+				Result:   auditResultFailure, Detail: pycompat.TruncateRunes(err.Error(), 500)})
 		}
 		return c.apiJSON(503, api.Error{Error: err.Error()})
 	}
@@ -130,10 +128,10 @@ func (c *Ctx) backupCall(payload *Map, accepted bool, timeout time.Duration) err
 		}
 		detail := ""
 		if !ok {
-			detail = truncRunes(strOrEmpty(result.Value("error")), 500)
+			detail = pycompat.TruncateRunes(pycompat.StrOrEmpty(result.Value("error")), 500)
 		}
 		c.RecordRequest(entry.action, AuditEntry{ObjectType: "backup",
-			ObjectID: pyStr(orValue(result.Value("job_id"), payload.Value("id"), payload.Value("upload_id"), "")),
+			ObjectID: pyStr(pycompat.OrValue(result.Value("job_id"), payload.Value("id"), payload.Value("upload_id"), "")),
 			Result:   recordResult(ok), Summary: strings.Join(parts, ", "), Detail: detail})
 	}
 	return c.backupResponse(result, accepted)
@@ -141,7 +139,7 @@ func (c *Ctx) backupCall(payload *Map, accepted bool, timeout time.Duration) err
 
 func backupPassphrase(v any) (string, error) {
 	s, ok := v.(string)
-	if !ok || pyLen(s) < 12 || pyLen(s) > 1024 {
+	if !ok || pycompat.Len(s) < 12 || pycompat.Len(s) > 1024 {
 		return "", Abort(400, "the backup passphrase must contain 12 to 1024 characters")
 	}
 	if strings.ContainsAny(s, "\x00\n\r") {
@@ -151,7 +149,7 @@ func backupPassphrase(v any) (string, error) {
 }
 
 func backupIdentifier(v any, label string) (string, error) {
-	text := strings.ToLower(pyStripSpace(strOrEmpty(v)))
+	text := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(v)))
 	if !backupIdentifierRe.MatchString(text) {
 		return "", Abort(400, "invalid "+label)
 	}
@@ -159,7 +157,7 @@ func backupIdentifier(v any, label string) (string, error) {
 }
 
 func destinationName(v any) (string, error) {
-	text := strings.ToLower(pyStripSpace(strOrEmpty(v)))
+	text := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(v)))
 	if !destinationNameRe.MatchString(text) {
 		return "", Abort(400, "the destination name may use a-z, 0-9 and dashes")
 	}
@@ -172,7 +170,7 @@ func pyErrnoError(no syscall.Errno, msg string) string {
 }
 
 func (c *Ctx) uploadArchive() error {
-	maxUpload := backupMaxUpload()
+	maxUpload := c.App.Deps.backupMaxUpload()
 	length := c.R.ContentLength
 	if length < 0 {
 		return c.apiJSON(411, api.Error{Error: "Content-Length is required"})
@@ -186,8 +184,8 @@ func (c *Ctx) uploadArchive() error {
 	if mt, _, _ := mime.ParseMediaType(c.R.Header.Get("Content-Type")); mt != "application/octet-stream" {
 		return c.apiJSON(415, api.Error{Error: "application/octet-stream is required"})
 	}
-	root := filepath.Join(backupExchangeRoot(), "uploads")
-	if !dirFollow(root) {
+	root := filepath.Join(c.App.Deps.backupExchangeRoot(), "uploads")
+	if !portal.DirectoryExists(root) {
 		return c.apiJSON(503, api.Error{Error: "the restore upload spool is unavailable"})
 	}
 	var st syscall.Statfs_t
@@ -198,7 +196,7 @@ func (c *Ctx) uploadArchive() error {
 	if free-envInt64("EASY_HA_PROXY_BACKUP_DISK_RESERVE_BYTES", 512*1024*1024) < length {
 		return c.apiJSON(507, api.Error{Error: "not enough free disk space for the upload"})
 	}
-	uploadID := uuidHex()
+	uploadID := portal.UUIDHex()
 	temporary := filepath.Join(root, "."+uploadID+".part")
 	destination := filepath.Join(root, uploadID+".tar.gz.enc")
 	var written int64
@@ -211,7 +209,7 @@ func (c *Ctx) uploadArchive() error {
 		if no == syscall.EFBIG {
 			status = 413
 		}
-		return c.JSON(status, newMap("ok", false, "error", "upload failed: "+msg))
+		return c.JSON(status, pycompat.NewMap("ok", false, "error", "upload failed: "+msg))
 	}
 	f, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
@@ -264,20 +262,20 @@ func (c *Ctx) uploadArchive() error {
 }
 
 // backupRecord is _backup_record.
-func backupRecord(backupID string) (*Map, error) {
-	result, err := backupRequest(newMap("action", "status"), 10*time.Second)
+func (deps *Deps) backupRecord(backupID string) (*pycompat.Map, error) {
+	result, err := deps.backupRequest(pycompat.NewMap("action", "status"), 10*time.Second)
 	if err != nil {
 		return nil, Abort(503, err.Error())
 	}
 	if !truthy(result.Value("ok")) {
-		return nil, Abort(503, pyStr(orValue(result.Value("error"), "backup service error")))
+		return nil, Abort(503, pyStr(pycompat.OrValue(result.Value("error"), "backup service error")))
 	}
 	for _, item := range listOf(result, "backups") {
-		m, ok := asMap(item)
+		m, ok := pycompat.AsMap(item)
 		if !ok {
 			continue
 		}
-		if strings.ToLower(pyStr(orValue(m.Value("id"), m.Value("backup_id"), ""))) == backupID {
+		if strings.ToLower(pyStr(pycompat.OrValue(m.Value("id"), m.Value("backup_id"), ""))) == backupID {
 			return m, nil
 		}
 	}
@@ -285,19 +283,19 @@ func backupRecord(backupID string) (*Map, error) {
 }
 
 // downloadPath is _download_path: the artifact, after its safety checks.
-func downloadPath(backupID string, record *Map, checksum bool) (string, string, error) {
+func (deps *Deps) downloadPath(backupID string, record *pycompat.Map, checksum bool) (string, string, error) {
 	key := "archive_name"
 	if checksum {
 		key = "checksum_name"
 	}
-	filename := strOrEmpty(record.Value(key))
+	filename := pycompat.StrOrEmpty(record.Value(key))
 	if !safeFilenameRe.MatchString(filename) || filepath.Base(filename) != filename {
 		return "", "", Abort(502, "the backup service returned an unsafe artifact name")
 	}
 	if !strings.HasPrefix(filename, backupID+".") {
 		return "", "", Abort(502, "the backup artifact does not match its identifier")
 	}
-	downloadRoot := filepath.Join(backupExchangeRoot(), "backups")
+	downloadRoot := filepath.Join(deps.backupExchangeRoot(), "backups")
 	candidate := filepath.Join(downloadRoot, filename)
 	info, err1 := os.Lstat(candidate)
 	resolved, err2 := filepath.EvalSymlinks(candidate)
@@ -319,9 +317,9 @@ func downloadPath(backupID string, record *Map, checksum bool) (string, string, 
 
 func (a *App) registerBackups() {
 	a.Handle("system_backups.status_view", func(c *Ctx) error {
-		payload := newMap("action", "status")
+		payload := pycompat.NewMap("action", "status")
 		raw, _ := c.queryOpt("job_id")
-		if job := strings.ToLower(pyStripSpace(raw)); job != "" {
+		if job := strings.ToLower(pycompat.StripSpace(raw)); job != "" {
 			id, err := backupIdentifier(job, "job id")
 			if err != nil {
 				return err
@@ -370,7 +368,7 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "start_inspect", "upload_id", id, "passphrase", pass), true, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "start_inspect", "upload_id", id, "passphrase", pass), true, 10*time.Second)
 	})
 
 	a.Handle("system_backups.stage_backup", func(c *Ctx) error {
@@ -378,7 +376,7 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "stage_backup", "backup_id", id), false, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "stage_backup", "backup_id", id), false, 10*time.Second)
 	})
 
 	a.Handle("system_backups.start_restore", func(c *Ctx) error {
@@ -441,7 +439,7 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "delete", "kind", kind, "id", id, "confirmation", "DELETE"), false, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "delete", "kind", kind, "id", id, "confirmation", "DELETE"), false, 10*time.Second)
 	})
 
 	a.Handle("system_backups.download_backup", func(c *Ctx) error {
@@ -450,11 +448,11 @@ func (a *App) registerBackups() {
 			return err
 		}
 		checksum := c.queryDefault("checksum", "") == "1"
-		record, err := backupRecord(id)
+		record, err := a.Deps.backupRecord(id)
 		if err != nil {
 			return err
 		}
-		path, filename, err := downloadPath(id, record, checksum)
+		path, filename, err := a.Deps.downloadPath(id, record, checksum)
 		if err != nil {
 			return err
 		}
@@ -486,7 +484,7 @@ func (a *App) registerBackups() {
 
 	// ---- off-host destinations ----
 	a.Handle("system_backups.list_destinations_view", func(c *Ctx) error {
-		return c.backupCall(newMap("action", "destinations"), false, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "destinations"), false, 10*time.Second)
 	})
 	a.Handle("system_backups.save_destination_view", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"name", "type"}, destinationKeys[1:]...)
@@ -497,7 +495,7 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		command := newMap("action", "destination_save", "name", name)
+		command := pycompat.NewMap("action", "destination_save", "name", name)
 		for _, k := range destinationKeys {
 			if v, found := payload.Get(k); found {
 				command.Set(k, v)
@@ -516,7 +514,7 @@ func (a *App) registerBackups() {
 			if err != nil {
 				return err
 			}
-			return c.backupCall(newMap("action", action, "name", name), false, timeout)
+			return c.backupCall(pycompat.NewMap("action", action, "name", name), false, timeout)
 		}
 	}
 	a.Handle("system_backups.delete_destination_view", named("destination_delete", 10*time.Second))
@@ -535,19 +533,19 @@ func (a *App) registerBackups() {
 		if err != nil {
 			return err
 		}
-		return c.backupCall(newMap("action", "upload", "backup_id", id, "destination", dest), false, 1800*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "upload", "backup_id", id, "destination", dest), false, 1800*time.Second)
 	})
 
 	// ---- the nightly schedule ----
 	a.Handle("system_backups.schedule_view", func(c *Ctx) error {
-		return c.backupCall(newMap("action", "schedule"), false, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "schedule"), false, 10*time.Second)
 	})
 	a.Handle("system_backups.save_schedule_view", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields(nil, "enabled", "destinations", "include_ssh", "quiesce", "passphrase", "time", "keep_local")
 		if err != nil {
 			return err
 		}
-		command := newMap("action", "schedule_save")
+		command := pycompat.NewMap("action", "schedule_save")
 		if v, found := payload.Get("enabled"); found {
 			if _, isB := v.(bool); !isB {
 				return Abort(400, "enabled must be boolean")
@@ -563,7 +561,7 @@ func (a *App) registerBackups() {
 			}
 		}
 		if v, found := payload.Get("time"); found {
-			wanted := pyStripSpace(strOrEmpty(v))
+			wanted := pycompat.StripSpace(pycompat.StrOrEmpty(v))
 			if !scheduleTimeRe.MatchString(wanted) {
 				return Abort(400, "the time must be given as HH:MM on a 24-hour clock")
 			}
@@ -606,6 +604,6 @@ func (a *App) registerBackups() {
 		return c.backupCall(command, false, 10*time.Second)
 	})
 	a.Handle("system_backups.run_schedule_view", func(c *Ctx) error {
-		return c.backupCall(newMap("action", "run_scheduled", "on_demand", true), true, 10*time.Second)
+		return c.backupCall(pycompat.NewMap("action", "run_scheduled", "on_demand", true), true, 10*time.Second)
 	})
 }

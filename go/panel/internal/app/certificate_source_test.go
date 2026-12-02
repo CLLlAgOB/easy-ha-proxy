@@ -1,25 +1,28 @@
 package app
 
-import "testing"
+import (
+	"easy-ha-proxy/panel/internal/pycompat"
+	"testing"
+)
 
 // A site is issued by its own certificate_source; one created without it
 // would get Let's Encrypt even where the installation uses its internal CA.
 func TestNewSiteStartsWithTheDefaultCertificateSource(t *testing.T) {
-	internal := newMap("site_defaults", newMap("certificate_source", "internal", "le_managed", false))
+	internal := pycompat.NewMap("site_defaults", pycompat.NewMap("certificate_source", "internal", "le_managed", false))
 	cases := []struct {
 		name       string
-		site       *Map
-		config     *Map
+		site       *pycompat.Map
+		config     *pycompat.Map
 		wantSource any
 		wantLE     any
 	}{
-		{"internal install", newMap("name", "a.example.test"), internal, "internal", false},
-		{"letsencrypt install", newMap("name", "a.example.test"),
-			newMap("site_defaults", newMap("certificate_source", "letsencrypt")), "letsencrypt", true},
-		{"explicit source kept", newMap("name", "a.example.test", "certificate_source", "external"), internal, "external", nil},
-		{"no defaults", newMap("name", "a.example.test"), newMap(), nil, nil},
-		{"invalid default", newMap("name", "a.example.test"),
-			newMap("site_defaults", newMap("certificate_source", "acme")), nil, nil},
+		{"internal install", pycompat.NewMap("name", "a.example.test"), internal, "internal", false},
+		{"letsencrypt install", pycompat.NewMap("name", "a.example.test"),
+			pycompat.NewMap("site_defaults", pycompat.NewMap("certificate_source", "letsencrypt")), "letsencrypt", true},
+		{"explicit source kept", pycompat.NewMap("name", "a.example.test", "certificate_source", "external"), internal, "external", nil},
+		{"no defaults", pycompat.NewMap("name", "a.example.test"), pycompat.NewMap(), nil, nil},
+		{"invalid default", pycompat.NewMap("name", "a.example.test"),
+			pycompat.NewMap("site_defaults", pycompat.NewMap("certificate_source", "acme")), nil, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

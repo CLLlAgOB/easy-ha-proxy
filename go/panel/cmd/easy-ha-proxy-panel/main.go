@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"easy-ha-proxy/panel/internal/app"
 	"easy-ha-proxy/panel/internal/config"
 	"easy-ha-proxy/panel/internal/security"
 	"easy-ha-proxy/panel/internal/server"
@@ -53,9 +52,9 @@ func runServe() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	app.EnsureWhitelistFile()
-	app.StartTrashPurger(ctx)
 	srv := server.New(cfg, nil)
+	srv.App.Deps.EnsureWhitelistFile()
+	srv.App.Deps.StartTrashPurger(ctx)
 
 	log.Printf("easy-ha-proxy-panel %s listening on %s", config.Version, cfg.ListenAddr)
 	return srv.ListenAndServe(ctx)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"strings"
 	"testing"
 
@@ -20,29 +21,29 @@ func newLoginFixture(t *testing.T, rules string, cookies ...string) *loginFixtur
 	t.Helper()
 	f := &loginFixture{rules: rules}
 	for _, c := range cookies {
-		f.cookies = append(f.cookies, newMap("domain", c))
+		f.cookies = append(f.cookies, pycompat.NewMap("domain", c))
 	}
-	load, save, configd, view := autheliaLoadRulesYAML, autheliaSaveRulesFromYAML, autheliaConfigdRequest, autheliaConfigView
-	autheliaLoadRulesYAML = func() (string, error) { return f.rules, nil }
-	autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) {
+	load, save, configd, view := testDeps.autheliaLoadRulesYAML, testDeps.autheliaSaveRulesFromYAML, testDeps.autheliaConfigdRequest, testDeps.autheliaConfigView
+	testDeps.autheliaLoadRulesYAML = func() (string, error) { return f.rules, nil }
+	testDeps.autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) {
 		f.saved = append(f.saved, text)
 		f.rules = text
 		return true, "saved"
 	}
-	autheliaConfigdRequest = func(p *Map) (*Map, error) {
+	testDeps.autheliaConfigdRequest = func(p *pycompat.Map) (*pycompat.Map, error) {
 		if p.Value("action") == "restart" {
 			f.restarts++
 		}
-		return newMap("ok", true), nil
+		return pycompat.NewMap("ok", true), nil
 	}
-	autheliaConfigView = func() *Map {
+	testDeps.autheliaConfigView = func() *pycompat.Map {
 		if f.cookies == nil {
-			return newMap("ok", false, "error", "configd is down")
+			return pycompat.NewMap("ok", false, "error", "configd is down")
 		}
-		return newMap("ok", true, "config", newMap("session", newMap("cookies", f.cookies)))
+		return pycompat.NewMap("ok", true, "config", pycompat.NewMap("session", pycompat.NewMap("cookies", f.cookies)))
 	}
 	t.Cleanup(func() {
-		autheliaLoadRulesYAML, autheliaSaveRulesFromYAML, autheliaConfigdRequest, autheliaConfigView = load, save, configd, view
+		testDeps.autheliaLoadRulesYAML, testDeps.autheliaSaveRulesFromYAML, testDeps.autheliaConfigdRequest, testDeps.autheliaConfigView = load, save, configd, view
 	})
 	return f
 }
@@ -53,7 +54,7 @@ func (f *loginFixture) ruleList(t *testing.T) []any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := asList(v)
+	list, _ := pycompat.AsList(v)
 	return list
 }
 
@@ -63,7 +64,7 @@ func loginRules(t *testing.T, text string) []any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := asList(v)
+	list, _ := pycompat.AsList(v)
 	return list
 }
 
@@ -76,8 +77,8 @@ const adminRules = `
   resources: ['^/access_granted/?$']
 `
 
-func siteEff(domain string, on bool, alts ...string) *Map {
-	m := newMap("name", domain, "domain", domain, "authelia_enabled", on)
+func siteEff(domain string, on bool, alts ...string) *pycompat.Map {
+	m := pycompat.NewMap("name", domain, "domain", domain, "authelia_enabled", on)
 	if len(alts) > 0 {
 		list := make([]any, len(alts))
 		for i, a := range alts {
@@ -105,12 +106,12 @@ func TestTheSessionCookieCoversItsDomainAndEveryNameUnderIt(t *testing.T) {
 
 func TestTheCookieDomainsComeFromTheLiveAutheliaSettings(t *testing.T) {
 	newLoginFixture(t, adminRules, ".Example.Test", "second.test")
-	got, ok := AutheliaCookieDomains()
+	got, ok := testDeps.AutheliaCookieDomains()
 	if !ok || strings.Join(got, ",") != "example.test,second.test" {
 		t.Fatalf("cookie domains %v %v", got, ok)
 	}
 	newLoginFixture(t, adminRules)
-	if _, ok := AutheliaCookieDomains(); ok {
+	if _, ok := testDeps.AutheliaCookieDomains(); ok {
 		t.Fatal("a configd failure must read as unknown, not as no domains")
 	}
 }
@@ -157,15 +158,15 @@ func TestTheEditorLeavesOtherRulesToTheAccessRulesPage(t *testing.T) {
 }
 
 func TestTheLoginRequestIsChecked(t *testing.T) {
-	req, msg := parseSiteLoginRequest(newMap("policy", "two_factor", "groups", " admins, staff ,admins,"))
+	req, msg := parseSiteLoginRequest(pycompat.NewMap("policy", "two_factor", "groups", " admins, staff ,admins,"))
 	if msg != "" || req.Policy != "two_factor" || strings.Join(req.Groups, ",") != "admins,staff" {
 		t.Fatalf("%+v %q", req, msg)
 	}
 	if req, msg := parseSiteLoginRequest(nil); req != nil || msg != "" {
 		t.Fatal("an absent authelia_login is no request")
 	}
-	for _, bad := range []*Map{newMap("policy", "bypass"), newMap("policy", "one_factor", "groups", []any{"a b"}),
-		newMap("policy", "one_factor", "groups", []any{"a:b"}), newMap("policy", "one_factor", "groups", []any{int64(3)})} {
+	for _, bad := range []*pycompat.Map{pycompat.NewMap("policy", "bypass"), pycompat.NewMap("policy", "one_factor", "groups", []any{"a b"}),
+		pycompat.NewMap("policy", "one_factor", "groups", []any{"a:b"}), pycompat.NewMap("policy", "one_factor", "groups", []any{int64(3)})} {
 		if _, msg := parseSiteLoginRequest(bad); msg == "" {
 			t.Errorf("accepted %v", bad)
 		}
@@ -174,12 +175,12 @@ func TestTheLoginRequestIsChecked(t *testing.T) {
 
 func TestSavingASiteWithAutheliaAddsAOneFactorRuleForEveryone(t *testing.T) {
 	f := newLoginFixture(t, adminRules, "example.test")
-	note := SyncSiteLoginAfterSave(nil, nil, siteEff("app.example.test", true), nil)
+	note := testDeps.SyncSiteLoginAfterSave(nil, nil, siteEff("app.example.test", true), nil)
 	if note != loginRuleAdded || f.restarts != 1 {
 		t.Fatalf("note %q restarts %d", note, f.restarts)
 	}
 	rules := f.ruleList(t)
-	last, _ := asMap(rules[len(rules)-1])
+	last, _ := pycompat.AsMap(rules[len(rules)-1])
 	if len(rules) != 3 || last.Value("domain") != "app.example.test" || last.Value("policy") != "one_factor" || last.Value("subject") != nil {
 		t.Fatalf("rules:\n%s", f.rules)
 	}
@@ -189,7 +190,7 @@ func TestTheEditorsLevelAndGroupsBecomeTheRule(t *testing.T) {
 	f := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: one_factor}\n", "example.test")
 	req := &siteLoginRequest{Policy: "two_factor", Groups: []string{"staff"}}
 	before, after := siteEff("app.example.test", true), siteEff("app.example.test", true)
-	if note := SyncSiteLoginAfterSave(nil, before, after, req); note != loginRuleUpdated {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, before, after, req); note != loginRuleUpdated {
 		t.Fatalf("note %q", note)
 	}
 	got := analyzeSiteLogin(f.ruleList(t), []string{"app.example.test"})
@@ -197,14 +198,14 @@ func TestTheEditorsLevelAndGroupsBecomeTheRule(t *testing.T) {
 		t.Fatalf("got %+v\n%s", got, f.rules)
 	}
 	// Saving the same again changes nothing and restarts nothing.
-	if note := SyncSiteLoginAfterSave(nil, before, after, req); note != "" || f.restarts != 1 || len(f.saved) != 1 {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, before, after, req); note != "" || f.restarts != 1 || len(f.saved) != 1 {
 		t.Fatalf("second save: %q, %d restarts, %d saves", note, f.restarts, len(f.saved))
 	}
 }
 
 func TestASaveWithoutTheLoginFieldsKeepsTheRule(t *testing.T) {
 	f := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: two_factor, subject: ['group:staff']}\n", "example.test")
-	if note := SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", true), nil); note != "" || len(f.saved) != 0 {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", true), nil); note != "" || len(f.saved) != 0 {
 		t.Fatalf("note %q, saves %d", note, len(f.saved))
 	}
 }
@@ -213,7 +214,7 @@ func TestTheEditorNeverRewritesAManagedRule(t *testing.T) {
 	rules := adminRules + "- {domain: app.example.test, policy: one_factor, resources: ['^/api']}\n"
 	f := newLoginFixture(t, rules, "example.test")
 	req := &siteLoginRequest{Policy: "two_factor"}
-	if note := SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", true), req); note != loginRuleManaged {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", true), req); note != loginRuleManaged {
 		t.Fatalf("note %q", note)
 	}
 	if len(f.saved) != 0 || f.restarts != 0 {
@@ -223,14 +224,14 @@ func TestTheEditorNeverRewritesAManagedRule(t *testing.T) {
 
 func TestTurningAutheliaOffRemovesTheSitesOwnRuleOnly(t *testing.T) {
 	f := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: one_factor}\n", "example.test")
-	if note := SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", false), nil); note != loginRuleRemoved {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", false), nil); note != loginRuleRemoved {
 		t.Fatalf("note %q", note)
 	}
 	if got := len(f.ruleList(t)); got != 2 {
 		t.Fatalf("%d rules left:\n%s", got, f.rules)
 	}
 	g := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: one_factor, resources: ['^/x']}\n", "example.test")
-	if note := SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", false), nil); note != "" || len(g.saved) != 0 {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), siteEff("app.example.test", false), nil); note != "" || len(g.saved) != 0 {
 		t.Fatalf("a managed rule was removed: %q", note)
 	}
 }
@@ -239,7 +240,7 @@ func TestAPassthroughSiteIsNotAnAutheliaSite(t *testing.T) {
 	f := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: one_factor}\n", "example.test")
 	after := siteEff("app.example.test", true)
 	after.Set("tcp_passthrough", true)
-	if note := SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), after, nil); note != loginRuleRemoved || len(f.ruleList(t)) != 2 {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, siteEff("app.example.test", true), after, nil); note != loginRuleRemoved || len(f.ruleList(t)) != 2 {
 		t.Fatalf("note %q\n%s", note, f.rules)
 	}
 }
@@ -247,7 +248,7 @@ func TestAPassthroughSiteIsNotAnAutheliaSite(t *testing.T) {
 func TestARenamedSiteTakesItsRuleAlongInPlace(t *testing.T) {
 	f := newLoginFixture(t, adminRules+"- {domain: app.example.test, policy: two_factor, subject: ['group:staff']}\n- {domain: z.example.test, policy: one_factor}\n", "example.test")
 	before, after := siteEff("app.example.test", true), siteEff("app.example.test", true, "www.example.test")
-	if note := SyncSiteLoginAfterSave(nil, before, after, nil); note != loginRuleUpdated || f.restarts != 1 {
+	if note := testDeps.SyncSiteLoginAfterSave(nil, before, after, nil); note != loginRuleUpdated || f.restarts != 1 {
 		t.Fatalf("note %q restarts %d", note, f.restarts)
 	}
 	got := analyzeSiteLogin(f.ruleList(t), []string{"app.example.test", "www.example.test"})
@@ -258,25 +259,25 @@ func TestARenamedSiteTakesItsRuleAlongInPlace(t *testing.T) {
 
 func TestAutheliaCannotBeTurnedOnForANameItCannotCheck(t *testing.T) {
 	newLoginFixture(t, adminRules, "example.test")
-	if got := loginRefusal(nil, siteEff("app.other.test", true)); got != loginUncoveredError {
+	if got := testDeps.loginRefusal(nil, siteEff("app.other.test", true)); got != loginUncoveredError {
 		t.Fatalf("refusal %q", got)
 	}
-	if got := loginRefusal(siteEff("app.example.test", true), siteEff("app.example.test", true, "www.other.test")); got != loginUncoveredError {
+	if got := testDeps.loginRefusal(siteEff("app.example.test", true), siteEff("app.example.test", true, "www.other.test")); got != loginUncoveredError {
 		t.Fatal("adding an uncovered alias must be refused")
 	}
-	if got := loginRefusal(nil, siteEff("app.example.test", true)); got != "" {
+	if got := testDeps.loginRefusal(nil, siteEff("app.example.test", true)); got != "" {
 		t.Fatalf("a covered name was refused: %q", got)
 	}
-	if got := loginRefusal(nil, siteEff("app.other.test", false)); got != "" {
+	if got := testDeps.loginRefusal(nil, siteEff("app.other.test", false)); got != "" {
 		t.Fatal("a site without Authelia was refused")
 	}
 	// An unrelated edit of a site already in that state goes through.
-	if got := loginRefusal(siteEff("app.other.test", true), siteEff("app.other.test", true)); got != "" {
+	if got := testDeps.loginRefusal(siteEff("app.other.test", true), siteEff("app.other.test", true)); got != "" {
 		t.Fatalf("an existing site was held hostage: %q", got)
 	}
 	// configd cannot say: no refusal on a guess.
 	newLoginFixture(t, adminRules)
-	if got := loginRefusal(nil, siteEff("app.other.test", true)); got != "" {
+	if got := testDeps.loginRefusal(nil, siteEff("app.other.test", true)); got != "" {
 		t.Fatalf("refused without knowing the cookie domains: %q", got)
 	}
 }
@@ -284,15 +285,15 @@ func TestAutheliaCannotBeTurnedOnForANameItCannotCheck(t *testing.T) {
 func TestTheSiteListMarksSitesNobodyCanEnter(t *testing.T) {
 	newLoginFixture(t, adminRules+"- {domain: ok.example.test, policy: one_factor}\n", "example.test")
 	items := []any{
-		newMap("effective", siteEff("ok.example.test", true)),
-		newMap("effective", siteEff("norule.example.test", true)),
-		newMap("effective", siteEff("app.other.test", true)),
-		newMap("effective", siteEff("off.example.test", false)),
+		pycompat.NewMap("effective", siteEff("ok.example.test", true)),
+		pycompat.NewMap("effective", siteEff("norule.example.test", true)),
+		pycompat.NewMap("effective", siteEff("app.other.test", true)),
+		pycompat.NewMap("effective", siteEff("off.example.test", false)),
 	}
-	annotateSiteLoginIssues(items)
+	testDeps.annotateSiteLoginIssues(items)
 	want := []any{nil, "no_rule", "uncovered", nil}
 	for i, it := range items {
-		if got := it.(*Map).Value("login_issue"); got != want[i] {
+		if got := it.(*pycompat.Map).Value("login_issue"); got != want[i] {
 			t.Errorf("site %d: login_issue %v, want %v", i, got, want[i])
 		}
 	}

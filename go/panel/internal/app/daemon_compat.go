@@ -1,9 +1,10 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/router"
 	"fmt"
 	"net/http"
-	"os"
 	"syscall"
 	"time"
 
@@ -21,14 +22,6 @@ type OSError = daemon.OSError
 
 const maxDaemonResponseBytes = daemon.MaxResponseBytes
 
-func daemonClients() daemon.Clients {
-	return daemon.New(daemon.Config{
-		CertdSocket:  envOr("CERTD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-certd.sock"),
-		GuarddSocket: envOr("GUARDD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-guardd.sock"),
-		GuarddToken:  os.Getenv("GUARDD_TOKEN"),
-	})
-}
-
 func JSONLineRequest(path string, payload any, service string, timeout time.Duration, maxRequest, maxResponse int) (*pyyaml.Map, error) {
 	return daemon.JSONLineRequest(path, payload, service, timeout, maxRequest, maxResponse)
 }
@@ -39,13 +32,15 @@ func readBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
 }
 func httpReason(code int) string { return daemon.HTTPReason(code) }
 
-func intParam(key string, n int64) QueryValue { return QueryValue{Key: key, Value: fmt.Sprint(n)} }
+func intParam(key string, n int64) router.QueryValue {
+	return router.QueryValue{Key: key, Value: fmt.Sprint(n)}
+}
 
-func asObject(v any, err error) (*Map, error) {
+func asObject(v any, err error) (*pycompat.Map, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, ok := asMap(v)
+	m, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, noAttr(v, "get")
 	}

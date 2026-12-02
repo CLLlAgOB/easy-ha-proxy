@@ -4,6 +4,8 @@ package app
 
 import (
 	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
 	"encoding/hex"
 	"net/netip"
@@ -30,9 +32,8 @@ var (
 	hstsUnit       = map[string]int64{"s": 1, "m": 60, "h": 3600, "d": 86400}
 	listSplitRe    = regexp.MustCompile(`[\n,]+`)
 	acmeEmailRe    = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,253}\.[A-Za-z0-9-]{2,63}$`)
-	varsSections   []*Map
-	schemaFields   = map[string]*Map{}
-	editableFields = map[string]*Map{}
+	schemaFields   = map[string]*pycompat.Map{}
+	editableFields = map[string]*pycompat.Map{}
 )
 
 type fieldOpt struct {
@@ -45,26 +46,26 @@ type fieldOpt struct {
 	def      any
 }
 
-func vfield(path, label, typ string, o fieldOpt) *Map {
-	return newMap("path", path, "label", label, "type", typ, "help", o.help, "readonly", o.readonly,
-		"options", strList(o.options...), "minimum", o.min, "maximum", o.max, "pattern", o.pattern,
+func vfield(path, label, typ string, o fieldOpt) *pycompat.Map {
+	return pycompat.NewMap("path", path, "label", label, "type", typ, "help", o.help, "readonly", o.readonly,
+		"options", pycompat.StrList(o.options...), "minimum", o.min, "maximum", o.max, "pattern", o.pattern,
 		"rows", o.rows, "default", o.def)
 }
 
-func init() {
-	iv := func(path, label string, o fieldOpt) *Map {
+func (deps *Deps) initVarsEditor() {
+	iv := func(path, label string, o fieldOpt) *pycompat.Map {
 		o.pattern = intervalPattern
 		return vfield(path, label, "interval", o)
 	}
 	n := func(v int64) any { return v }
-	sec := func(title, desc string, fields ...*Map) *Map {
+	sec := func(title, desc string, fields ...*pycompat.Map) *pycompat.Map {
 		list := make([]any, len(fields))
 		for i, f := range fields {
 			list[i] = f
 		}
-		return newMap("title", title, "description", desc, "fields", list)
+		return pycompat.NewMap("title", title, "description", desc, "fields", list)
 	}
-	varsSections = []*Map{
+	deps.varsSections = []*pycompat.Map{
 		sec("Frontends and access", "Global switches used directly by the HAProxy template.",
 			vfield("enable_http80", "Listen on HTTP port 80", "boolean", fieldOpt{help: "Keep enabled when HTTP redirects or ACME challenges are required."}),
 			vfield("admin_ips_enabled", "Restrict the admin frontend by IP list", "boolean", fieldOpt{help: "Configure the list below while this restriction is disabled. Save settings, then validate and apply the HAProxy configuration. When Authelia is enabled, both checks must pass."}),
@@ -123,9 +124,9 @@ func init() {
 			vfield("haproxy_socket_group", "HAProxy socket group", "string", fieldOpt{readonly: true}),
 		),
 	}
-	for _, s := range varsSections {
+	for _, s := range deps.varsSections {
 		for _, f := range s.Value("fields").([]any) {
-			fm := f.(*Map)
+			fm := f.(*pycompat.Map)
 			path := fm.Value("path").(string)
 			schemaFields[path] = fm
 			if fm.Value("readonly") != true {
@@ -135,8 +136,8 @@ func init() {
 	}
 }
 
-func readVarsBytes() ([]byte, error) {
-	raw, err := os.ReadFile(ConfigYAML)
+func (deps *Deps) readVarsBytes() ([]byte, error) {
+	raw, err := os.ReadFile(deps.ConfigYAML)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []byte("{}\n"), nil
@@ -154,31 +155,31 @@ func varsRevision(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func parseVars(raw []byte) (*Map, error) {
+func parseVars(raw []byte) (*pycompat.Map, error) {
 	if !utf8.Valid(raw) {
-		return nil, valueErr("vars.yml is not valid YAML: 'utf-8' codec can't decode bytes")
+		return nil, validation.ValueErr("vars.yml is not valid YAML: 'utf-8' codec can't decode bytes")
 	}
 	v, err := pyyaml.Load(raw)
 	if err != nil {
-		return nil, valueErr("vars.yml is not valid YAML: %s", pyYAMLErrorText(err))
+		return nil, validation.ValueErr("vars.yml is not valid YAML: %s", haproxy.PyYAMLErrorText(err))
 	}
 	if !truthy(v) {
 		v = pyyaml.NewMap()
 	}
-	data, ok := asMap(v)
+	data, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, &ValueError{Msg: "The vars.yml root must be a mapping"}
 	}
-	if err := ValidateConfigData("vars", data); err != nil {
+	if err := validation.ValidateConfigData("vars", data); err != nil {
 		return nil, err
 	}
 	return data, nil
 }
 
-func getPath(data *Map, path string) any {
+func getPath(data *pycompat.Map, path string) any {
 	var cur any = data
 	for _, k := range strings.Split(path, ".") {
-		m, ok := asMap(cur)
+		m, ok := pycompat.AsMap(cur)
 		if !ok {
 			return nil
 		}
@@ -191,11 +192,11 @@ func getPath(data *Map, path string) any {
 	return cur
 }
 
-func setPath(data *Map, path string, value any) {
+func setPath(data *pycompat.Map, path string, value any) {
 	keys := strings.Split(path, ".")
 	cur := data
 	for _, k := range keys[:len(keys)-1] {
-		nested, ok := asMap(cur.Value(k))
+		nested, ok := pycompat.AsMap(cur.Value(k))
 		if !ok {
 			nested = pyyaml.NewMap()
 			cur.Set(k, nested)
@@ -207,7 +208,7 @@ func setPath(data *Map, path string, value any) {
 
 func displayValue(v any, typ string) any {
 	if typ == "list" {
-		list, ok := asList(v)
+		list, ok := pycompat.AsList(v)
 		if !ok {
 			if v == nil {
 				return ""
@@ -224,7 +225,7 @@ func displayValue(v any, typ string) any {
 }
 
 // ValidateAdminAccessForClient is validate_admin_access_for_client.
-func ValidateAdminAccessForClient(data *Map, clientIP string) error {
+func ValidateAdminAccessForClient(data *pycompat.Map, clientIP string) error {
 	return validation.ValidateAdminAccessForClient(data, clientIP)
 }
 
@@ -242,8 +243,8 @@ func hstsEditorValue(v any) int64 {
 	case int64:
 		return x
 	}
-	text := strings.ToLower(strip(v))
-	if n, err := parsePyIntString(text); err == nil {
+	text := strings.ToLower(pycompat.Strip(v))
+	if n, err := pycompat.ParseInt(text); err == nil {
 		return n
 	}
 	if m := hstsLegacyRe.FindStringSubmatch(text); m != nil {
@@ -254,8 +255,8 @@ func hstsEditorValue(v any) int64 {
 }
 
 // GetVarsEditorModel is get_vars_editor_model.
-func GetVarsEditorModel() (*Map, error) {
-	raw, err := readVarsBytes()
+func (deps *Deps) GetVarsEditorModel() (*pycompat.Map, error) {
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +270,7 @@ func GetVarsEditorModel() (*Map, error) {
 	}
 	globalAuthelia := truthy(ga)
 	count := int64(0)
-	if l, ok := asList(data.Value("admin_allowed_ips")); ok {
+	if l, ok := pycompat.AsList(data.Value("admin_allowed_ips")); ok {
 		for _, e := range l {
 			if s, ok := e.(string); ok && strings.TrimSpace(s) != "" {
 				count++
@@ -277,10 +278,10 @@ func GetVarsEditorModel() (*Map, error) {
 		}
 	}
 	sections := []any{}
-	for _, s := range varsSections {
-		sec := pyyaml.DeepCopy(s).(*Map)
+	for _, s := range deps.varsSections {
+		sec := pyyaml.DeepCopy(s).(*pycompat.Map)
 		for _, f := range sec.Value("fields").([]any) {
-			field := f.(*Map)
+			field := f.(*pycompat.Map)
 			path := field.Value("path").(string)
 			stored := getPath(data, path)
 			value := stored
@@ -303,13 +304,13 @@ func GetVarsEditorModel() (*Map, error) {
 		}
 		sections = append(sections, sec)
 	}
-	return newMap("sections", sections, "yaml", string(raw), "revision", varsRevision(raw)), nil
+	return pycompat.NewMap("sections", sections, "yaml", string(raw), "revision", varsRevision(raw)), nil
 }
 
-func coerceValue(field *Map, value any) (any, error) {
+func coerceValue(field *pycompat.Map, value any) (any, error) {
 	typ := field.Value("type").(string)
 	label := pyStr(field.Value("label"))
-	if typ == "integer" && (value == nil || strip(value) == "") && field.Value("default") != nil {
+	if typ == "integer" && (value == nil || pycompat.Strip(value) == "") && field.Value("default") != nil {
 		value = field.Value("default")
 	}
 	switch typ {
@@ -317,57 +318,57 @@ func coerceValue(field *Map, value any) (any, error) {
 		if b, ok := value.(bool); ok {
 			return b, nil
 		}
-		switch strings.ToLower(orStr(value)) {
+		switch strings.ToLower(pycompat.OrStr(value)) {
 		case "1", "true", "yes", "on":
 			return true, nil
 		case "0", "false", "no", "off", "":
 			return false, nil
 		}
-		return nil, valueErr("%s: expected true or false", label)
+		return nil, validation.ValueErr("%s: expected true or false", label)
 	case "integer":
-		n, err := parsePyIntString(pyStr(value))
+		n, err := pycompat.ParseInt(pyStr(value))
 		if err != nil || value == nil {
-			return nil, valueErr("%s: expected an integer", label)
+			return nil, validation.ValueErr("%s: expected an integer", label)
 		}
 		if mn, ok := field.Value("minimum").(int64); ok && n < mn {
-			return nil, valueErr("%s: minimum value is %d", label, mn)
+			return nil, validation.ValueErr("%s: minimum value is %d", label, mn)
 		}
 		if mx, ok := field.Value("maximum").(int64); ok && n > mx {
-			return nil, valueErr("%s: maximum value is %d", label, mx)
+			return nil, validation.ValueErr("%s: maximum value is %d", label, mx)
 		}
 		return n, nil
 	case "list":
 		if field.Value("path") == "admin_allowed_ips" {
-			return normalizeAdminAllowedIPs(value)
+			return validation.NormalizeAdminAllowedIPs(value)
 		}
 		var items []any
-		if l, ok := asList(value); ok {
+		if l, ok := pycompat.AsList(value); ok {
 			items = l
 		} else {
-			for _, s := range listSplitRe.Split(strOrEmpty(value), -1) {
+			for _, s := range listSplitRe.Split(pycompat.StrOrEmpty(value), -1) {
 				items = append(items, s)
 			}
 		}
 		out := []any{}
 		for _, it := range items {
-			if strip(it) != "" {
-				out = append(out, strip(it))
+			if pycompat.Strip(it) != "" {
+				out = append(out, pycompat.Strip(it))
 			}
 		}
 		return out, nil
 	}
 	text := ""
 	if value != nil {
-		text = strip(value)
+		text = pycompat.Strip(value)
 	}
-	bad := pyLen(text) > 16384
+	bad := pycompat.Len(text) > 16384
 	for _, r := range text {
 		if r < 32 {
 			bad = true
 		}
 	}
 	if bad {
-		return nil, valueErr("%s: invalid text value", label)
+		return nil, validation.ValueErr("%s: invalid text value", label)
 	}
 	if typ == "choice" {
 		found := false
@@ -377,11 +378,11 @@ func coerceValue(field *Map, value any) (any, error) {
 			}
 		}
 		if !found {
-			return nil, valueErr("%s: unsupported value %s", label, pyRepr(text))
+			return nil, validation.ValueErr("%s: unsupported value %s", label, pycompat.Repr(text))
 		}
 	}
 	if typ == "interval" && !intervalRe.MatchString(text) {
-		return nil, valueErr("%s: use a value such as 500ms, 5s, 2m or 1h", label)
+		return nil, validation.ValueErr("%s: use a value such as 500ms, 5s, 2m or 1h", label)
 	}
 	return text, nil
 }
@@ -391,7 +392,7 @@ func atomicWriteKeepMode(path string, content []byte) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	if err := atomicWriteSnapshot(path, content, mode); err != nil {
+	if err := haproxy.AtomicWriteSnapshot(path, content, mode); err != nil {
 		return err
 	}
 	if fd, err := syscall.Open(filepath.Dir(path), syscall.O_RDONLY|syscall.O_DIRECTORY, 0); err == nil {
@@ -401,55 +402,55 @@ func atomicWriteKeepMode(path string, content []byte) error {
 	return nil
 }
 
-func saveWithRevision(op *Op, content []byte, expected any, clientIP ...string) (*Map, error) {
-	if pending, msg := ConfigTransactionIsPending(op); pending {
-		return newMap("ok", false, "pending", true, "error", msg), nil
+func (deps *Deps) saveWithRevision(op *Op, content []byte, expected any, clientIP ...string) (*pycompat.Map, error) {
+	if pending, msg := deps.ConfigTransactionIsPending(op); pending {
+		return pycompat.NewMap("ok", false, "pending", true, "error", msg), nil
 	}
 	exp, ok := expected.(string)
 	if !ok || len(exp) != 64 {
-		return newMap("ok", false, "conflict", true, "error", "The vars.yml revision is missing or invalid"), nil
+		return pycompat.NewMap("ok", false, "conflict", true, "error", "The vars.yml revision is missing or invalid"), nil
 	}
 	if len(content) == 0 || len(content) > maxVarsBytes {
-		return newMap("ok", false, "error", "vars.yml must be between 1 byte and 2 MB"), nil
+		return pycompat.NewMap("ok", false, "error", "vars.yml must be between 1 byte and 2 MB"), nil
 	}
 	release, err := op.Lock("vars")
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	current, err := readVarsBytes()
+	current, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
 	rev := varsRevision(current)
 	if rev != exp {
-		return newMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
+		return pycompat.NewMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
 	}
 	existing, err := parseVars(current)
 	if err == nil {
-		var candidate *Map
+		var candidate *pycompat.Map
 		if candidate, err = parseVars(content); err == nil {
-			err = ValidateProtectedVarsUnchanged(existing, candidate)
+			err = validation.ValidateProtectedVarsUnchanged(existing, candidate)
 			if err == nil && len(clientIP) > 0 && clientIP[0] != "" &&
-				(!pyEqual(existing.Value("admin_ips_enabled"), candidate.Value("admin_ips_enabled")) ||
-					!pyEqual(existing.Value("admin_allowed_ips"), candidate.Value("admin_allowed_ips"))) {
+				(!validation.PyEqual(existing.Value("admin_ips_enabled"), candidate.Value("admin_ips_enabled")) ||
+					!validation.PyEqual(existing.Value("admin_allowed_ips"), candidate.Value("admin_allowed_ips"))) {
 				err = ValidateAdminAccessForClient(candidate, clientIP[0])
 			}
 		}
 	}
 	if err != nil {
 		if _, isVE := err.(*ValueError); isVE {
-			return newMap("ok", false, "error", err.Error(), "revision", rev), nil
+			return pycompat.NewMap("ok", false, "error", err.Error(), "revision", rev), nil
 		}
 		return nil, err
 	}
 	if string(content) == string(current) {
-		return newMap("ok", true, "unchanged", true, "message", "No vars.yml changes were detected", "revision", rev, "vars_yaml", string(current)), nil
+		return pycompat.NewMap("ok", true, "unchanged", true, "message", "No vars.yml changes were detected", "revision", rev, "vars_yaml", string(current)), nil
 	}
-	if err := atomicWriteKeepMode(ConfigYAML, content); err != nil {
+	if err := atomicWriteKeepMode(deps.ConfigYAML, content); err != nil {
 		return nil, err
 	}
-	return newMap("ok", true, "message", "vars.yml was saved. Validate and apply the pending configuration.", "revision", varsRevision(content), "vars_yaml", string(content)), nil
+	return pycompat.NewMap("ok", true, "message", "vars.yml was saved. Validate and apply the pending configuration.", "revision", varsRevision(content), "vars_yaml", string(content)), nil
 }
 
 func dumpYAMLWide(data any) (string, error) {
@@ -457,10 +458,10 @@ func dumpYAMLWide(data any) (string, error) {
 }
 
 // SaveGuidedVars is save_guided_vars.
-func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, error) {
-	values, ok := asMap(valuesV)
+func (deps *Deps) SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*pycompat.Map, error) {
+	values, ok := pycompat.AsMap(valuesV)
 	if !ok {
-		return newMap("ok", false, "error", "The values payload must be an object"), nil
+		return pycompat.NewMap("ok", false, "error", "The values payload must be an object"), nil
 	}
 	var unknown []string
 	for _, k := range values.Keys() {
@@ -470,15 +471,15 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 	}
 	sort.Strings(unknown)
 	if len(unknown) > 0 {
-		return newMap("ok", false, "error", "Unsupported or read-only vars.yml fields: "+strings.Join(unknown, ", ")), nil
+		return pycompat.NewMap("ok", false, "error", "Unsupported or read-only vars.yml fields: "+strings.Join(unknown, ", ")), nil
 	}
-	raw, err := readVarsBytes()
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
 	rev := varsRevision(raw)
-	if !pyEqual(rev, expected) {
-		return newMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
+	if !validation.PyEqual(rev, expected) {
+		return pycompat.NewMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
 	}
 	data, err := parseVars(raw)
 	if err != nil {
@@ -496,13 +497,13 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 			cerr = err
 			return
 		}
-		if !pyEqual(getPath(data, path), parsed) {
+		if !validation.PyEqual(getPath(data, path), parsed) {
 			setPath(data, path, parsed)
 			changed = append(changed, path)
 		}
 	})
 	if cerr != nil {
-		return newMap("ok", false, "error", cerr.Error(), "revision", rev), nil
+		return pycompat.NewMap("ok", false, "error", cerr.Error(), "revision", rev), nil
 	}
 	touched := false
 	for _, c := range changed {
@@ -512,14 +513,14 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 	}
 	if touched {
 		if err := ValidateAdminAccessForClient(data, clientIP); err != nil {
-			return newMap("ok", false, "error", err.Error(), "field_errors", newMap("admin_allowed_ips", err.Error()), "revision", rev), nil
+			return pycompat.NewMap("ok", false, "error", err.Error(), "field_errors", pycompat.NewMap("admin_allowed_ips", err.Error()), "revision", rev), nil
 		}
 	}
 	dumped, err := dumpYAMLWide(data)
 	if err != nil {
 		return nil, err
 	}
-	result, err := saveWithRevision(op, []byte(dumped), expected)
+	result, err := deps.saveWithRevision(op, []byte(dumped), expected)
 	if err != nil {
 		return nil, err
 	}
@@ -528,17 +529,17 @@ func SaveGuidedVars(op *Op, valuesV any, expected any, clientIP string) (*Map, e
 }
 
 // SaveRawVars is save_raw_vars.
-func SaveRawVars(op *Op, content any, expected any, clientIP ...string) (*Map, error) {
+func (deps *Deps) SaveRawVars(op *Op, content any, expected any, clientIP ...string) (*pycompat.Map, error) {
 	s, ok := content.(string)
 	if !ok {
-		return newMap("ok", false, "error", "The YAML content must be text"), nil
+		return pycompat.NewMap("ok", false, "error", "The YAML content must be text"), nil
 	}
-	return saveWithRevision(op, []byte(s), expected, clientIP...)
+	return deps.saveWithRevision(op, []byte(s), expected, clientIP...)
 }
 
 // GetACMEEmail is get_acme_email.
-func GetACMEEmail() (*Map, error) {
-	raw, err := readVarsBytes()
+func (deps *Deps) GetACMEEmail() (*pycompat.Map, error) {
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -546,39 +547,39 @@ func GetACMEEmail() (*Map, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newMap("ok", true, "email", strOrEmpty(data.Value("certbot_email")), "revision", varsRevision(raw)), nil
+	return pycompat.NewMap("ok", true, "email", pycompat.StrOrEmpty(data.Value("certbot_email")), "revision", varsRevision(raw)), nil
 }
 
 // SaveACMEEmail is save_acme_email.
-func SaveACMEEmail(op *Op, email any, expected any) (*Map, error) {
+func (deps *Deps) SaveACMEEmail(op *Op, email any, expected any) (*pycompat.Map, error) {
 	text := ""
 	if email != nil {
-		text = strip(email)
+		text = pycompat.Strip(email)
 	}
-	if pyLen(text) > 254 || !acmeEmailRe.MatchString(text) {
-		return newMap("ok", false, "validation_error", true, "error", "Enter a valid Let's Encrypt account email address"), nil
+	if pycompat.Len(text) > 254 || !acmeEmailRe.MatchString(text) {
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", "Enter a valid Let's Encrypt account email address"), nil
 	}
-	raw, err := readVarsBytes()
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
 	rev := varsRevision(raw)
-	if !pyEqual(rev, expected) {
-		return newMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
+	if !validation.PyEqual(rev, expected) {
+		return pycompat.NewMap("ok", false, "conflict", true, "error", "vars.yml changed in another session; reload the page before saving", "revision", rev), nil
 	}
 	data, err := parseVars(raw)
 	if err != nil {
 		return nil, err
 	}
-	if strOrEmpty(data.Value("certbot_email")) == text {
-		return newMap("ok", true, "unchanged", true, "message", "The Let's Encrypt email is already up to date", "email", text, "revision", rev), nil
+	if pycompat.StrOrEmpty(data.Value("certbot_email")) == text {
+		return pycompat.NewMap("ok", true, "unchanged", true, "message", "The Let's Encrypt email is already up to date", "email", text, "revision", rev), nil
 	}
 	data.Set("certbot_email", text)
 	dumped, err := dumpYAMLWide(data)
 	if err != nil {
 		return nil, err
 	}
-	result, err := saveWithRevision(op, []byte(dumped), expected)
+	result, err := deps.saveWithRevision(op, []byte(dumped), expected)
 	if err != nil {
 		return nil, err
 	}

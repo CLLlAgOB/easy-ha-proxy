@@ -3,6 +3,7 @@ package app
 // Port of routes_haproxy_sites.py.
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"io"
 	"strings"
@@ -27,35 +28,35 @@ func (c *Ctx) File(name string) (string, []byte, bool, error) {
 }
 
 func (a *App) registerSiteRoutes() {
-	trashRestorers["site"] = RestoreSite
+	a.Deps.trashRestorers["site"] = a.Deps.RestoreSite
 	a.Handle("routes.haproxy_site_save", func(c *Ctx) error {
 		payloadV, err := c.JSONBody()
 		if err != nil {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid JSON in request"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid JSON in request"))
 		}
-		payload, ok := asMap(payloadV)
+		payload, ok := pycompat.AsMap(payloadV)
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid request format"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid request format"))
 		}
-		site, ok := asMap(orValue(payload.Value("site"), pyyaml.NewMap()))
+		site, ok := pycompat.AsMap(pycompat.OrValue(payload.Value("site"), pyyaml.NewMap()))
 		if !ok {
 			return fmt.Errorf("site is not a dict")
 		}
-		origV := orValue(payload.Value("original_name"), nil)
+		origV := pycompat.OrValue(payload.Value("original_name"), nil)
 		orig := ""
 		if origV != nil {
 			orig = pyStr(origV)
 		}
-		expected := orValue(payload.Value("revision"), nil)
+		expected := pycompat.OrValue(payload.Value("revision"), nil)
 		// The site's Authelia sign-in level and groups: they live in the access
 		// rule, not in websites.yml, and are applied to it after the save.
 		loginReq, loginErr := parseSiteLoginRequest(payload.Value("authelia_login"))
 		if loginErr != "" {
-			return c.JSON(400, newMap("ok", false, "error", loginErr))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", loginErr))
 		}
-		name := orStr(orValue(site.Value("name"), origV))
+		name := pycompat.OrStr(pycompat.OrValue(site.Value("name"), origV))
 		before := pyyaml.NewMap()
-		var beforeEff *Map
+		var beforeEff *pycompat.Map
 		revision := ""
 		op := c.op()
 		release, err := op.Lock("websites")
@@ -69,7 +70,7 @@ func (a *App) registerSiteRoutes() {
 		func() {
 			defer release()
 			if orig != "" {
-				_, previous, eff, err := SiteRawAndEffective(orig)
+				_, previous, eff, err := a.Deps.SiteRawAndEffective(orig)
 				if err != nil {
 					serr = err
 					return
@@ -79,26 +80,26 @@ func (a *App) registerSiteRoutes() {
 					beforeEff = eff
 				}
 				if eff != nil && eff.Value("access_gate") == true {
-					early = c.JSON(400, newMap("ok", false, "error", "Use the service-site editor"))
+					early = c.JSON(400, pycompat.NewMap("ok", false, "error", "Use the service-site editor"))
 					return
 				}
 			}
 			if site.Value("access_gate") == true {
-				early = c.JSON(400, newMap("ok", false, "error", "Use the service-site editor"))
+				early = c.JSON(400, pycompat.NewMap("ok", false, "error", "Use the service-site editor"))
 				return
 			}
-			afterEff, err := EffectiveSiteSettings(site)
+			afterEff, err := a.Deps.EffectiveSiteSettings(site)
 			if err != nil {
 				serr = err
 				return
 			}
-			if refusal := loginRefusal(beforeEff, afterEff); refusal != "" {
-				early = c.JSON(400, newMap("ok", false, "error", refusal, "authelia_uncovered", true))
+			if refusal := a.Deps.loginRefusal(beforeEff, afterEff); refusal != "" {
+				early = c.JSON(400, pycompat.NewMap("ok", false, "error", refusal, "authelia_uncovered", true))
 				return
 			}
-			okSave, msg, serr = SaveSiteFromJSON(op, site, orig, expected)
+			okSave, msg, serr = a.Deps.SaveSiteFromJSON(op, site, orig, expected)
 			if serr == nil && okSave {
-				revision = SiteRevision(name)
+				revision = a.Deps.SiteRevision(name)
 			}
 		}()
 		if c.written {
@@ -106,8 +107,8 @@ func (a *App) registerSiteRoutes() {
 		}
 		if serr != nil {
 			if se, stale := serr.(*StaleEntry); stale {
-				c.RecordRequest("site.update", AuditEntry{ObjectType: "site", ObjectID: name, Result: auditResultFailure, Detail: truncRunes(se.Msg, 500)})
-				return c.JSON(409, newMap("ok", false, "conflict", true, "error", se.Msg))
+				c.RecordRequest("site.update", AuditEntry{ObjectType: "site", ObjectID: name, Result: auditResultFailure, Detail: pycompat.TruncateRunes(se.Msg, 500)})
+				return c.JSON(409, pycompat.NewMap("ok", false, "conflict", true, "error", se.Msg))
 			}
 			return serr
 		}
@@ -115,7 +116,7 @@ func (a *App) registerSiteRoutes() {
 		if before.Len() > 0 {
 			act = "site.update"
 		}
-		res, summary, detail := auditResultFailure, "", truncRunes(msg, 500)
+		res, summary, detail := auditResultFailure, "", pycompat.TruncateRunes(msg, 500)
 		if okSave {
 			res, summary, detail = auditResultSuccess, AuditSummarize(before, site), ""
 		}
@@ -124,11 +125,11 @@ func (a *App) registerSiteRoutes() {
 		if okSave {
 			// Outside the websites lock: the rule change talks to configd and
 			// restarts Authelia.
-			if _, _, savedEff, err := SiteRawAndEffective(name); err == nil && savedEff != nil {
-				loginNote = SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq)
+			if _, _, savedEff, err := a.Deps.SiteRawAndEffective(name); err == nil && savedEff != nil {
+				loginNote = a.Deps.SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq)
 				if loginNote != "" {
 					c.RecordRequest("site.authelia_rule", AuditEntry{ObjectType: "site", ObjectID: name,
-						Result: recordResult(loginNoteOK(loginNote)), Detail: truncRunes(loginNote, 500)})
+						Result: recordResult(loginNoteOK(loginNote)), Detail: pycompat.TruncateRunes(loginNote, 500)})
 				}
 			}
 			now, has := site.Get("cert_renewal_paused")
@@ -136,9 +137,9 @@ func (a *App) registerSiteRoutes() {
 				now = before.Value("cert_renewal_paused")
 			}
 			if (before.Value("cert_renewal_paused") == true) != (now == true) {
-				synced := SyncRenewalPauses()
+				synced := a.Deps.SyncRenewalPauses()
 				if !truthy(synced.Value("ok")) {
-					msg = fmt.Sprintf("%s The certificate service could not be told about the renewal pause yet (%s); it will be told on the next apply.", msg, pyStr(orValue(synced.Value("error"), "unknown error")))
+					msg = fmt.Sprintf("%s The certificate service could not be told about the renewal pause yet (%s); it will be told on the next apply.", msg, pyStr(pycompat.OrValue(synced.Value("error"), "unknown error")))
 				}
 			}
 		}
@@ -146,7 +147,7 @@ func (a *App) registerSiteRoutes() {
 		if okSave {
 			status = 200
 		}
-		answer := newMap("ok", okSave, okKey(okSave), msg)
+		answer := pycompat.NewMap("ok", okSave, okKey(okSave), msg)
 		if loginNote != "" {
 			// Its own field, translated on its own: a sentence glued to the
 			// save message would match no catalog entry.
@@ -161,16 +162,16 @@ func (a *App) registerSiteRoutes() {
 		siteName := c.Args["site_name"]
 		filename, pem, ok, rerr := c.File("cert_file")
 		if !ok || filename == "" {
-			return c.JSON(400, newMap("ok", false, "error", "No file supplied"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "No file supplied"))
 		}
-		_, raw, eff, err := SiteRawAndEffective(siteName)
+		_, raw, eff, err := a.Deps.SiteRawAndEffective(siteName)
 		if err != nil {
 			return err
 		}
 		if raw == nil {
-			return c.JSON(404, newMap("ok", false, "error", "Site was not found"))
+			return c.JSON(404, pycompat.NewMap("ok", false, "error", "Site was not found"))
 		}
-		domain := orStr(orValue(eff.Value("domain"), eff.Value("name")))
+		domain := pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name")))
 		source, _ := raw.Value("certificate_source").(string)
 		if source != "letsencrypt" && source != "external" && source != "internal" {
 			le, has := raw.Get("le_managed")
@@ -183,20 +184,20 @@ func (a *App) registerSiteRoutes() {
 			}
 		}
 		if source != "external" {
-			return c.JSON(400, newMap("ok", false, "error", "Select the external certificate authority mode before uploading a certificate."))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Select the external certificate authority mode before uploading a certificate."))
 		}
-		ext := orStr(raw.Value("external_ca_id"))
+		ext := pycompat.OrStr(raw.Value("external_ca_id"))
 		if ext == "" {
-			return c.JSON(400, newMap("ok", false, "error", "Select an imported external certificate authority."))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Select an imported external certificate authority."))
 		}
 		if rerr != nil {
-			return c.JSON(400, newMap("ok", false, "error", "Failed to read uploaded file: "+rerr.Error()))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Failed to read uploaded file: "+rerr.Error()))
 		}
 		if len(pem) == 0 {
-			return c.JSON(400, newMap("ok", false, "error", "The file is empty"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "The file is empty"))
 		}
-		res := daemonClients().CertdUpload(siteName, domain, pem, filename, ext)
-		result, detail := auditResultFailure, truncRunes(strOrEmpty(res.Value("error")), 500)
+		res := a.Deps.clients.CertdUpload(siteName, domain, pem, filename, ext)
+		result, detail := auditResultFailure, pycompat.TruncateRunes(pycompat.StrOrEmpty(res.Value("error")), 500)
 		if truthy(res.Value("ok")) {
 			result, detail = auditResultSuccess, ""
 		}
@@ -207,13 +208,13 @@ func (a *App) registerSiteRoutes() {
 	a.Handle("routes.haproxy_site_delete", func(c *Ctx) error {
 		name := c.Args["name"]
 		payload := c.silentJSONMap()
-		ok, msg := DeleteSiteByName(c.op(), name, get(payload, "disable_certificate") == true)
-		res, detail := auditResultFailure, truncRunes(msg, 500)
+		ok, msg := a.Deps.DeleteSiteByName(c.op(), name, pycompat.Get(payload, "disable_certificate") == true)
+		res, detail := auditResultFailure, pycompat.TruncateRunes(msg, 500)
 		if ok {
 			res, detail = auditResultSuccess, ""
 		}
 		c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: res, Detail: detail})
-		return c.JSON(200, newMap("ok", ok, okKey(ok), msg))
+		return c.JSON(200, pycompat.NewMap("ok", ok, okKey(ok), msg))
 	})
 }
 

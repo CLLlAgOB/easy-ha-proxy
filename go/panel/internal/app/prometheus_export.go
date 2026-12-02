@@ -5,6 +5,7 @@ package app
 
 import (
 	"crypto/subtle"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"log"
 	"math"
@@ -23,7 +24,7 @@ const promContentType = "text/plain; version=0.0.4; charset=utf-8; charset=utf-8
 var promLabelUnsafe = regexp.MustCompile(`[\\"\n\r]`)
 
 func promLabel(v any) string {
-	return truncRunes(promLabelUnsafe.ReplaceAllString(strOrEmpty(v), ""), 120)
+	return pycompat.TruncateRunes(promLabelUnsafe.ReplaceAllString(pycompat.StrOrEmpty(v), ""), 120)
 }
 
 // promNumber is _number: float(value), or false for what float() refuses
@@ -92,7 +93,7 @@ func (e *promExposition) family(name, kind, help string, samples []promSample) {
 
 func one(v any) []promSample { return []promSample{{nil, v}} }
 
-func labelled(key string, m *Map) []promSample {
+func labelled(key string, m *pycompat.Map) []promSample {
 	type kv struct {
 		k string
 		v any
@@ -117,63 +118,67 @@ func flag(b bool) int64 {
 }
 
 // The sources, as services_prometheus_sources.readers().
-func promHAProxy() (any, error) { return newMap("backends", listRuntimeBackends()), nil }
+func (deps *Deps) promHAProxy() (any, error) {
+	return pycompat.NewMap("backends", deps.listRuntimeBackends()), nil
+}
 
-func promStorage() (any, error) {
-	v, err := metricsdTransport().Get("/api/v1/metrics/storage", HTTPOptions{Timeout: 10 * time.Second})
+func (deps *Deps) promStorage() (any, error) {
+	v, err := deps.metricsdTransport().Get("/api/v1/metrics/storage", HTTPOptions{Timeout: 10 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	m, ok := asMap(v)
+	m, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, noAttr(v, "get")
 	}
-	if inner, ok := asMap(m.Value("storage")); ok {
+	if inner, ok := pycompat.AsMap(m.Value("storage")); ok {
 		return inner, nil
 	}
 	return m, nil
 }
 
-func promGuard() (any, error) {
-	return daemonClients().GuarddGetAny("/api/v1/guard/health", nil, 15*time.Second)
+func (deps *Deps) promGuard() (any, error) {
+	return deps.clients.GuarddGetAny("/api/v1/guard/health", nil, 15*time.Second)
 }
 
-func promAlerts() (any, error) { return alertdGet("/api/v1/alerts/health", nil, 15*time.Second) }
+func (deps *Deps) promAlerts() (any, error) {
+	return deps.alertdGet("/api/v1/alerts/health", nil, 15*time.Second)
+}
 
-func promCertificates() (any, error) {
-	_, sites, err := SitesAndDefaultsForUI()
+func (deps *Deps) promCertificates() (any, error) {
+	_, sites, err := deps.SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}
 	var domains []string
 	for _, item := range sites {
-		eff := asMapOr(orValue(get(item, "effective"), newMap()))
-		domain := pyStripSpace(strOrEmpty(orValue(eff.Value("domain"), eff.Value("name"))))
+		eff := asMapOr(pycompat.OrValue(pycompat.Get(item, "effective"), pycompat.NewMap()))
+		domain := pycompat.StripSpace(pycompat.StrOrEmpty(pycompat.OrValue(eff.Value("domain"), eff.Value("name"))))
 		if domain != "" && !truthy(eff.Value("tcp_passthrough")) {
 			domains = append(domains, domain)
 		}
 	}
-	days := newMap()
-	daemonClients().CertdStatusForDomains(domains).Each(func(domain, status any) {
-		remaining := get(status, "haproxy_days_left")
+	days := pycompat.NewMap()
+	deps.clients.CertdStatusForDomains(domains).Each(func(domain, status any) {
+		remaining := pycompat.Get(status, "haproxy_days_left")
 		if remaining == nil {
-			remaining = get(status, "le_days_left")
+			remaining = pycompat.Get(status, "le_days_left")
 		}
 		if remaining != nil {
 			days.Set(domain, remaining)
 		}
 	})
-	return newMap("days", days), nil
+	return pycompat.NewMap("days", days), nil
 }
 
-func promJobs() (any, error) {
-	lastSuccess, lastFailed := newMap(), newMap()
-	absorb := func(kind string, payload *Map) {
-		job, ok := asMap(orValue(payload.Value("job"), payload.Value("last_job"), newMap()))
+func (deps *Deps) promJobs() (any, error) {
+	lastSuccess, lastFailed := pycompat.NewMap(), pycompat.NewMap()
+	absorb := func(kind string, payload *pycompat.Map) {
+		job, ok := pycompat.AsMap(pycompat.OrValue(payload.Value("job"), payload.Value("last_job"), pycompat.NewMap()))
 		if !ok {
 			return
 		}
-		status := strings.ToLower(strOrEmpty(job.Value("status")))
+		status := strings.ToLower(pycompat.StrOrEmpty(job.Value("status")))
 		lastFailed.Set(kind, status == "failed")
 		if status == "completed" {
 			if completed := job.Value("completed_at"); completed != nil {
@@ -181,54 +186,54 @@ func promJobs() (any, error) {
 			}
 		}
 	}
-	backup, err := JSONLineRequest(backupdSocketPath(),
-		newMap("action", "status"), "full-backup", 5*time.Second, 64*1024, 4*1024*1024)
+	backup, err := JSONLineRequest(deps.backupdSocketPath(),
+		pycompat.NewMap("action", "status"), "full-backup", 5*time.Second, 64*1024, 4*1024*1024)
 	if err != nil {
 		return nil, err
 	}
 	absorb("backup", backup)
-	update, err := JSONLineRequest(updatedSocketPath(),
-		newMap("action", "status"), "software-update", 10*time.Second, 64*1024, 4*1024*1024)
+	update, err := JSONLineRequest(deps.updatedSocketPath(),
+		pycompat.NewMap("action", "status"), "software-update", 10*time.Second, 64*1024, 4*1024*1024)
 	if err != nil {
 		return nil, err
 	}
 	absorb("update", update)
-	return newMap("last_success", lastSuccess, "last_failed", lastFailed), nil
+	return pycompat.NewMap("last_success", lastSuccess, "last_failed", lastFailed), nil
 }
 
 // promCollect is collect(): never fails, a scrape is not worth a 500.
-func promCollect() string {
+func (deps *Deps) promCollect() string {
 	exp := &promExposition{}
 	var availability []promSample
-	read := func(name string, f func() (any, error)) *Map {
+	read := func(name string, f func() (any, error)) *pycompat.Map {
 		payload, err := f()
 		if err != nil {
 			availability = append(availability, promSample{map[string]string{"source": name}, int64(0)})
 			return nil
 		}
 		availability = append(availability, promSample{map[string]string{"source": name}, int64(1)})
-		m, _ := asMap(payload)
+		m, _ := pycompat.AsMap(payload)
 		return m
 	}
 	exp.family("easy_ha_proxy_build_info", "gauge", "Always 1; present so a scrape can be distinguished from an empty target.", one(int64(1)))
 
-	if haproxy := read("haproxy", promHAProxy); haproxy != nil {
+	if haproxy := read("haproxy", deps.promHAProxy); haproxy != nil {
 		var total, healthy, sessions []promSample
 		for _, entry := range listOf(haproxy, "backends") {
-			m, ok := asMap(entry)
+			m, ok := pycompat.AsMap(entry)
 			if !ok || !truthy(m.Value("backend")) {
 				continue
 			}
 			labels := map[string]string{"backend": promLabel(m.Value("backend"))}
-			var servers []*Map
+			var servers []*pycompat.Map
 			for _, s := range listOf(m, "servers") {
-				if sm, ok := asMap(s); ok {
+				if sm, ok := pycompat.AsMap(s); ok {
 					servers = append(servers, sm)
 				}
 			}
 			var up, sess int64
 			for _, s := range servers {
-				st := strings.ToUpper(strOrEmpty(s.Value("status")))
+				st := strings.ToUpper(pycompat.StrOrEmpty(s.Value("status")))
 				if strings.HasPrefix(st, "UP") || strings.HasPrefix(st, "NO CHECK") {
 					up++
 				}
@@ -244,8 +249,8 @@ func promCollect() string {
 		exp.family("easy_ha_proxy_backend_sessions", "gauge", "Sessions currently open across the backend's servers.", sessions)
 	}
 
-	if storage := read("storage", promStorage); storage != nil {
-		current := strings.ToUpper(strOrEmpty(storage.Value("state")))
+	if storage := read("storage", deps.promStorage); storage != nil {
+		current := strings.ToUpper(pycompat.StrOrEmpty(storage.Value("state")))
 		var states []promSample
 		for _, s := range []string{"NORMAL", "WARNING", "PRESSURE", "CRITICAL"} {
 			states = append(states, promSample{map[string]string{"state": s}, flag(s == current)})
@@ -256,10 +261,10 @@ func promCollect() string {
 		exp.family("easy_ha_proxy_monitoring_filesystem_free_bytes", "gauge", "Free space on the filesystem holding the metrics database.", one(storage.Value("filesystem_free_bytes")))
 	}
 
-	if guard := read("guard", promGuard); guard != nil {
-		database := asMapOr(orValue(guard.Value("database"), newMap()))
+	if guard := read("guard", deps.promGuard); guard != nil {
+		database := asMapOr(pycompat.OrValue(guard.Value("database"), pycompat.NewMap()))
 		exp.family("easy_ha_proxy_guard_addresses", "gauge", "Addresses the engine is tracking, by state. No address is exposed.",
-			labelled("state", asMapOr(orValue(guard.Value("states"), newMap()))))
+			labelled("state", asMapOr(pycompat.OrValue(guard.Value("states"), pycompat.NewMap()))))
 		bans, found := guard.Get("bans_active")
 		if !found {
 			bans = database.Value("bans_active")
@@ -267,28 +272,28 @@ func promCollect() string {
 		exp.family("easy_ha_proxy_guard_bans_active", "gauge", "Bans the engine currently holds.", one(bans))
 		exp.family("easy_ha_proxy_guard_events_total", "counter", "Security events recorded since the database was created.", one(database.Value("events")))
 		exp.family("easy_ha_proxy_guard_enforcing", "gauge", "1 when the engine is allowed to ban, 0 while it only observes.",
-			one(flag(strOrEmpty(guard.Value("mode")) == "enforce")))
+			one(flag(pycompat.StrOrEmpty(guard.Value("mode")) == "enforce")))
 	}
 
-	if alerts := read("alerts", promAlerts); alerts != nil {
+	if alerts := read("alerts", deps.promAlerts); alerts != nil {
 		exp.family("easy_ha_proxy_alerts_firing", "gauge", "Alerts currently firing.", one(alerts.Value("firing")))
 		exp.family("easy_ha_proxy_alerts_pending", "gauge", "Conditions observed but still inside their trigger delay.", one(alerts.Value("pending")))
-		channels := labelled("channel", asMapOr(orValue(alerts.Value("channels"), newMap())))
+		channels := labelled("channel", asMapOr(pycompat.OrValue(alerts.Value("channels"), pycompat.NewMap())))
 		for i := range channels {
 			channels[i].value = flag(truthy(channels[i].value))
 		}
 		exp.family("easy_ha_proxy_alert_channel_ready", "gauge", "1 when a notification channel is configured and usable.", channels)
 	}
 
-	if certs := read("certificates", promCertificates); certs != nil {
+	if certs := read("certificates", deps.promCertificates); certs != nil {
 		exp.family("easy_ha_proxy_certificate_days_remaining", "gauge", "Days until the installed certificate expires; negative once expired.",
-			labelled("domain", asMapOr(orValue(certs.Value("days"), newMap()))))
+			labelled("domain", asMapOr(pycompat.OrValue(certs.Value("days"), pycompat.NewMap()))))
 	}
 
-	if jobs := read("jobs", promJobs); jobs != nil {
+	if jobs := read("jobs", deps.promJobs); jobs != nil {
 		exp.family("easy_ha_proxy_job_last_success_timestamp_seconds", "gauge", "When each kind of job last completed successfully.",
-			labelled("job", asMapOr(orValue(jobs.Value("last_success"), newMap()))))
-		failed := labelled("job", asMapOr(orValue(jobs.Value("last_failed"), newMap())))
+			labelled("job", asMapOr(pycompat.OrValue(jobs.Value("last_success"), pycompat.NewMap()))))
+		failed := labelled("job", asMapOr(pycompat.OrValue(jobs.Value("last_failed"), pycompat.NewMap())))
 		for i := range failed {
 			failed[i].value = flag(truthy(failed[i].value))
 		}
@@ -317,7 +322,7 @@ func (c *Ctx) metricsTokenOK() bool {
 	if strings.ToLower(scheme) != "bearer" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(pyStripSpace(supplied)), []byte(expected)) == 1
+	return subtle.ConstantTimeCompare([]byte(pycompat.StripSpace(supplied)), []byte(expected)) == 1
 }
 
 func (a *App) registerPrometheus() {
@@ -338,7 +343,7 @@ func (a *App) registerPrometheus() {
 					body = ""
 				}
 			}()
-			body = promCollect()
+			body = a.Deps.promCollect()
 		}()
 		if body == "" {
 			return c.Text(503, "text/plain; charset=utf-8", "")

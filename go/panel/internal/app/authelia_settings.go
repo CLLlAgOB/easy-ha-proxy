@@ -3,6 +3,8 @@ package app
 // Ports of services_authelia_settings.py and routes_authelia_settings.py.
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
 	"net/http"
@@ -29,13 +31,13 @@ func getNested(d any, path ...any) any {
 	for _, p := range path {
 		switch k := p.(type) {
 		case int:
-			l, ok := asList(cur)
+			l, ok := pycompat.AsList(cur)
 			if !ok || len(l) <= k {
 				return nil
 			}
 			cur = l[k]
 		case string:
-			m, ok := asMap(cur)
+			m, ok := pycompat.AsMap(cur)
 			if !ok {
 				return nil
 			}
@@ -56,8 +58,8 @@ func nested(d any, def any, path ...any) any {
 }
 
 // loadSettingsFormData is load_settings_form_data.
-func loadSettingsFormData() (*Map, error) {
-	resp := ConfigClient(newMap("action", "config_view"), 5*time.Second)
+func (deps *Deps) loadSettingsFormData() (*pycompat.Map, error) {
+	resp := deps.ConfigClient(pycompat.NewMap("action", "config_view"), 5*time.Second)
 	if !truthy(resp.Value("ok")) {
 		e, has := resp.Get("error")
 		if !has {
@@ -65,7 +67,7 @@ func loadSettingsFormData() (*Map, error) {
 		}
 		return nil, fmt.Errorf("%s", pyStr(e))
 	}
-	cfg := orValue(resp.Value("config"), newMap())
+	cfg := pycompat.OrValue(resp.Value("config"), pycompat.NewMap())
 	f := pyyaml.NewMap()
 	f.Set("server_address", nested(cfg, "", "server", "address"))
 	f.Set("log_level", nested(cfg, "warn", "log", "level"))
@@ -86,7 +88,7 @@ func loadSettingsFormData() (*Map, error) {
 	f.Set("auth_file_watch", truthy(nested(cfg, true, "authentication_backend", "file", "watch")))
 	f.Set("auth_password_algorithm", nested(cfg, "argon2id", "authentication_backend", "file", "password", "algorithm"))
 	modes := nested(cfg, []any{"ip"}, "regulation", "modes")
-	if l, ok := asList(modes); ok {
+	if l, ok := pycompat.AsList(modes); ok {
 		parts := make([]string, len(l))
 		for i, m := range l {
 			parts[i] = pyStr(m)
@@ -104,30 +106,30 @@ func loadSettingsFormData() (*Map, error) {
 	return f, nil
 }
 
-func loadMailSettings() (*Map, error) {
-	resp := ConfigClient(newMap("action", "mail_view"), 5*time.Second)
+func (deps *Deps) loadMailSettings() (*pycompat.Map, error) {
+	resp := deps.ConfigClient(pycompat.NewMap("action", "mail_view"), 5*time.Second)
 	if !truthy(resp.Value("ok")) {
-		return nil, fmt.Errorf("%s", pyStr(orValue(resp.Value("error"), "authelia-configd mail_view failed")))
+		return nil, fmt.Errorf("%s", pyStr(pycompat.OrValue(resp.Value("error"), "authelia-configd mail_view failed")))
 	}
-	settings, ok := asMap(resp.Value("settings"))
+	settings, ok := pycompat.AsMap(resp.Value("settings"))
 	if !ok {
 		return nil, fmt.Errorf("authelia-configd returned invalid mail settings")
 	}
 	settings.Delete("password")
-	return newMap("ok", true, "settings", settings, "capabilities", orValue(resp.Value("capabilities"), newMap()), "revision", strOrEmpty(resp.Value("revision"))), nil
+	return pycompat.NewMap("ok", true, "settings", settings, "capabilities", pycompat.OrValue(resp.Value("capabilities"), pycompat.NewMap()), "revision", pycompat.StrOrEmpty(resp.Value("revision"))), nil
 }
 
 func mailText(v any, label string, maximum int, required bool) (string, error) {
 	s, ok := v.(string)
 	if !ok {
-		return "", valueErr("%s must be a string", label)
+		return "", validation.ValueErr("%s must be a string", label)
 	}
 	t := strings.TrimSpace(s)
 	if required && t == "" {
-		return "", valueErr("%s is required", label)
+		return "", validation.ValueErr("%s is required", label)
 	}
-	if pyLen(t) > maximum || controlRe.MatchString(t) {
-		return "", valueErr("%s contains invalid characters or is too long", label)
+	if pycompat.Len(t) > maximum || controlRe.MatchString(t) {
+		return "", validation.ValueErr("%s contains invalid characters or is too long", label)
 	}
 	return t, nil
 }
@@ -141,7 +143,7 @@ func mailHost(v any) (string, error) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") && len(host) >= 2 {
 		cand = host[1 : len(host)-1]
 	}
-	if a, ok := pyIPAddress(cand); ok {
+	if a, ok := validation.PyIPAddress(cand); ok {
 		return a.String(), nil
 	}
 	for _, l := range strings.Split(strings.TrimRight(host, "."), ".") {
@@ -158,13 +160,13 @@ func mailEmail(v any, label string) (string, error) {
 		return "", err
 	}
 	if !mailEmailRe.MatchString(e) {
-		return "", valueErr("%s must be a valid email address", label)
+		return "", validation.ValueErr("%s must be a valid email address", label)
 	}
 	return e, nil
 }
 
-func validateMailSettingsPayload(v any) (*Map, error) {
-	p, ok := asMap(v)
+func validateMailSettingsPayload(v any) (*pycompat.Map, error) {
+	p, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, &ValueError{Msg: "settings must be an object"}
 	}
@@ -179,7 +181,7 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 		}
 	}
 	for _, f := range mailFields {
-		if !has(p, f) {
+		if !pycompat.Has(p, f) {
 			missing = append(missing, f)
 		}
 	}
@@ -194,15 +196,15 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 		}
 		return nil, &ValueError{Msg: "invalid mail settings fields (" + strings.Join(details, "; ") + ")"}
 	}
-	mode := strings.ToLower(orStr(p.Value("mode")))
+	mode := strings.ToLower(pycompat.OrStr(p.Value("mode")))
 	if mode != "filesystem" && mode != "relay" {
 		return nil, &ValueError{Msg: "mode must be filesystem or relay"}
 	}
-	tls := strings.ToLower(orStr(p.Value("tls_mode")))
+	tls := strings.ToLower(pycompat.OrStr(p.Value("tls_mode")))
 	if tls != "smtps" && tls != "starttls" && tls != "plain" {
 		return nil, &ValueError{Msg: "tls_mode must be smtps, starttls, or plain"}
 	}
-	pa := strings.ToLower(orStr(p.Value("password_action")))
+	pa := strings.ToLower(pycompat.OrStr(p.Value("password_action")))
 	if pa != "keep" && pa != "replace" && pa != "clear" {
 		return nil, &ValueError{Msg: "password_action must be keep, replace, or clear"}
 	}
@@ -221,10 +223,10 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 	if mode == "filesystem" && (portV == nil || portV == "") {
 		portV = int64(25)
 	}
-	if isBool(portV) {
+	if validation.IsBool(portV) {
 		return nil, &ValueError{Msg: "SMTP port must be an integer"}
 	}
-	port, err := pyInt(portV)
+	port, err := pycompat.Int(portV)
 	if err != nil {
 		return nil, &ValueError{Msg: "SMTP port must be an integer"}
 	}
@@ -235,7 +237,7 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 	if !ok {
 		return nil, &ValueError{Msg: "password must be a string"}
 	}
-	if pyLen(password) > 1024 || controlRe.MatchString(password) {
+	if pycompat.Len(password) > 1024 || controlRe.MatchString(password) {
 		return nil, &ValueError{Msg: "password contains invalid characters or is too long"}
 	}
 	if pa == "replace" && password == "" {
@@ -282,7 +284,7 @@ func validateMailSettingsPayload(v any) (*Map, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newMap("mode", mode, "host", host, "port", port, "username", username, "password_action", pa, "password", password,
+	return pycompat.NewMap("mode", mode, "host", host, "port", port, "username", username, "password_action", pa, "password", password,
 		"sender", sender, "recipient", recipient, "subject", subject, "timeout", timeout, "tls_mode", tls, "tls_skip_verify", skip), nil
 }
 
@@ -291,36 +293,36 @@ func validRevision(v any) bool {
 	return ok && hex64Re.MatchString(s)
 }
 
-func saveMailSettings(payload any, revision any) *Map {
+func (deps *Deps) saveMailSettings(payload any, revision any) *pycompat.Map {
 	settings, err := validateMailSettingsPayload(payload)
 	if err == nil && !mailTimeoutRe.MatchString(pyStr(settings.Value("timeout"))) {
 		err = &ValueError{Msg: "Timeout must look like 10s, 2m, 1h, or 500ms"}
 	}
 	if err != nil {
-		return newMap("ok", false, "validation_error", true, "error", err.Error())
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", err.Error())
 	}
 	if !validRevision(revision) {
-		return newMap("ok", false, "validation_error", true, "error", "revision must be the current 64-character SHA-256 value")
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", "revision must be the current 64-character SHA-256 value")
 	}
-	resp := ConfigClient(newMap("action", "mail_update", "settings", settings, "apply", true, "revision", revision), 840*time.Second)
-	if s, ok := asMap(resp.Value("settings")); ok {
+	resp := deps.ConfigClient(pycompat.NewMap("action", "mail_update", "settings", settings, "apply", true, "revision", revision), 840*time.Second)
+	if s, ok := pycompat.AsMap(resp.Value("settings")); ok {
 		s.Delete("password")
 	}
 	return resp
 }
 
-func testMailSettings(revision, recipient any) *Map {
+func (deps *Deps) testMailSettings(revision, recipient any) *pycompat.Map {
 	if !validRevision(revision) {
-		return newMap("ok", false, "validation_error", true, "error", "revision must be the current 64-character SHA-256 value")
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", "revision must be the current 64-character SHA-256 value")
 	}
 	r, err := mailEmail(recipient, "Recipient")
 	if err != nil {
-		return newMap("ok", false, "validation_error", true, "error", err.Error())
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", err.Error())
 	}
-	return ConfigClient(newMap("action", "mail_test", "revision", revision, "recipient", r), 180*time.Second)
+	return deps.ConfigClient(pycompat.NewMap("action", "mail_test", "revision", revision, "recipient", r), 180*time.Second)
 }
 
-func allowlistNotification(resp *Map, allowed []string) *Map {
+func allowlistNotification(resp *pycompat.Map, allowed []string) *pycompat.Map {
 	out := pyyaml.NewMap()
 	for _, k := range allowed {
 		if k == "latest" {
@@ -337,7 +339,7 @@ func allowlistNotification(resp *Map, allowed []string) *Map {
 		}
 	}
 	if v, ok := resp.Get("latest"); ok && isAllowed {
-		if lm, ok := asMap(v); ok {
+		if lm, ok := pycompat.AsMap(v); ok {
 			f := pyyaml.NewMap()
 			for _, k := range notifMetaFields {
 				if x, ok := lm.Get(k); ok {
@@ -359,20 +361,20 @@ func notificationRef(id, rev any) error {
 	return nil
 }
 
-func notificationCall(action string, id, rev any, actor string, extra *Map) (*Map, bool) {
+func (deps *Deps) notificationCall(action string, id, rev any, actor string, extra *pycompat.Map) (*pycompat.Map, bool) {
 	if err := notificationRef(id, rev); err != nil {
-		return newMap("ok", false, "validation_error", true, "error", err.Error()), false
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", err.Error()), false
 	}
 	a, err := mailText(actor, "Actor", 128, true)
 	if err != nil {
-		return newMap("ok", false, "validation_error", true, "error", err.Error()), false
+		return pycompat.NewMap("ok", false, "validation_error", true, "error", err.Error()), false
 	}
-	p := newMap("action", action, "id", id, "revision", rev)
+	p := pycompat.NewMap("action", action, "id", id, "revision", rev)
 	if extra != nil {
 		extra.Each(func(k, v any) { p.Set(k, v) })
 	}
 	p.Set("actor", a)
-	return ConfigClient(p, 5*time.Second), true
+	return deps.ConfigClient(p, 5*time.Second), true
 }
 
 func parseIntField(c *Ctx, name string, def int64) (int64, error) {
@@ -380,31 +382,31 @@ func parseIntField(c *Ctx, name string, def int64) (int64, error) {
 	if v == "" {
 		return def, nil
 	}
-	n, err := parsePyIntString(v)
+	n, err := pycompat.ParseInt(v)
 	if err != nil {
-		return 0, valueErr("Field '%s' must be an integer, not '%s'", name, v)
+		return 0, validation.ValueErr("Field '%s' must be an integer, not '%s'", name, v)
 	}
 	return n, nil
 }
 
-func cookiesWithFirstUpdated(cookie *Map) ([]any, error) {
-	resp := ConfigClient(newMap("action", "config_view"), 5*time.Second)
+func (deps *Deps) cookiesWithFirstUpdated(cookie *pycompat.Map) ([]any, error) {
+	resp := deps.ConfigClient(pycompat.NewMap("action", "config_view"), 5*time.Second)
 	if !truthy(resp.Value("ok")) {
 		return nil, fmt.Errorf("The session cookies stored now cannot be read, so the settings were not saved: saving would replace them.")
 	}
-	current, ok := asList(get(get(orValue(resp.Value("config"), newMap()), "session"), "cookies"))
+	current, ok := pycompat.AsList(pycompat.Get(pycompat.Get(pycompat.OrValue(resp.Value("config"), pycompat.NewMap()), "session"), "cookies"))
 	if !ok || len(current) == 0 {
 		return []any{cookie}, nil
 	}
-	first := newMap()
-	if m, ok := asMap(current[0]); ok {
-		first = copyMap(m)
+	first := pycompat.NewMap()
+	if m, ok := pycompat.AsMap(current[0]); ok {
+		first = pycompat.CopyMap(m)
 	}
 	cookie.Each(func(k, v any) { first.Set(k, v) })
 	out := []any{first}
 	for _, it := range current[1:] {
-		if m, ok := asMap(it); ok {
-			out = append(out, copyMap(m))
+		if m, ok := pycompat.AsMap(it); ok {
+			out = append(out, pycompat.CopyMap(m))
 		}
 	}
 	return out, nil
@@ -418,11 +420,11 @@ func saveSettingsFromForm(c *Ctx) (bool, string) {
 		return def
 	}
 	cfg := pyyaml.NewMap()
-	cfg.Set("log", newMap("level", or("log_level", "warn")))
-	session := newMap("name", or("session_name", "authelia_session"), "same_site", or("session_same_site", "lax"),
+	cfg.Set("log", pycompat.NewMap("level", or("log_level", "warn")))
+	session := pycompat.NewMap("name", or("session_name", "authelia_session"), "same_site", or("session_same_site", "lax"),
 		"expiration", or("session_expiration", "12h"), "inactivity", or("session_inactivity", "30m"), "remember_me", or("session_remember_me", "3M"))
-	cookie := newMap("domain", c.FormStrip("cookie_domain"), "authelia_url", c.FormStrip("cookie_authelia_url"), "default_redirection_url", c.FormStrip("cookie_default_redirection_url"))
-	cookies, err := cookiesWithFirstUpdated(cookie)
+	cookie := pycompat.NewMap("domain", c.FormStrip("cookie_domain"), "authelia_url", c.FormStrip("cookie_authelia_url"), "default_redirection_url", c.FormStrip("cookie_default_redirection_url"))
+	cookies, err := c.App.Deps.cookiesWithFirstUpdated(cookie)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -441,7 +443,7 @@ func saveSettingsFromForm(c *Ctx) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	cfg.Set("regulation", newMap("modes", modes, "max_retries", maxRetries, "find_time", or("reg_find_time", "2m"), "ban_time", or("reg_ban_time", "1h")))
+	cfg.Set("regulation", pycompat.NewMap("modes", modes, "max_retries", maxRetries, "find_time", or("reg_find_time", "2m"), "ban_time", or("reg_ban_time", "1h")))
 	period, err := parseIntField(c, "totp_period", 30)
 	if err != nil {
 		return false, err.Error()
@@ -450,15 +452,15 @@ func saveSettingsFromForm(c *Ctx) (bool, string) {
 	if err != nil {
 		return false, err.Error()
 	}
-	cfg.Set("totp", newMap("issuer", c.FormStrip("totp_issuer"), "period", period, "skew", skew))
-	resp := ConfigClient(newMap("action", "settings_update", "config", cfg), 5*time.Second)
+	cfg.Set("totp", pycompat.NewMap("issuer", c.FormStrip("totp_issuer"), "period", period, "skew", skew))
+	resp := c.App.Deps.ConfigClient(pycompat.NewMap("action", "settings_update", "config", cfg), 5*time.Second)
 	if !truthy(resp.Value("ok")) {
 		return false, "Failed to save settings via authelia-configd: " + pyStr(resp.Value("error"))
 	}
 	return true, "Authelia settings saved successfully."
 }
 
-func statusFor(res *Map, keys ...any) int {
+func statusFor(res *pycompat.Map, keys ...any) int {
 	if truthy(res.Value("ok")) {
 		return 200
 	}
@@ -472,12 +474,12 @@ func statusFor(res *Map, keys ...any) int {
 	return 502
 }
 
-func exactKeys(p *Map, keys ...string) bool {
+func exactKeys(p *pycompat.Map, keys ...string) bool {
 	if p == nil || p.Len() != len(keys) {
 		return false
 	}
 	for _, k := range keys {
-		if !has(p, k) {
+		if !pycompat.Has(p, k) {
 			return false
 		}
 	}
@@ -507,7 +509,7 @@ func (a *App) registerSignInDomains() {
 	a.Handle("authelia_settings.add_sign_in_domain", func(c *Ctx) error {
 		req := signInRequest{Domain: c.FormStrip("domain"), Prefix: c.FormStrip("prefix"),
 			CertificateSource: c.FormStrip("certificate_source"), DNSProfile: c.FormStrip("dns_profile")}
-		ok, msg, notes := AddSignInDomain(c.op(), req)
+		ok, msg, notes := a.Deps.AddSignInDomain(c.op(), req)
 		c.RecordRequest("authelia_sign_in_domain.add", AuditEntry{ObjectType: "authelia", ObjectID: strings.ToLower(req.Domain),
 			Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		signInFlash(c, ok, msg, notes)
@@ -515,7 +517,7 @@ func (a *App) registerSignInDomains() {
 	})
 	a.Handle("authelia_settings.remove_sign_in_domain", func(c *Ctx) error {
 		domain := c.FormStrip("domain")
-		ok, msg, notes := RemoveSignInDomain(c.op(), domain)
+		ok, msg, notes := a.Deps.RemoveSignInDomain(c.op(), domain)
 		c.RecordRequest("authelia_sign_in_domain.remove", AuditEntry{ObjectType: "authelia", ObjectID: strings.ToLower(domain),
 			Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		signInFlash(c, ok, msg, notes)
@@ -523,7 +525,7 @@ func (a *App) registerSignInDomains() {
 	})
 	a.Handle("authelia_settings.issue_sign_in_certificate", func(c *Ctx) error {
 		domain := c.FormStrip("domain")
-		ok, msg := IssueSignInPortalCertificate(domain)
+		ok, msg := a.Deps.IssueSignInPortalCertificate(domain)
 		c.RecordRequest("authelia_sign_in_domain.certificate", AuditEntry{ObjectType: "authelia", ObjectID: strings.ToLower(domain),
 			Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		signInFlash(c, ok, msg, nil)
@@ -534,24 +536,24 @@ func (a *App) registerSignInDomains() {
 func (a *App) registerAutheliaSettings() {
 	a.registerSignInDomains()
 	a.Handle("authelia_settings.get_mail_configuration", func(c *Ctx) error {
-		res, err := loadMailSettings()
+		res, err := a.Deps.loadMailSettings()
 		if err != nil {
 			log.Printf("Failed to load Authelia mail settings: %v", err)
-			return c.JSON(502, newMap("ok", false, "error", err.Error()))
+			return c.JSON(502, pycompat.NewMap("ok", false, "error", err.Error()))
 		}
 		return c.JSON(200, res)
 	})
 	a.Handle("authelia_settings.update_mail_configuration", func(c *Ctx) error {
-		p, _ := asMap(c.SilentJSON())
+		p, _ := pycompat.AsMap(c.SilentJSON())
 		if !exactKeys(p, "settings", "apply", "revision") {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "settings, apply, and revision are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "settings, apply, and revision are required"))
 		}
 		if p.Value("apply") != true {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "apply must be true"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "apply must be true"))
 		}
-		res := saveMailSettings(p.Value("settings"), p.Value("revision"))
+		res := a.Deps.saveMailSettings(p.Value("settings"), p.Value("revision"))
 		summary := ""
-		if sm, ok := asMap(p.Value("settings")); ok {
+		if sm, ok := pycompat.AsMap(p.Value("settings")); ok {
 			var keys []string
 			for _, k := range sm.Keys() {
 				keys = append(keys, pyStr(k))
@@ -560,37 +562,37 @@ func (a *App) registerAutheliaSettings() {
 			summary = "fields: " + strings.Join(keys, ", ")
 		}
 		ok := truthy(res.Value("ok"))
-		c.RecordRequest("authelia_mail.update", AuditEntry{ObjectType: "authelia", ObjectID: "mail", Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, strOrEmpty(res.Value("error")))})
+		c.RecordRequest("authelia_mail.update", AuditEntry{ObjectType: "authelia", ObjectID: "mail", Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, pycompat.StrOrEmpty(res.Value("error")))})
 		return c.JSON(statusFor(res, "conflict|relay_unavailable", 409, "validation_error", 400), res)
 	})
 	a.Handle("authelia_settings.send_mail_test_message", func(c *Ctx) error {
-		p, _ := asMap(c.SilentJSON())
+		p, _ := pycompat.AsMap(c.SilentJSON())
 		if !exactKeys(p, "revision", "recipient") {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "revision and recipient are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "revision and recipient are required"))
 		}
-		res := testMailSettings(p.Value("revision"), p.Value("recipient"))
+		res := a.Deps.testMailSettings(p.Value("revision"), p.Value("recipient"))
 		ok := truthy(res.Value("ok"))
-		c.RecordRequest("authelia_mail.test", AuditEntry{ObjectType: "authelia", ObjectID: "mail", Result: recordResult(ok), Detail: detailIfFailed(ok, strOrEmpty(res.Value("error")))})
+		c.RecordRequest("authelia_mail.test", AuditEntry{ObjectType: "authelia", ObjectID: "mail", Result: recordResult(ok), Detail: detailIfFailed(ok, pycompat.StrOrEmpty(res.Value("error")))})
 		return c.JSON(statusFor(res, "rate_limited", 429, "conflict|unsupported", 409, "validation_error", 400), res)
 	})
 	a.Handle("authelia_settings.get_latest_local_notification", func(c *Ctx) error {
-		res := allowlistNotification(ConfigClient(newMap("action", "notification_latest"), 5*time.Second), latestFields)
+		res := allowlistNotification(a.Deps.ConfigClient(pycompat.NewMap("action", "notification_latest"), 5*time.Second), latestFields)
 		return c.JSON(statusFor(res, "conflict", 409, "validation_error", 400), res)
 	})
 	a.Handle("authelia_settings.reveal_current_local_notification", func(c *Ctx) error {
-		p, _ := asMap(c.SilentJSON())
+		p, _ := pycompat.AsMap(c.SilentJSON())
 		if !exactKeys(p, "id", "revision") {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "id and revision are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "id and revision are required"))
 		}
-		res, _ := notificationCall("notification_reveal", p.Value("id"), p.Value("revision"), c.User(), nil)
+		res, _ := a.Deps.notificationCall("notification_reveal", p.Value("id"), p.Value("revision"), c.User(), nil)
 		return c.JSON(statusFor(res, "rate_limited", 429, "conflict", 409, "validation_error", 400), res)
 	})
 	a.Handle("authelia_settings.update_current_local_notification_status", func(c *Ctx) error {
-		p, _ := asMap(c.SilentJSON())
+		p, _ := pycompat.AsMap(c.SilentJSON())
 		if !exactKeys(p, "id", "revision") {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "id and revision are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "id and revision are required"))
 		}
-		res, called := notificationCall("notification_handle", p.Value("id"), p.Value("revision"), c.User(), newMap("handled", true))
+		res, called := a.Deps.notificationCall("notification_handle", p.Value("id"), p.Value("revision"), c.User(), pycompat.NewMap("handled", true))
 		if called {
 			res = allowlistNotification(res, handleFields)
 		}
@@ -613,10 +615,10 @@ func (a *App) registerAutheliaSettings() {
 				if base == "" {
 					base = "Settings saved."
 				}
-				resp := ConfigdRequest(newMap("action", "restart"))
+				resp := a.Deps.ConfigdRequest(pycompat.NewMap("action", "restart"))
 				switch {
 				case !truthy(resp.Value("ok")):
-					msg = base + " But Authelia did not restart: " + pyStr(orValue(resp.Value("error"), "unknown error"))
+					msg = base + " But Authelia did not restart: " + pyStr(pycompat.OrValue(resp.Value("error"), "unknown error"))
 					cat = "warning"
 				case !waitForAutheliaHealthy(30 * time.Second):
 					msg = base + " Authelia was restarted, but did not become ready before the health-check timed out. If the page does not open, refresh it in a few seconds."
@@ -633,7 +635,7 @@ func (a *App) registerAutheliaSettings() {
 			return c.Redirect(c.URLFor("authelia_settings.edit_settings"), 303)
 		}
 		var loadErr any
-		form, err := loadSettingsFormData()
+		form, err := a.Deps.loadSettingsFormData()
 		if err != nil {
 			log.Printf("Failed to load Authelia settings from configd: %v", err)
 			loadErr = "Failed to read Authelia configuration: " + err.Error()
@@ -643,7 +645,7 @@ func (a *App) registerAutheliaSettings() {
 			}
 		}
 		vars := map[string]any{"msg": nil, "msg_category": "info", "settings_load_error": loadErr, "form": form,
-			"sign_in": SignInDomainsView()}
+			"sign_in": a.Deps.SignInDomainsView()}
 		form.Each(func(k, v any) { vars[pyStr(k)] = v })
 		return c.Render("authelia_settings.html", vars)
 	})

@@ -5,6 +5,10 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
 	"regexp"
@@ -50,21 +54,21 @@ func (c *Ctx) normalizeLiveRequest() api.LiveQuery {
 	arg := func(k string) string { v, _ := c.queryOpt(k); return v }
 	window := int64(60)
 	if raw := arg("window"); raw != "" {
-		if n, err := parsePyIntString(raw); err == nil {
+		if n, err := pycompat.ParseInt(raw); err == nil {
 			window = n
 		}
 	}
 	req := api.LiveQuery{Window: max(5, min(liveMaxWindow, window))}
-	if ip := pyStripSpace(arg("ip")); ip != "" && liveIPRe.MatchString(ip) {
+	if ip := pycompat.StripSpace(arg("ip")); ip != "" && liveIPRe.MatchString(ip) {
 		req.IP = ip
 	}
-	if host := strings.ToLower(pyStripSpace(arg("host"))); host != "" && liveHostRe.MatchString(host) {
+	if host := strings.ToLower(pycompat.StripSpace(arg("host"))); host != "" && liveHostRe.MatchString(host) {
 		req.Host = host
 	}
-	if q := pyStripSpace(arg("q")); q != "" {
-		req.Query = truncRunes(q, 120)
+	if q := pycompat.StripSpace(arg("q")); q != "" {
+		req.Query = pycompat.TruncateRunes(q, 120)
 	}
-	if status := pyStripSpace(arg("status")); pick(liveStatusClasses, status, "") != "" {
+	if status := pycompat.StripSpace(arg("status")); pick(liveStatusClasses, status, "") != "" {
 		req.Status = status
 	}
 	if flagOn(arg("blocked")) {
@@ -73,7 +77,7 @@ func (c *Ctx) normalizeLiveRequest() api.LiveQuery {
 	if flagOn(arg("banned")) {
 		req.Banned = true
 	}
-	if country := strings.ToUpper(pyStripSpace(arg("country"))); liveCountryRe.MatchString(country) {
+	if country := strings.ToUpper(pycompat.StripSpace(arg("country"))); liveCountryRe.MatchString(country) {
 		req.Country = country
 	}
 	// The admin panel's own polling is most of a quiet gateway's traffic.
@@ -86,17 +90,17 @@ func (c *Ctx) normalizeLiveRequest() api.LiveQuery {
 			agent.WriteRune(r)
 		}
 	}
-	if a := pyStripSpace(agent.String()); a != "" {
-		req.Agent = truncRunes(a, 120)
+	if a := pycompat.StripSpace(agent.String()); a != "" {
+		req.Agent = pycompat.TruncateRunes(a, 120)
 	}
 	return req
 }
 
-func fetchSnapshot(req api.LiveQuery) (*Map, error) {
-	params := []QueryValue{intParam("window", req.Window)}
+func (deps *Deps) fetchSnapshot(req api.LiveQuery) (*pycompat.Map, error) {
+	params := []router.QueryValue{intParam("window", req.Window)}
 	add := func(key, value string) {
 		if value != "" {
-			params = append(params, QueryValue{Key: key, Value: value})
+			params = append(params, router.QueryValue{Key: key, Value: value})
 		}
 	}
 	add("ip", req.IP)
@@ -113,7 +117,7 @@ func fetchSnapshot(req api.LiveQuery) (*Map, error) {
 		add("hide_admin", "1")
 	}
 	add("agent", req.Agent)
-	data, err := daemonClients().GuarddLive(params)
+	data, err := deps.clients.GuarddLive(params)
 	if err != nil {
 		if isUnavailable(err) {
 			return nil, &LiveUnavailable{"Adaptive protection is not answering. Live activity is read from its memory, " +
@@ -122,7 +126,7 @@ func fetchSnapshot(req api.LiveQuery) (*Map, error) {
 		return nil, err
 	}
 	if !truthy(data.Value("ok")) {
-		return nil, &LiveUnavailable{pyStr(orValue(data.Value("error"), "guardd refused the request"))}
+		return nil, &LiveUnavailable{pyStr(pycompat.OrValue(data.Value("error"), "guardd refused the request"))}
 	}
 	return data, nil
 }
@@ -131,28 +135,28 @@ type connEntry struct{ rate, cur int64 }
 
 // connectionTable is connection_table: new-connection rate and open
 // connections per address.
-func connectionTable() ([]string, map[string]connEntry) {
+func (deps *Deps) connectionTable() ([]string, map[string]connEntry) {
 	raw := ""
 	for _, table := range []string{"tbl_conn_edge", "fe_https"} {
-		out, err := runtimeCmd("show table " + table)
+		out, err := deps.runtimeCmd("show table " + table)
 		if err != nil {
 			continue
 		}
 		raw = out
-		if strings.HasPrefix(strings.TrimLeftFunc(raw, pyIsSpace), "# table:") {
+		if strings.HasPrefix(strings.TrimLeftFunc(raw, pycompat.IsSpace), "# table:") {
 			break
 		}
 		raw = ""
 	}
 	var order []string
 	rows := map[string]connEntry{}
-	for _, line := range pySplitlines(raw) {
+	for _, line := range pycompat.SplitLines(raw) {
 		m := connRowRe.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		rate, _ := parsePyIntString(m[2])
-		cur, _ := parsePyIntString(m[3])
+		rate, _ := pycompat.ParseInt(m[2])
+		cur, _ := pycompat.ParseInt(m[3])
 		if _, seen := rows[m[1]]; !seen {
 			order = append(order, m[1])
 		}
@@ -161,11 +165,11 @@ func connectionTable() ([]string, map[string]connEntry) {
 	return order, rows
 }
 
-func connectionLimits() *Map {
-	cv, _ := loadYAML(ConfigYAML)
-	defaults := newMap()
+func (deps *Deps) connectionLimits() *pycompat.Map {
+	cv, _ := haproxy.LoadYAML(deps.ConfigYAML)
+	defaults := pycompat.NewMap()
 	if cv != nil {
-		if d, ok := asMap(orValue(cv.Value("site_defaults"), newMap())); ok {
+		if d, ok := pycompat.AsMap(pycompat.OrValue(cv.Value("site_defaults"), pycompat.NewMap())); ok {
 			defaults = d
 		}
 	}
@@ -174,22 +178,22 @@ func connectionLimits() *Map {
 		if !has {
 			return fallback
 		}
-		n, err := pyInt(v)
+		n, err := pycompat.Int(v)
 		if err != nil {
 			return fallback
 		}
 		return n
 	}
-	return newMap("burst", number("conn_rate_burst", 200), "concurrent", number("conn_cur_limit", 500))
+	return pycompat.NewMap("burst", number("conn_rate_burst", 200), "concurrent", number("conn_cur_limit", 500))
 }
 
-func authorizedAddresses(table *Map) map[string]bool {
+func authorizedAddresses(table *pycompat.Map) map[string]bool {
 	out := map[string]bool{}
 	if table == nil {
 		return out
 	}
 	for _, row := range tableRows(table) {
-		n, err := pyInt(rowAt(row, 1))
+		n, err := pycompat.Int(rowAt(row, 1))
 		if err == nil && n > 0 {
 			out[pyStr(rowAt(row, 0))] = true
 		}
@@ -197,11 +201,11 @@ func authorizedAddresses(table *Map) map[string]bool {
 	return out
 }
 
-func liveCountry(ip string, cache map[string]string) string {
+func (deps *Deps) liveCountry(ip string, cache map[string]string) string {
 	if code, ok := cache[ip]; ok {
 		return code
 	}
-	code := getCountryCode(ip)
+	code := deps.getCountryCode(ip)
 	if !liveCountryRe.MatchString(code) {
 		code = ""
 	}
@@ -209,31 +213,31 @@ func liveCountry(ip string, cache map[string]string) string {
 	return code
 }
 
-func mergeInto(dst, src *Map) {
+func mergeInto(dst, src *pycompat.Map) {
 	src.Each(func(k, v any) { dst.Set(k, v) })
 }
 
 // liveView is live_view.
-func (c *Ctx) liveView() (*Map, error) {
+func (c *Ctx) liveView() (*pycompat.Map, error) {
 	req := c.normalizeLiveRequest()
-	snapshot, err := fetchSnapshot(req)
+	snapshot, err := c.App.Deps.fetchSnapshot(req)
 	if err != nil {
 		return nil, err
 	}
-	bans := currentBans()
-	connOrder, connections := connectionTable()
-	limits := connectionLimits()
+	bans := c.App.Deps.currentBans()
+	connOrder, connections := c.App.Deps.connectionTable()
+	limits := c.App.Deps.connectionLimits()
 	burst, concurrent := limits.Value("burst").(int64), limits.Value("concurrent").(int64)
-	allowed := networksIn(WhitelistGlobalFile)
-	authTable, err := getIPAuthTable()
+	allowed := networksIn(c.App.Deps.WhitelistGlobalFile)
+	authTable, err := c.App.Deps.getIPAuthTable()
 	if err != nil {
-		authTable = newMap()
+		authTable = pycompat.NewMap()
 	}
 	authorized := authorizedAddresses(authTable)
-	identities := asMapOr(orValue(authTable.Value("users_by_ip"), newMap()))
+	identities := asMapOr(pycompat.OrValue(authTable.Value("users_by_ip"), pycompat.NewMap()))
 	countries := map[string]string{}
 
-	state := func(ip string) *Map {
+	state := func(ip string) *pycompat.Map {
 		conn, hasConn := connections[ip]
 		over := hasConn && (conn.rate > burst || conn.cur > concurrent)
 		entry := allowEntry(ip, allowed)
@@ -245,16 +249,16 @@ func (c *Ctx) liveView() (*Map, error) {
 		}
 		var connections any
 		if hasConn {
-			connections = newMap("rate", conn.rate, "cur", conn.cur)
+			connections = pycompat.NewMap("rate", conn.rate, "cur", conn.cur)
 		}
-		return newMap("country", liveCountry(ip, countries), "ban", bans.Value(ip), "allow_listed", entry != "",
+		return pycompat.NewMap("country", c.App.Deps.liveCountry(ip, countries), "ban", bans.Value(ip), "allow_listed", entry != "",
 			"allow_entry", strOrNone(entry), "authorized", authorized[ip], "authenticated_users", users,
 			// The allow list is exempt from the connection limit.
 			"connection_limited", over && entry == "", "connections", connections)
 	}
 
 	ipOf := func(row any) (string, error) {
-		m, ok := asMap(row)
+		m, ok := pycompat.AsMap(row)
 		if !ok {
 			return "", noAttr(row, "update")
 		}
@@ -269,7 +273,7 @@ func (c *Ctx) liveView() (*Map, error) {
 		if err != nil {
 			return nil, err
 		}
-		mergeInto(row.(*Map), state(ip))
+		mergeInto(row.(*pycompat.Map), state(ip))
 	}
 	for _, key := range []string{"events", "slow"} {
 		for _, event := range listOf(snapshot, key) {
@@ -277,14 +281,14 @@ func (c *Ctx) liveView() (*Map, error) {
 			if err != nil {
 				return nil, err
 			}
-			event.(*Map).Set("country", liveCountry(ip, countries))
+			event.(*pycompat.Map).Set("country", c.App.Deps.liveCountry(ip, countries))
 		}
 	}
 	if wanted := req.Country; wanted != "" {
 		keep := func(key string) {
 			kept := []any{}
 			for _, e := range listOf(snapshot, key) {
-				if get(e, "country") == wanted {
+				if pycompat.Get(e, "country") == wanted {
 					kept = append(kept, e)
 				}
 			}
@@ -294,21 +298,21 @@ func (c *Ctx) liveView() (*Map, error) {
 		keep("events")
 		keep("slow")
 	}
-	seen := map[string]*Map{}
+	seen := map[string]*pycompat.Map{}
 	for _, row := range listOf(snapshot, "addresses") {
-		if m, ok := asMap(row); ok {
+		if m, ok := pycompat.AsMap(row); ok {
 			seen[pyStr(m.Value("ip"))] = m
 		}
 	}
 	type banRow struct {
-		m       *Map
+		m       *pycompat.Map
 		expires int64
 	}
 	var banned []banRow
 	bans.Each(func(k, v any) {
 		ip := k.(string)
-		row := newMap("ip", ip, "country", liveCountry(ip, countries))
-		mergeInto(row, v.(*Map))
+		row := pycompat.NewMap("ip", ip, "country", c.App.Deps.liveCountry(ip, countries))
+		mergeInto(row, v.(*pycompat.Map))
 		var requests any = int64(0)
 		if s := seen[ip]; s != nil {
 			if r, found := s.Get("requests"); found {
@@ -316,11 +320,11 @@ func (c *Ctx) liveView() (*Map, error) {
 			}
 		}
 		row.Set("requests_in_window", requests)
-		banned = append(banned, banRow{row, v.(*Map).Value("expires_in").(int64)})
+		banned = append(banned, banRow{row, v.(*pycompat.Map).Value("expires_in").(int64)})
 	})
 	sort.SliceStable(banned, func(i, j int) bool { return banned[i].expires > banned[j].expires })
 	type limRow struct {
-		m    *Map
+		m    *pycompat.Map
 		rate int64
 	}
 	var limited []limRow
@@ -332,7 +336,7 @@ func (c *Ctx) liveView() (*Map, error) {
 			continue
 		}
 		if conn.rate > burst || conn.cur > concurrent {
-			limited = append(limited, limRow{newMap("ip", ip, "country", liveCountry(ip, countries), "rate", conn.rate, "cur", conn.cur), conn.rate})
+			limited = append(limited, limRow{pycompat.NewMap("ip", ip, "country", c.App.Deps.liveCountry(ip, countries), "rate", conn.rate, "cur", conn.cur), conn.rate})
 		}
 	}
 	sort.SliceStable(limited, func(i, j int) bool { return limited[i].rate > limited[j].rate })
@@ -349,7 +353,7 @@ func (c *Ctx) liveView() (*Map, error) {
 			codes[code] = true
 		}
 	}
-	refusals := newMap()
+	refusals := pycompat.NewMap()
 	for _, k := range refusalLabelKeys {
 		refusals.Set(k, refusalLabels[k])
 	}
@@ -363,9 +367,9 @@ func (c *Ctx) liveView() (*Map, error) {
 	snapshot.Set("connection_limits", limits)
 	snapshot.Set("ban_labels", banCodeLabelsMap())
 	snapshot.Set("refusal_labels", refusals)
-	snapshot.Set("countries", strList(sortedKeys(codes)...))
+	snapshot.Set("countries", pycompat.StrList(haproxy.SortedKeys(codes)...))
 	snapshot.Set("current_connections", currentConns)
-	totals, ok := asMap(snapshot.Value("totals"))
+	totals, ok := pycompat.AsMap(snapshot.Value("totals"))
 	if !ok {
 		if _, found := snapshot.Get("totals"); !found {
 			return nil, fmt.Errorf("KeyError: 'totals'")
@@ -378,7 +382,7 @@ func (c *Ctx) liveView() (*Map, error) {
 }
 
 // decisionFeed is decision_feed: every address's ban decisions, newest first.
-func (c *Ctx) decisionFeed() (*Map, error) {
+func (c *Ctx) decisionFeed() (*pycompat.Map, error) {
 	kind, _ := c.queryOpt("kind")
 	if kind == "" {
 		kind = "all"
@@ -388,36 +392,36 @@ func (c *Ctx) decisionFeed() (*Map, error) {
 	}
 	var before int64
 	if raw, _ := c.queryOpt("before"); raw != "" {
-		if n, err := parsePyIntString(raw); err == nil {
+		if n, err := pycompat.ParseInt(raw); err == nil {
 			before = max(0, n)
 		}
 	}
-	payload, err := daemonClients().GuarddDecisionFeed([]QueryValue{{Key: "kind", Value: kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
+	payload, err := c.App.Deps.clients.GuarddDecisionFeed([]router.QueryValue{{Key: "kind", Value: kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
 	if err != nil {
 		return nil, err
 	}
-	sites, err := siteLimits()
+	sites, err := c.App.Deps.siteLimits()
 	if err != nil {
-		sites = map[string]*Map{}
+		sites = map[string]*pycompat.Map{}
 	}
 	rows := []any{}
 	for _, item := range listOf(payload, "decisions") {
-		m, ok := asMap(item)
+		m, ok := pycompat.AsMap(item)
 		if !ok {
 			return nil, noAttr(item, "get")
 		}
-		action, source := strOrEmpty(m.Value("action")), strOrEmpty(m.Value("source"))
-		ip := strOrEmpty(m.Value("ip"))
-		summary := asMapOr(orValue(m.Value("summary"), newMap()))
+		action, source := pycompat.StrOrEmpty(m.Value("action")), pycompat.StrOrEmpty(m.Value("source"))
+		ip := pycompat.StrOrEmpty(m.Value("ip"))
+		summary := asMapOr(pycompat.OrValue(m.Value("summary"), pycompat.NewMap()))
 		over := []any{}
 		for _, entry := range listOf(summary, "over") {
-			site := strOrEmpty(get(entry, "site"))
-			value, err := intOr0(get(entry, "value"))
+			site := pycompat.StrOrEmpty(pycompat.Get(entry, "site"))
+			value, err := intOr0(pycompat.Get(entry, "value"))
 			if err != nil {
 				return nil, err
 			}
-			over = append(over, newMap("unknown", site == "other", "site", siteDomain(sites, site),
-				"counter", counterLabel(strOrEmpty(get(entry, "counter"))), "value", value, "limit", get(entry, "limit")))
+			over = append(over, pycompat.NewMap("unknown", site == "other", "site", siteDomain(sites, site),
+				"counter", counterLabel(pycompat.StrOrEmpty(pycompat.Get(entry, "counter"))), "value", value, "limit", pycompat.Get(entry, "limit")))
 		}
 		ints := map[string]int64{}
 		for _, key := range []string{"id", "ts", "code", "score", "strike"} {
@@ -437,10 +441,10 @@ func (c *Ctx) decisionFeed() (*Map, error) {
 				categories = append(categories, pyStr(name))
 			}
 		}
-		country := getCountryCode(ip)
-		rows = append(rows, newMap("id", ints["id"], "ts", ints["ts"], "when", when(m.Value("ts")), "ip", ip,
+		country := c.App.Deps.getCountryCode(ip)
+		rows = append(rows, pycompat.NewMap("id", ints["id"], "ts", ints["ts"], "when", when(m.Value("ts")), "ip", ip,
 			"country", country, "label", decisionLabel(action, source),
-			"outcome", decisionOutcomes[strOrEmpty(m.Value("outcome"))], "code", ints["code"], "until", until,
+			"outcome", decisionOutcomes[pycompat.StrOrEmpty(m.Value("outcome"))], "code", ints["code"], "until", until,
 			"score", ints["score"], "strike", ints["strike"], "categories", categories, "over", over))
 	}
 	next, err := intOr0(payload.Value("next"))
@@ -451,43 +455,43 @@ func (c *Ctx) decisionFeed() (*Map, error) {
 	for _, name := range listOf(payload, "sources") {
 		sources = append(sources, pyStr(name))
 	}
-	return newMap("ok", true, "kind", kind, "decisions", rows, "next", next, "sources", sources), nil
+	return pycompat.NewMap("ok", true, "kind", kind, "decisions", rows, "next", next, "sources", sources), nil
 }
 
 // banAddress is ban_address: one address banned by hand.
-func banAddress(ip, clientIP string, dropAllowlist bool) (*Map, error) {
+func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*pycompat.Map, error) {
 	if !ipv4DottedRe.MatchString(ip) {
-		return newMap("ok", false, "error", "Only an IPv4 address can be banned"), nil
+		return pycompat.NewMap("ok", false, "error", "Only an IPv4 address can be banned"), nil
 	}
-	if a, ok := pyIPAddress(ip); !ok || !a.Is4() {
-		return newMap("ok", false, "error", "Invalid IP"), nil
+	if a, ok := validation.PyIPAddress(ip); !ok || !a.Is4() {
+		return pycompat.NewMap("ok", false, "error", "Invalid IP"), nil
 	}
 	if clientIP != "" && ip == clientIP {
-		return newMap("ok", false, "error", "That is your own address; banning it would lock you out"), nil
+		return pycompat.NewMap("ok", false, "error", "That is your own address; banning it would lock you out"), nil
 	}
-	if listedIn(ip, networksIn(WhitelistGlobalFile)) {
+	if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
 		if !dropAllowlist {
-			return newMap("ok", false, "allow_listed", true, "error", "The address is on the global allow list, so a ban would not apply"), nil
+			return pycompat.NewMap("ok", false, "allow_listed", true, "error", "The address is on the global allow list, so a ban would not apply"), nil
 		}
-		removed, errText := removeHostFromGlobalWhitelist(ip)
+		removed, errText := deps.removeHostFromGlobalWhitelist(ip)
 		if errText != "" {
-			return newMap("ok", false, "error", "Could not update the allow list: "+errText), nil
+			return pycompat.NewMap("ok", false, "error", "Could not update the allow list: "+errText), nil
 		}
-		if listedIn(ip, networksIn(WhitelistGlobalFile)) {
-			return newMap("ok", false, "error", "The address is allowed by a network range, not its own entry. Remove or narrow that range first, then ban."), nil
+		if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
+			return pycompat.NewMap("ok", false, "error", "The address is allowed by a network range, not its own entry. Remove or narrow that range first, then ban."), nil
 		}
 		if !removed {
-			return newMap("ok", false, "error", "The address was not found as a single allow-list entry"), nil
+			return pycompat.NewMap("ok", false, "error", "The address was not found as a single allow-list entry"), nil
 		}
 	}
 	note := ""
-	answer, err := daemonClients().GuarddManualBan(ip)
+	answer, err := deps.clients.GuarddManualBan(ip)
 	if err != nil && !isUnavailable(err) {
 		return nil, err
 	}
 	if err == nil {
 		if answer.Value("ok") == false {
-			return newMap("ok", false, "error", truncRunes(pyStr(orValue(answer.Value("error"), "The ban was not placed")), 300)), nil
+			return pycompat.NewMap("ok", false, "error", pycompat.TruncateRunes(pyStr(pycompat.OrValue(answer.Value("error"), "The ban was not placed")), 300)), nil
 		}
 		if answer.Value("remembered") == false {
 			note = "Banned, but the security engine could not remember it: it will not come back after HAProxy restarts."
@@ -495,17 +499,17 @@ func banAddress(ip, clientIP string, dropAllowlist bool) (*Map, error) {
 	} else {
 		log.Printf("security engine not reachable while banning %s by hand: %v", ip, err)
 		// The engine is down: HAProxy alone, as before, and said so.
-		reply, err := runtimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 1 data.gpt0 %d", ip, manualBanCode))
+		reply, err := deps.runtimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 1 data.gpt0 %d", ip, manualBanCode))
 		if err != nil {
 			return nil, err
 		}
-		if r := pyStripSpace(reply); r != "" {
-			return newMap("ok", false, "error", "HAProxy refused: "+truncRunes(r, 200)), nil
+		if r := pycompat.StripSpace(reply); r != "" {
+			return pycompat.NewMap("ok", false, "error", "HAProxy refused: "+pycompat.TruncateRunes(r, 200)), nil
 		}
 		note = "Banned in HAProxy, but the security engine did not answer: the ban will not come back after HAProxy restarts."
 	}
 	invalidateTableCache()
-	result := newMap("ok", true, "ip", ip, "code", int64(manualBanCode), "dropped_from_allowlist", dropAllowlist)
+	result := pycompat.NewMap("ok", true, "ip", ip, "code", int64(manualBanCode), "dropped_from_allowlist", dropAllowlist)
 	if note != "" {
 		result.Set("note", note)
 	}
@@ -543,13 +547,13 @@ func (a *App) registerLive() {
 			return c.apiJSON(403, api.Error{Error: "superadmin required"})
 		}
 		raw := c.silentJSONMap()
-		payload, ok := asMap(raw)
+		payload, ok := pycompat.AsMap(raw)
 		if !ok {
 			return noAttr(raw, "get")
 		}
-		ip := pyStripSpace(strOrEmpty(payload.Value("ip")))
+		ip := pycompat.StripSpace(pycompat.StrOrEmpty(payload.Value("ip")))
 		drop := truthy(payload.Value("drop_allowlist"))
-		result, err := banAddress(ip, c.trustedClientIP(), drop)
+		result, err := a.Deps.banAddress(ip, c.trustedClientIP(), drop)
 		if err != nil {
 			return err
 		}
@@ -560,9 +564,9 @@ func (a *App) registerLive() {
 		}
 		detail := ""
 		if !done {
-			detail = truncRunes(pyStr(result.Value("error")), 300)
+			detail = pycompat.TruncateRunes(pyStr(result.Value("error")), 300)
 		}
-		c.RecordRequest("ban.place", AuditEntry{ObjectType: "ip", ObjectID: truncRunes(ip, 64), Result: recordResult(done),
+		c.RecordRequest("ban.place", AuditEntry{ObjectType: "ip", ObjectID: pycompat.TruncateRunes(ip, 64), Result: recordResult(done),
 			Summary: summary, Detail: detail})
 		return c.JSON(okStatus(done, 400), result)
 	})

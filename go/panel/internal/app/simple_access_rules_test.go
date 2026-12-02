@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -25,11 +27,13 @@ const (
 // the simple page does not show.
 func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 	port := []any{"host", "192.0.2.1", "port", int64(81)}
-	with := func(extra ...any) *Map { return newMap(append(append([]any{}, port...), extra...)...) }
+	with := func(extra ...any) *pycompat.Map {
+		return pycompat.NewMap(append(append([]any{}, port...), extra...)...)
+	}
 	both := []string{"audit", "finance"}
 	for _, tc := range []struct {
 		name, vars, site, rules string
-		payload                 *Map
+		payload                 *pycompat.Map
 		policy                  string
 		groups                  []string
 		signIn                  bool
@@ -44,7 +48,7 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 		{name: "no access keeps the site closed", site: accessSignIn + "}", rules: plainTwoRule,
 			payload: with(), policy: "two_factor", signIn: true},
 		{name: "a level without access changes the level", site: accessSignIn + "}", rules: plainTwoRule,
-			payload: newMap("two_factor", false), policy: "one_factor", signIn: true, writes: 1},
+			payload: pycompat.NewMap("two_factor", false), policy: "one_factor", signIn: true, writes: 1},
 		{name: "an address list keeps the second factor", site: accessSignIn + ", allow_ips: [192.0.2.0/24]}", rules: plainTwoRule,
 			payload: with("access", "signin", "two_factor", false), policy: "two_factor", signIn: true},
 		{name: "an address list keeps the sign-in", site: accessSignIn + ", allow_ips: [192.0.2.0/24]}", rules: plainTwoRule,
@@ -66,7 +70,7 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			simpleFixture(t, accessBaseYML+tc.vars, "sites:\n- "+tc.site+"\n")
 			f := newLoginFixture(t, tc.rules, "example.test")
-			_, raw, _, err := SiteRawAndEffective("app.example.test")
+			_, raw, _, err := testDeps.SiteRawAndEffective("app.example.test")
 			if err != nil || raw == nil {
 				t.Fatal(err)
 			}
@@ -74,11 +78,11 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 			if msg != "" {
 				t.Fatal(msg)
 			}
-			ok, msg, _, _, err := simpleUpdateSite(NewOp(), "app.example.test", req, EntryRevision(raw))
+			ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", req, haproxy.EntryRevision(raw))
 			if err != nil || !ok {
 				t.Fatalf("update: %v %s", err, msg)
 			}
-			_, saved, _, _ := SiteRawAndEffective("app.example.test")
+			_, saved, _, _ := testDeps.SiteRawAndEffective("app.example.test")
 			if got := truthy(saved.Value("authelia_enabled")); got != tc.signIn {
 				t.Errorf("authelia_enabled = %v, want %v", got, tc.signIn)
 			}
@@ -99,15 +103,15 @@ func TestSimpleSaveKeepsTheSignInRule(t *testing.T) {
 }
 
 func TestSimpleSaveLeavesAnUnreadableRuleAlone(t *testing.T) {
-	for name, payload := range map[string]*Map{
-		"open":  newMap("access", "everyone", "two_factor", false),
-		"level": newMap("access", "signin", "two_factor", false),
+	for name, payload := range map[string]*pycompat.Map{
+		"open":  pycompat.NewMap("access", "everyone", "two_factor", false),
+		"level": pycompat.NewMap("access", "signin", "two_factor", false),
 	} {
 		t.Run(name, func(t *testing.T) {
 			simpleFixture(t, accessBaseYML, "sites:\n- "+accessSignIn+"}\n")
 			f := newLoginFixture(t, groupRule, "example.test")
-			autheliaLoadRulesYAML = func() (string, error) { return "", errors.New("configd is down") }
-			_, raw, _, err := SiteRawAndEffective("app.example.test")
+			testDeps.autheliaLoadRulesYAML = func() (string, error) { return "", errors.New("configd is down") }
+			_, raw, _, err := testDeps.SiteRawAndEffective("app.example.test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,10 +121,10 @@ func TestSimpleSaveLeavesAnUnreadableRuleAlone(t *testing.T) {
 			if msg != "" {
 				t.Fatal(msg)
 			}
-			if ok, msg, _, _, err := simpleUpdateSite(NewOp(), "app.example.test", req, EntryRevision(raw)); err != nil || !ok {
+			if ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", req, haproxy.EntryRevision(raw)); err != nil || !ok {
 				t.Fatalf("update: %v %s", err, msg)
 			}
-			_, saved, _, _ := SiteRawAndEffective("app.example.test")
+			_, saved, _, _ := testDeps.SiteRawAndEffective("app.example.test")
 			if saved.Value("authelia_enabled") != true || saved.Value("backend_port") != int64(81) || len(f.saved) != 0 {
 				t.Fatalf("saved %v, rules written %v", saved, f.saved)
 			}
@@ -136,15 +140,15 @@ func TestSimpleSaveDoesNotRewriteARuleThatBecameUnreadable(t *testing.T) {
 	simpleFixture(t, accessBaseYML, "sites:\n- "+accessSignIn+"}\n")
 	f := newLoginFixture(t, groupRule, "example.test")
 	reads := 0
-	autheliaLoadRulesYAML = func() (string, error) {
+	testDeps.autheliaLoadRulesYAML = func() (string, error) {
 		if reads++; reads == 2 {
 			return "", errors.New("configd is restarting")
 		}
 		return f.rules, nil
 	}
-	_, raw, _, _ := SiteRawAndEffective("app.example.test")
-	req, _ := parseSimpleSiteFixture(newMap("access", "signin", "two_factor", false), false)
-	ok, _, note, _, err := simpleUpdateSite(NewOp(), "app.example.test", req, EntryRevision(raw))
+	_, raw, _, _ := testDeps.SiteRawAndEffective("app.example.test")
+	req, _ := parseSimpleSiteFixture(pycompat.NewMap("access", "signin", "two_factor", false), false)
+	ok, _, note, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", req, haproxy.EntryRevision(raw))
 	if err != nil || !ok || note != simpleLoginUnread || len(f.saved) != 0 {
 		t.Fatalf("ok %v, note %q, written %v, %v", ok, note, f.saved, err)
 	}
@@ -153,12 +157,12 @@ func TestSimpleSaveDoesNotRewriteARuleThatBecameUnreadable(t *testing.T) {
 func TestSimpleCreateKeepsTheGroupsOfARuleAlreadyThere(t *testing.T) {
 	simpleFixture(t, accessBaseYML, "sites: []\n")
 	f := newLoginFixture(t, groupRule, "example.test")
-	req, msg := parseSimpleSiteFixture(newMap("domain", "app.example.test", "host", "192.0.2.1", "port", int64(80),
+	req, msg := parseSimpleSiteFixture(pycompat.NewMap("domain", "app.example.test", "host", "192.0.2.1", "port", int64(80),
 		"access", "signin", "two_factor", true), true)
 	if msg != "" {
 		t.Fatal(msg)
 	}
-	if ok, msg, _ := simpleCreateSite(NewOp(), req); !ok {
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), req); !ok {
 		t.Fatal(msg)
 	}
 	if got := analyzeSiteLogin(f.ruleList(t), []string{"app.example.test"}).Groups; len(got) != 2 {
@@ -167,8 +171,8 @@ func TestSimpleCreateKeepsTheGroupsOfARuleAlreadyThere(t *testing.T) {
 }
 
 func TestSimpleRequestAccessDefaults(t *testing.T) {
-	server := func(extra ...any) *Map {
-		return newMap(append([]any{"domain", "app.example.test", "host", "192.0.2.1", "port", int64(80)}, extra...)...)
+	server := func(extra ...any) *pycompat.Map {
+		return pycompat.NewMap(append([]any{"domain", "app.example.test", "host", "192.0.2.1", "port", int64(80)}, extra...)...)
 	}
 	if req, msg := parseSimpleSiteFixture(server(), true); msg != "" || req.Access != "everyone" {
 		t.Fatalf("a new site is open by default: %+v %q", req, msg)
@@ -176,7 +180,7 @@ func TestSimpleRequestAccessDefaults(t *testing.T) {
 	if req, msg := parseSimpleSiteFixture(server(), false); msg != "" || req.Access != "" || req.TwoFactor != nil {
 		t.Fatalf("a save keeps what it leaves out: %+v %q", req, msg)
 	}
-	for _, bad := range []*Map{server("two_factor", "false"), server("access", "friends")} {
+	for _, bad := range []*pycompat.Map{server("two_factor", "false"), server("access", "friends")} {
 		for _, create := range []bool{true, false} {
 			if _, msg := parseSimpleSiteFixture(bad, create); msg == "" {
 				t.Errorf("accepted %v (create %v)", bad, create)
@@ -218,7 +222,7 @@ func TestSimpleGeoPagePromisesWhatTheFilterDoes(t *testing.T) {
 		simpleFixture(t, tc.vars, "sites: []\n")
 		a := testApp(t)
 		a.Handle("simple.protection", func(c *Ctx) error {
-			state, err := simpleProtectionState("")
+			state, err := testDeps.simpleProtectionState("")
 			if err != nil {
 				return err
 			}

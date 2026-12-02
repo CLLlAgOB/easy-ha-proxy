@@ -5,6 +5,10 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/internal/validation"
 	"net/netip"
 	"strings"
 	"time"
@@ -23,9 +27,9 @@ type simpleGuard struct {
 	weekAddrs  int64
 }
 
-func readSimpleGuard() simpleGuard {
+func (deps *Deps) readSimpleGuard() simpleGuard {
 	g := simpleGuard{}
-	health, err := asObject(daemonClients().GuarddGetAny("/api/v1/guard/health", nil, 10*time.Second))
+	health, err := asObject(deps.clients.GuarddGetAny("/api/v1/guard/health", nil, 10*time.Second))
 	if err != nil || health == nil {
 		return g
 	}
@@ -33,20 +37,20 @@ func readSimpleGuard() simpleGuard {
 	// {"quality": {...}}; take the engine's and the report's own fields.
 	engine := unwrapGuard(health, "engine")
 	g.available = true
-	g.mode = orStr(engine.Value("mode"))
-	g.shield = truthy(get(engine.Value("path_shield"), "enabled"))
-	g.firstStep = truthy(get(engine.Value("first_step_page"), "enabled"))
-	g.bansActive, _ = pyInt(engine.Value("bans_active"))
-	if q, err := asObject(daemonClients().GuarddGetAny("/api/v1/guard/quality", []QueryValue{intParam("days", 7)}, 10*time.Second)); err == nil && q != nil {
+	g.mode = pycompat.OrStr(engine.Value("mode"))
+	g.shield = truthy(pycompat.Get(engine.Value("path_shield"), "enabled"))
+	g.firstStep = truthy(pycompat.Get(engine.Value("first_step_page"), "enabled"))
+	g.bansActive, _ = pycompat.Int(engine.Value("bans_active"))
+	if q, err := asObject(deps.clients.GuarddGetAny("/api/v1/guard/quality", []router.QueryValue{intParam("days", 7)}, 10*time.Second)); err == nil && q != nil {
 		report := unwrapGuard(q, "quality")
-		g.weekBans, _ = pyInt(report.Value("bans"))
-		g.weekAddrs, _ = pyInt(report.Value("banned_addresses"))
+		g.weekBans, _ = pycompat.Int(report.Value("bans"))
+		g.weekAddrs, _ = pycompat.Int(report.Value("banned_addresses"))
 	}
 	return g
 }
 
-func unwrapGuard(answer *Map, key string) *Map {
-	if inner, ok := asMap(answer.Value(key)); ok && inner != nil {
+func unwrapGuard(answer *pycompat.Map, key string) *pycompat.Map {
+	if inner, ok := pycompat.AsMap(answer.Value(key)); ok && inner != nil {
 		return inner
 	}
 	return answer
@@ -67,14 +71,14 @@ func simpleGeoOffer(countries []any, suggested string) []any {
 	return out
 }
 
-func siteDefaultsOf(cv *Map) *Map {
-	if sd, ok := asMap(cv.Value("site_defaults")); ok && sd != nil {
+func siteDefaultsOf(cv *pycompat.Map) *pycompat.Map {
+	if sd, ok := pycompat.AsMap(cv.Value("site_defaults")); ok && sd != nil {
 		return sd
 	}
-	return newMap()
+	return pycompat.NewMap()
 }
 
-func simpleHTTPSOK(sd *Map) bool {
+func simpleHTTPSOK(sd *pycompat.Map) bool {
 	redirect, has := sd.Get("redirect_to_https")
 	return (!has || redirect != false) && hstsEditorValue(sd.Value("hsts")) > 0
 }
@@ -82,19 +86,19 @@ func simpleHTTPSOK(sd *Map) bool {
 // simpleGeoSuggestion picks the country to offer: the administrator's own
 // address when it is public, else this gateway's public address. The lookup
 // uses the local DB-IP database; nothing is sent anywhere.
-func simpleGeoSuggestion(clientIP string) (string, string) {
+func (deps *Deps) simpleGeoSuggestion(clientIP string) (string, string) {
 	public := func(ip string) bool {
 		a, err := netip.ParseAddr(ip)
 		return err == nil && a.IsGlobalUnicast() && !a.IsPrivate()
 	}
 	if public(clientIP) {
-		if cc := strings.ToUpper(countryReader.CountryCode(clientIP)); cc != "" {
+		if cc := strings.ToUpper(deps.countryReader.CountryCode(clientIP)); cc != "" {
 			return cc, "you"
 		}
 	}
-	for _, ip := range gatewayAddresses() {
+	for _, ip := range deps.gatewayAddresses() {
 		if public(ip) {
-			if cc := strings.ToUpper(countryReader.CountryCode(ip)); cc != "" {
+			if cc := strings.ToUpper(deps.countryReader.CountryCode(ip)); cc != "" {
 				return cc, "gateway"
 			}
 		}
@@ -102,8 +106,8 @@ func simpleGeoSuggestion(clientIP string) (string, string) {
 	return "", ""
 }
 
-func simpleProtectionState(clientIP string) (*Map, error) {
-	raw, err := readVarsBytes()
+func (deps *Deps) simpleProtectionState(clientIP string) (*pycompat.Map, error) {
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +116,8 @@ func simpleProtectionState(clientIP string) (*Map, error) {
 		return nil, err
 	}
 	sd := siteDefaultsOf(cv)
-	g := readSimpleGuard()
-	policy := orStr(sd.Value("ban_policy"))
+	g := deps.readSimpleGuard()
+	policy := pycompat.OrStr(sd.Value("ban_policy"))
 	if policy == "" {
 		policy = "legacy"
 	}
@@ -128,23 +132,23 @@ func simpleProtectionState(clientIP string) (*Map, error) {
 	items := []any{}
 	all := true
 	for _, k := range simpleProtectionKeys {
-		items = append(items, newMap("key", k, "ok", checks[k]))
+		items = append(items, pycompat.NewMap("key", k, "ok", checks[k]))
 		all = all && checks[k]
 	}
 	countries := []any{}
-	if list, ok := asList(cv.Value("geoip_country_codes")); ok {
+	if list, ok := pycompat.AsList(cv.Value("geoip_country_codes")); ok {
 		countries = list
 	}
-	geoMode := strings.ToLower(orStr(orValue(cv.Value("geoip_mode"), "allow")))
+	geoMode := strings.ToLower(pycompat.OrStr(pycompat.OrValue(cv.Value("geoip_mode"), "allow")))
 	geoOn := truthy(cv.Value("enable_geoip"))
 	siteGeo, has := sd.Get("enable_geoip")
 	geoSites := !has || siteGeo != false
-	suggested, source := simpleGeoSuggestion(clientIP)
-	geo := newMap("enabled", geoOn && geoSites, "mode", geoMode, "countries", countries,
+	suggested, source := deps.simpleGeoSuggestion(clientIP)
+	geo := pycompat.NewMap("enabled", geoOn && geoSites, "mode", geoMode, "countries", countries,
 		"custom", geoMode != "allow", "suggested", suggested, "source", source,
 		"offer", simpleGeoOffer(countries, suggested),
-		"database", fileExists(envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb")))
-	return newMap("ok", true, "items", items, "all_ok", all, "guard_available", g.available,
+		"database", haproxy.FileExists(envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb")))
+	return pycompat.NewMap("ok", true, "items", items, "all_ok", all, "guard_available", g.available,
 		"mode", g.mode, "bans_active", g.bansActive, "week_bans", g.weekBans, "week_addresses", g.weekAddrs,
 		"geo", geo, "revision", varsRevision(raw)), nil
 }
@@ -152,20 +156,20 @@ func simpleProtectionState(clientIP string) (*Map, error) {
 // simpleApplyProfile turns on the recommended protection. The vars.yml part
 // takes effect with the next configuration apply; the adaptive protection
 // part at once.
-func simpleApplyProfile(c *Ctx, revision any) *Map {
+func simpleApplyProfile(c *Ctx, revision any) *pycompat.Map {
 	op := c.op()
-	raw, err := readVarsBytes()
+	raw, err := c.App.Deps.readVarsBytes()
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	data, err := parseVars(raw)
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	sd := siteDefaultsOf(data)
 	changed := []string{}
 	set := func(key string, value any) {
-		if !pyEqual(sd.Value(key), value) {
+		if !validation.PyEqual(sd.Value(key), value) {
 			sd.Set(key, value)
 			changed = append(changed, "site_defaults."+key)
 		}
@@ -181,11 +185,11 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 		data.Set("site_defaults", sd)
 		dumped, err := dumpYAMLWide(data)
 		if err != nil {
-			return newMap("ok", false, "error", err.Error())
+			return pycompat.NewMap("ok", false, "error", err.Error())
 		}
-		res, err := saveWithRevision(op, []byte(dumped), revision)
+		res, err := c.App.Deps.saveWithRevision(op, []byte(dumped), revision)
 		if err != nil {
-			return newMap("ok", false, "error", err.Error())
+			return pycompat.NewMap("ok", false, "error", err.Error())
 		}
 		if !truthy(res.Value("ok")) {
 			return res
@@ -195,14 +199,14 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 			Summary: "changed: " + strings.Join(changed, ", ")})
 	}
 	var problems []any
-	g := readSimpleGuard()
+	g := c.App.Deps.readSimpleGuard()
 	if !g.available {
 		problems = append(problems, "Adaptive protection is not answering, so its part of the profile was not switched on. Try again in a minute.")
 	} else {
 		if g.mode != "enforce" {
-			_, err := daemonClients().GuarddSetMode("enforce")
+			_, err := c.App.Deps.clients.GuarddSetMode("enforce")
 			c.RecordRequest("adaptive.mode", AuditEntry{ObjectType: "adaptive_protection", ObjectID: "enforce",
-				Result: recordResult(err == nil), Before: newMap("mode", g.mode), After: newMap("mode", "enforce"), Detail: errText(err)})
+				Result: recordResult(err == nil), Before: pycompat.NewMap("mode", g.mode), After: pycompat.NewMap("mode", "enforce"), Detail: errText(err)})
 			if err != nil {
 				problems = append(problems, "Adaptive protection could not be switched to blocking: "+err.Error())
 			}
@@ -215,9 +219,9 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 			if sw.on {
 				continue
 			}
-			_, err := daemonClients().GuarddChangeAny(sw.path, newMap("enabled", true), 15*time.Second)
+			_, err := c.App.Deps.clients.GuarddChangeAny(sw.path, pycompat.NewMap("enabled", true), 15*time.Second)
 			c.RecordRequest(sw.action, AuditEntry{ObjectType: "adaptive_protection", Result: recordResult(err == nil),
-				After: newMap("enabled", true), Detail: errText(err)})
+				After: pycompat.NewMap("enabled", true), Detail: errText(err)})
 			if err != nil {
 				problems = append(problems, "A part of adaptive protection could not be switched on: "+err.Error())
 			}
@@ -226,30 +230,30 @@ func simpleApplyProfile(c *Ctx, revision any) *Map {
 	if problems == nil {
 		problems = []any{}
 	}
-	return newMap("ok", len(problems) == 0, "vars_changed", varsChanged, "problems", problems)
+	return pycompat.NewMap("ok", len(problems) == 0, "vars_changed", varsChanged, "problems", problems)
 }
 
 func errText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return truncRunes(err.Error(), 500)
+	return pycompat.TruncateRunes(err.Error(), 500)
 }
 
 // simpleSetGeo keeps the sites to the chosen country, or lets everyone in
 // again. The country list goes through the GeoIP service, which rebuilds the
 // address list HAProxy reads; the switch itself is in vars.yml and takes
 // effect with the next configuration apply.
-func simpleSetGeo(c *Ctx, enable bool, country string) *Map {
+func simpleSetGeo(c *Ctx, enable bool, country string) *pycompat.Map {
 	op := c.op()
 	if enable {
 		country = strings.ToUpper(strings.TrimSpace(country))
 		if len(country) != 2 || strings.Trim(country, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
-			return newMap("ok", false, "error", "Choose a country.")
+			return pycompat.NewMap("ok", false, "error", "Choose a country.")
 		}
-		status := geoipRequest("geoip-status", nil)
+		status := c.App.Deps.geoipRequest("geoip-status", nil)
 		selection := asMapOr(status.Value("selection"))
-		current, _ := asList(selection.Value("countries"))
+		current, _ := pycompat.AsList(selection.Value("countries"))
 		has := false
 		for _, cc := range current {
 			if strings.EqualFold(pyStr(cc), country) {
@@ -257,30 +261,30 @@ func simpleSetGeo(c *Ctx, enable bool, country string) *Map {
 			}
 		}
 		if !has {
-			res := configureGeoIPCountries(op, append(append([]any{}, current...), country), selection.Value("revision"))
+			res := c.App.Deps.configureGeoIPCountries(op, append(append([]any{}, current...), country), selection.Value("revision"))
 			c.geoipAudited("geoip.countries", res, "countries: +"+country)
 			if !truthy(res.Value("ok")) {
-				msg := orStr(res.Value("error"))
+				msg := pycompat.OrStr(res.Value("error"))
 				if msg == "" {
 					msg = "The country list could not be updated."
 				}
-				return newMap("ok", false, "error", msg)
+				return pycompat.NewMap("ok", false, "error", msg)
 			}
 		}
 	}
-	raw, err := readVarsBytes()
+	raw, err := c.App.Deps.readVarsBytes()
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	data, err := parseVars(raw)
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	if enable {
-		if mode := strings.ToLower(orStr(orValue(data.Value("geoip_mode"), "allow"))); mode != "allow" {
-			return newMap("ok", false, "error", "The country filter on this gateway is set up by hand. Change it in the advanced mode.")
+		if mode := strings.ToLower(pycompat.OrStr(pycompat.OrValue(data.Value("geoip_mode"), "allow"))); mode != "allow" {
+			return pycompat.NewMap("ok", false, "error", "The country filter on this gateway is set up by hand. Change it in the advanced mode.")
 		}
-		countries, _ := asList(data.Value("geoip_country_codes"))
+		countries, _ := pycompat.AsList(data.Value("geoip_country_codes"))
 		found := false
 		for _, cc := range countries {
 			if strings.EqualFold(pyStr(cc), country) {
@@ -300,22 +304,22 @@ func simpleSetGeo(c *Ctx, enable bool, country string) *Map {
 	}
 	dumped, err := dumpYAMLWide(data)
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
-	res, err := saveWithRevision(op, []byte(dumped), varsRevision(raw))
+	res, err := c.App.Deps.saveWithRevision(op, []byte(dumped), varsRevision(raw))
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	summary := "enabled: false"
 	if enable {
 		summary = "enabled: true, country: " + country
 	}
 	c.RecordRequest("geoip.simple", AuditEntry{ObjectType: "geoip", Result: recordResult(truthy(res.Value("ok"))), Summary: summary,
-		Detail: detailIfFailed(truthy(res.Value("ok")), orStr(res.Value("error")))})
+		Detail: detailIfFailed(truthy(res.Value("ok")), pycompat.OrStr(res.Value("error")))})
 	if !truthy(res.Value("ok")) {
 		return res
 	}
-	return newMap("ok", true, "vars_changed", !truthy(res.Value("unchanged")))
+	return pycompat.NewMap("ok", true, "vars_changed", !truthy(res.Value("unchanged")))
 }
 
 func (a *App) registerSimpleProtection() {
@@ -323,7 +327,7 @@ func (a *App) registerSimpleProtection() {
 		if err := c.simpleDenied(); err != nil {
 			return err
 		}
-		state, err := simpleProtectionState(c.trustedClientIP())
+		state, err := a.Deps.simpleProtectionState(c.trustedClientIP())
 		if err != nil {
 			return err
 		}
@@ -333,7 +337,7 @@ func (a *App) registerSimpleProtection() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		state, err := simpleProtectionState(c.trustedClientIP())
+		state, err := a.Deps.simpleProtectionState(c.trustedClientIP())
 		if err != nil {
 			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
@@ -343,9 +347,9 @@ func (a *App) registerSimpleProtection() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
-			p = newMap()
+			p = pycompat.NewMap()
 		}
 		res := simpleApplyProfile(c, p.Value("revision"))
 		status := 200
@@ -358,11 +362,11 @@ func (a *App) registerSimpleProtection() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
-			p = newMap()
+			p = pycompat.NewMap()
 		}
-		res := simpleSetGeo(c, simpleBool(p.Value("enabled")), orStr(p.Value("country")))
+		res := simpleSetGeo(c, simpleBool(p.Value("enabled")), pycompat.OrStr(p.Value("country")))
 		status := 200
 		if !truthy(res.Value("ok")) {
 			status = 400

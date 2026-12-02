@@ -3,13 +3,16 @@ package app
 // Port of services_haproxy_tcp.py and routes_haproxy_tcp.py.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
-func tcpProxiesOf(data *Map) any {
+func tcpProxiesOf(data *pycompat.Map) any {
 	p := data.Value("tcp_proxies")
 	if p == nil {
 		p = data.Value("tcp")
@@ -18,35 +21,35 @@ func tcpProxiesOf(data *Map) any {
 }
 
 // GetTCPProxiesList is get_tcp_proxies_list.
-func GetTCPProxiesList() ([]any, error) {
-	data, err := loadYAML(TCPYAML)
+func (deps *Deps) GetTCPProxiesList() ([]any, error) {
+	data, err := haproxy.LoadYAML(deps.TCPYAML)
 	if err != nil {
 		return nil, err
 	}
-	list, ok := asList(tcpProxiesOf(data))
+	list, ok := pycompat.AsList(tcpProxiesOf(data))
 	if !ok {
 		return []any{}, nil
 	}
 	return list, nil
 }
 
-func normalizeTCPEntry(rawV any) (bool, string, *Map) {
-	raw, ok := asMap(rawV)
+func (deps *Deps) normalizeTCPEntry(rawV any) (bool, string, *pycompat.Map) {
+	raw, ok := pycompat.AsMap(rawV)
 	if !ok {
 		return false, "Invalid TCP proxy format (expected a JSON object)", nil
 	}
-	out := copyMap(raw)
-	name, err := validateIdentifier(out.Value("name"), "name")
+	out := pycompat.CopyMap(raw)
+	name, err := validation.ValidateIdentifier(out.Value("name"), "name")
 	if err != nil {
 		return false, err.Error(), nil
 	}
 	out.Set("name", name)
-	bindIP, err := validateHost(orValue(out.Value("bind_ip"), "0.0.0.0"), "bind_ip")
+	bindIP, err := validation.ValidateHost(pycompat.OrValue(out.Value("bind_ip"), "0.0.0.0"), "bind_ip")
 	if err != nil {
 		return false, err.Error(), nil
 	}
 	out.Set("bind_ip", bindIP)
-	port, err := validatePort(out.Value("bind_port"), "bind_port")
+	port, err := validation.ValidatePort(out.Value("bind_port"), "bind_port")
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -59,16 +62,16 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 	}
 	out.Set("zero_trust", truthy(getDef("zero_trust", false)))
 	out.Set("ban_check", truthy(getDef("ban_check", true)))
-	balance := orStr(out.Value("balance"))
+	balance := pycompat.OrStr(out.Value("balance"))
 	if balance == "" {
 		balance = "source"
 	}
-	if !isBalanceAlgorithm(balance) {
+	if !validation.IsBalanceAlgorithm(balance) {
 		return false, "Unsupported balance algorithm", nil
 	}
 	out.Set("balance", balance)
 	if inter := out.Value("inter"); inter != nil {
-		s := strip(inter)
+		s := pycompat.Strip(inter)
 		if s != "" {
 			if !intervalRe.MatchString(s) {
 				return false, "inter must look like 500ms, 5s, 2m, or 1h", nil
@@ -79,7 +82,7 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 		}
 	}
 	out.Set("ssl_check", truthy(getDef("ssl_check", false)))
-	presets, err := loadPresets()
+	presets, err := deps.loadPresets()
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -87,34 +90,34 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 		return false, err.Error(), nil
 	}
 	var cleaned []any
-	if servers, ok := asList(out.Value("servers")); ok {
+	if servers, ok := pycompat.AsList(out.Value("servers")); ok {
 		for i, s := range servers {
 			idx := i + 1
-			srv, ok := asMap(s)
+			srv, ok := pycompat.AsMap(s)
 			if !ok {
 				continue
 			}
-			host := orStr(srv.Value("host"))
+			host := pycompat.OrStr(srv.Value("host"))
 			if host == "" {
 				continue
 			}
-			host, err := validateHost(host, fmt.Sprintf("servers[%d].host", idx))
+			host, err := validation.ValidateHost(host, fmt.Sprintf("servers[%d].host", idx))
 			if err != nil {
 				return false, err.Error(), nil
 			}
-			p, err := validatePort(srv.Value("port"), fmt.Sprintf("servers[%d].port", idx))
+			p, err := validation.ValidatePort(srv.Value("port"), fmt.Sprintf("servers[%d].port", idx))
 			if err != nil {
 				return false, err.Error(), nil
 			}
-			sname := orStr(srv.Value("name"))
+			sname := pycompat.OrStr(srv.Value("name"))
 			if sname == "" {
 				sname = fmt.Sprintf("srv%d", idx)
 			}
-			sname, err = validateIdentifier(sname, fmt.Sprintf("servers[%d].name", idx))
+			sname, err = validation.ValidateIdentifier(sname, fmt.Sprintf("servers[%d].name", idx))
 			if err != nil {
 				return false, err.Error(), nil
 			}
-			so := newMap("name", sname, "host", host, "port", p)
+			so := pycompat.NewMap("name", sname, "host", host, "port", p)
 			if truthy(srv.Value("backup")) {
 				so.Set("backup", true)
 			}
@@ -126,14 +129,14 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 	} else {
 		out.Delete("servers")
 	}
-	bh := orStr(out.Value("backend_host"))
+	bh := pycompat.OrStr(out.Value("backend_host"))
 	bp := out.Value("backend_port")
 	if bh != "" && bp != nil {
-		h, err := validateHost(bh, "backend_host")
+		h, err := validation.ValidateHost(bh, "backend_host")
 		if err != nil {
 			return false, err.Error(), nil
 		}
-		p, err := validatePort(bp, "backend_port")
+		p, err := validation.ValidatePort(bp, "backend_port")
 		if err != nil {
 			return false, err.Error(), nil
 		}
@@ -143,7 +146,7 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 		out.Delete("backend_host")
 		out.Delete("backend_port")
 	}
-	if l, ok := asList(out.Value("servers")); ok && len(l) > 1 {
+	if l, ok := pycompat.AsList(out.Value("servers")); ok && len(l) > 1 {
 		out.Delete("backend_host")
 		out.Delete("backend_port")
 	}
@@ -151,11 +154,11 @@ func normalizeTCPEntry(rawV any) (bool, string, *Map) {
 }
 
 // TCPRevision is tcp_revision ("" when absent).
-func TCPRevision(name string) string {
-	list, _ := GetTCPProxiesList()
+func (deps *Deps) TCPRevision(name string) string {
+	list, _ := deps.GetTCPProxiesList()
 	for _, p := range list {
-		if m, ok := asMap(p); ok && pyEqual(m.Value("name"), name) {
-			return EntryRevision(m)
+		if m, ok := pycompat.AsMap(p); ok && validation.PyEqual(m.Value("name"), name) {
+			return haproxy.EntryRevision(m)
 		}
 	}
 	return ""
@@ -169,44 +172,44 @@ func without(list []any, idx int) []any {
 
 // SaveTCPFromJSON is save_tcp_from_json; a StaleEntry error when the
 // revision no longer matches.
-func SaveTCPFromJSON(op *Op, tcp any, originalName string, expectedRevision any) (bool, string, error) {
+func (deps *Deps) SaveTCPFromJSON(op *Op, tcp any, originalName string, expectedRevision any) (bool, string, error) {
 	release, err := op.Lock("tcp")
 	if err != nil {
 		return false, "", err
 	}
 	defer release()
-	ok, msg, out := normalizeTCPEntry(tcp)
+	ok, msg, out := deps.normalizeTCPEntry(tcp)
 	if !ok || out == nil {
 		return false, msg, nil
 	}
-	data, err := loadYAML(TCPYAML)
+	data, err := haproxy.LoadYAML(deps.TCPYAML)
 	if err != nil {
 		return false, "", err
 	}
-	proxies, ok := asList(tcpProxiesOf(data))
+	proxies, ok := pycompat.AsList(tcpProxiesOf(data))
 	if !ok {
 		proxies = []any{}
 	}
 	if originalName != "" {
 		idx := -1
 		for i, t := range proxies {
-			if pyEqual(get(t, "name"), originalName) {
+			if validation.PyEqual(pycompat.Get(t, "name"), originalName) {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 {
-			return false, fmt.Sprintf("TCP proxy with name=%s not found", pyRepr(originalName)), nil
+			return false, fmt.Sprintf("TCP proxy with name=%s not found", pycompat.Repr(originalName)), nil
 		}
-		if err := CheckEntryRevision(proxies[idx], expectedRevision, "This TCP proxy"); err != nil {
+		if err := haproxy.CheckEntryRevision(proxies[idx], expectedRevision, "This TCP proxy"); err != nil {
 			return false, "", err
 		}
-		if c := TCPIdentityConflict(out, without(proxies, idx)); c != "" {
+		if c := validation.TCPIdentityConflict(out, without(proxies, idx)); c != "" {
 			return false, c, nil
 		}
 		proxies[idx] = out
 	} else {
-		if c := TCPIdentityConflict(out, proxies); c != "" {
+		if c := validation.TCPIdentityConflict(out, proxies); c != "" {
 			return false, c, nil
 		}
 		proxies = append(proxies, out)
@@ -216,68 +219,68 @@ func SaveTCPFromJSON(op *Op, tcp any, originalName string, expectedRevision any)
 	if dumpErr != nil {
 		return false, "Failed to serialize YAML: " + dumpErr.Error(), nil
 	}
-	ok, msg = UpdateYAMLFile(op, "tcp", dumped)
+	ok, msg = deps.haproxyService().UpdateYAMLFile(op, "tcp", dumped)
 	return ok, msg, nil
 }
 
 // DeleteTCPProxy is delete_tcp_proxy.
-func DeleteTCPProxy(op *Op, name string) (bool, string) {
+func (deps *Deps) DeleteTCPProxy(op *Op, name string) (bool, string) {
 	release, err := op.Lock("tcp")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	data, err := loadYAML(TCPYAML)
+	data, err := haproxy.LoadYAML(deps.TCPYAML)
 	if err != nil {
 		return false, err.Error()
 	}
-	proxies, ok := asList(tcpProxiesOf(data))
+	proxies, ok := pycompat.AsList(tcpProxiesOf(data))
 	if !ok {
 		return false, "Invalid tcp.yml structure (expected a tcp_proxies/tcp list)"
 	}
 	newList := []any{}
 	var removed any
 	for _, t := range proxies {
-		if removed == nil && pyEqual(get(t, "name"), name) {
+		if removed == nil && validation.PyEqual(pycompat.Get(t, "name"), name) {
 			removed = t
 			continue
 		}
 		newList = append(newList, t)
 	}
 	if removed == nil {
-		return false, fmt.Sprintf("TCP proxy with name=%s not found", pyRepr(name))
+		return false, fmt.Sprintf("TCP proxy with name=%s not found", pycompat.Repr(name))
 	}
 	data.Set("tcp_proxies", newList)
 	content, err := dumpYAML(data)
 	if err != nil {
 		return false, "Failed to serialize YAML: " + err.Error()
 	}
-	kept, err := TrashKeep(op, "tcp", name, removed, nil)
+	kept, err := deps.TrashKeep(op, "tcp", name, removed, nil)
 	if err != nil {
 		return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
 	}
-	ok, msg := UpdateYAMLFile(op, "tcp", content)
+	ok, msg := deps.haproxyService().UpdateYAMLFile(op, "tcp", content)
 	if !ok {
-		if TrashSettle(kept, tcpInSource(name)) {
+		if deps.trashStore().TrashSettle(kept, deps.tcpInSource(name)) {
 			return false, msg + " The TCP proxy is gone from tcp.yml all the same; it was kept in the trash."
 		}
 		return ok, msg
 	}
-	TrashCommit(kept)
+	deps.trashStore().TrashCommit(kept)
 	return ok, msg + " The TCP proxy was moved to the trash and can be restored there."
 }
 
-func tcpInSource(name string) bool {
-	data, err := loadYAML(TCPYAML)
+func (deps *Deps) tcpInSource(name string) bool {
+	data, err := haproxy.LoadYAML(deps.TCPYAML)
 	if err != nil {
 		return false
 	}
-	list, ok := asList(tcpProxiesOf(data))
+	list, ok := pycompat.AsList(tcpProxiesOf(data))
 	if !ok {
 		return false
 	}
 	for _, p := range list {
-		if m, ok := asMap(p); ok && pyEqual(m.Value("name"), name) {
+		if m, ok := pycompat.AsMap(p); ok && validation.PyEqual(m.Value("name"), name) {
 			return true
 		}
 	}
@@ -285,13 +288,13 @@ func tcpInSource(name string) bool {
 }
 
 // RestoreTCPProxy is restore_tcp_proxy.
-func RestoreTCPProxy(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
+func (deps *Deps) RestoreTCPProxy(op *Op, entry *pycompat.Map, _ *pycompat.Map) (bool, string, *pycompat.Map) {
 	release, err := op.Lock("tcp")
 	if err != nil {
 		return false, err.Error(), pyyaml.NewMap()
 	}
 	defer release()
-	data, err := loadYAML(TCPYAML)
+	data, err := haproxy.LoadYAML(deps.TCPYAML)
 	if err != nil {
 		return false, err.Error(), pyyaml.NewMap()
 	}
@@ -299,11 +302,11 @@ func RestoreTCPProxy(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
 	if p == nil {
 		p = []any{}
 	}
-	proxies, ok := asList(p)
+	proxies, ok := pycompat.AsList(p)
 	if !ok {
 		return false, "Invalid tcp.yml structure (expected a tcp_proxies/tcp list)", pyyaml.NewMap()
 	}
-	if c := TCPIdentityConflict(entry, proxies); c != "" {
+	if c := validation.TCPIdentityConflict(entry, proxies); c != "" {
 		return false, c, pyyaml.NewMap()
 	}
 	proxies = append(proxies, entry)
@@ -312,17 +315,17 @@ func RestoreTCPProxy(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
 	if dumpErr != nil {
 		return false, "Failed to serialize YAML: " + dumpErr.Error(), pyyaml.NewMap()
 	}
-	ok, msg := UpdateYAMLFile(op, "tcp", dumped)
+	ok, msg := deps.haproxyService().UpdateYAMLFile(op, "tcp", dumped)
 	return ok, msg, pyyaml.NewMap()
 }
 
-func storedTCP(name string) any {
+func (deps *Deps) storedTCP(name string) any {
 	if name == "" {
 		return pyyaml.NewMap()
 	}
-	list, _ := GetTCPProxiesList()
+	list, _ := deps.GetTCPProxiesList()
 	for _, p := range list {
-		if m, ok := asMap(p); ok && pyEqual(m.Value("name"), name) {
+		if m, ok := pycompat.AsMap(p); ok && validation.PyEqual(m.Value("name"), name) {
 			return m
 		}
 	}
@@ -330,23 +333,23 @@ func storedTCP(name string) any {
 }
 
 func (a *App) registerTCPRoutes() {
-	trashRestorers["tcp"] = RestoreTCPProxy
+	a.Deps.trashRestorers["tcp"] = a.Deps.RestoreTCPProxy
 	a.Handle("routes.haproxy_tcp_save", func(c *Ctx) error {
 		payloadV, err := c.JSONBody()
 		if err != nil {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid JSON: "+err.Error()))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid JSON: "+err.Error()))
 		}
-		payload, ok := asMap(payloadV)
+		payload, ok := pycompat.AsMap(payloadV)
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "Expected a JSON object"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Expected a JSON object"))
 		}
 		tcp := payload.Value("tcp")
-		orig := orStr(payload.Value("original_name"))
-		if _, ok := asMap(tcp); !ok {
-			return c.JSON(400, newMap("ok", false, "error", "The 'tcp' field must be an object"))
+		orig := pycompat.OrStr(payload.Value("original_name"))
+		if _, ok := pycompat.AsMap(tcp); !ok {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "The 'tcp' field must be an object"))
 		}
-		name := orStr(orValue(get(tcp, "name"), noneIfEmpty(orig)))
-		expected := orValue(payload.Value("revision"), nil)
+		name := pycompat.OrStr(pycompat.OrValue(pycompat.Get(tcp, "name"), pycompat.NoneIfEmpty(orig)))
+		expected := pycompat.OrValue(payload.Value("revision"), nil)
 		op := c.op()
 		var before any
 		var okSave bool
@@ -357,11 +360,11 @@ func (a *App) registerTCPRoutes() {
 				return lerr
 			}
 			defer release()
-			before = storedTCP(orig)
+			before = a.Deps.storedTCP(orig)
 			var serr error
-			okSave, msg, serr = SaveTCPFromJSON(op, tcp, orig, expected)
+			okSave, msg, serr = a.Deps.SaveTCPFromJSON(op, tcp, orig, expected)
 			if serr == nil && okSave {
-				revision = TCPRevision(name)
+				revision = a.Deps.TCPRevision(name)
 			}
 			return serr
 		}()
@@ -377,19 +380,19 @@ func (a *App) registerTCPRoutes() {
 		}
 		if err != nil {
 			if se, stale := err.(*StaleEntry); stale {
-				c.RecordRequest("tcp_proxy.update", AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: auditResultFailure, Detail: truncRunes(se.Msg, 500)})
-				return c.JSON(409, newMap("ok", false, "conflict", true, "error", se.Msg))
+				c.RecordRequest("tcp_proxy.update", AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: auditResultFailure, Detail: pycompat.TruncateRunes(se.Msg, 500)})
+				return c.JSON(409, pycompat.NewMap("ok", false, "conflict", true, "error", se.Msg))
 			}
 			log.Printf("Unhandled exception in route: %v", err)
-			c.RecordRequest(act, AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: auditResultFailure, Detail: truncRunes(err.Error(), 500)})
-			return c.JSON(500, newMap("ok", false, "error", "Internal error while saving TCP proxy"))
+			c.RecordRequest(act, AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: auditResultFailure, Detail: pycompat.TruncateRunes(err.Error(), 500)})
+			return c.JSON(500, pycompat.NewMap("ok", false, "error", "Internal error while saving TCP proxy"))
 		}
-		res, summary, detail := auditResultFailure, "", truncRunes(msg, 500)
+		res, summary, detail := auditResultFailure, "", pycompat.TruncateRunes(msg, 500)
 		if okSave {
 			res, summary, detail = auditResultSuccess, AuditSummarize(before, tcp), ""
 		}
 		c.RecordRequest(act, AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: res, Summary: summary, Detail: detail})
-		answer := newMap("ok", okSave, okKey(okSave), msg)
+		answer := pycompat.NewMap("ok", okSave, okKey(okSave), msg)
 		if revision != "" {
 			answer.Set("revision", revision)
 		}
@@ -397,12 +400,12 @@ func (a *App) registerTCPRoutes() {
 	})
 	a.Handle("routes.haproxy_tcp_delete", func(c *Ctx) error {
 		name := c.Args["name"]
-		ok, msg := DeleteTCPProxy(c.op(), name)
-		res, detail := auditResultFailure, truncRunes(msg, 500)
+		ok, msg := a.Deps.DeleteTCPProxy(c.op(), name)
+		res, detail := auditResultFailure, pycompat.TruncateRunes(msg, 500)
 		if ok {
 			res, detail = auditResultSuccess, ""
 		}
 		c.RecordRequest("tcp_proxy.delete", AuditEntry{ObjectType: "tcp_proxy", ObjectID: name, Result: res, Detail: detail})
-		return c.JSON(200, newMap("ok", ok, okKey(ok), msg))
+		return c.JSON(200, pycompat.NewMap("ok", ok, okKey(ok), msg))
 	})
 }

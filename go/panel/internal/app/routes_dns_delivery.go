@@ -5,6 +5,7 @@ package app
 // back: the daemon does not hand them out.
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"errors"
 	"fmt"
 	"log"
@@ -20,15 +21,15 @@ const (
 
 // jsonPayload is "request.get_json(silent=True) or {}" for a view that then
 // calls payload.get: a body that is JSON but not an object is a 500 there.
-func (c *Ctx) jsonPayload() (*Map, error) {
+func (c *Ctx) jsonPayload() (*pycompat.Map, error) {
 	v := c.SilentJSON()
 	if !truthy(v) {
-		return newMap(), nil
+		return pycompat.NewMap(), nil
 	}
-	if m, ok := asMap(v); ok {
+	if m, ok := pycompat.AsMap(v); ok {
 		return m, nil
 	}
-	return nil, fmt.Errorf("AttributeError: %s object has no attribute 'get'", pyRepr(pyTypeName(v)))
+	return nil, fmt.Errorf("AttributeError: %s object has no attribute 'get'", pycompat.Repr(pycompat.TypeName(v)))
 }
 
 func containsAny(list []any, s string) bool {
@@ -41,7 +42,9 @@ func containsAny(list []any, s string) bool {
 }
 
 // lowerName is str(payload.get(key) or "").strip().lower().
-func lowerName(payload *Map, key string) string { return strings.ToLower(orStr(payload.Value(key))) }
+func lowerName(payload *pycompat.Map, key string) string {
+	return strings.ToLower(pycompat.OrStr(payload.Value(key)))
+}
 
 // certdFailure answers a CertdUnavailable with 503, as _unavailable does.
 func (c *Ctx) certdFailure(err error) error {
@@ -50,25 +53,25 @@ func (c *Ctx) certdFailure(err error) error {
 		return err
 	}
 	log.Printf("certd unavailable: %s", down.Msg)
-	return c.JSON(503, newMap("ok", false, "unavailable", true, "error", down.Msg))
+	return c.JSON(503, pycompat.NewMap("ok", false, "unavailable", true, "error", down.Msg))
 }
 
 func (c *Ctx) superadminDenied(action, objectType, objectID string) error {
 	c.RecordRequest(action, AuditEntry{ObjectType: objectType, ObjectID: objectID, Result: auditResultDenied, Detail: "superadmin required"})
-	return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+	return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 }
 
 func (a *App) registerDNSDelivery() {
 	a.Handle("routes.cert_delivery_page", staticPage("cert_delivery.html", map[string]any{
-		"formats":    jinja.Tuple(strList("pfx", "pem-pair", "pem-combined")),
-		"transports": jinja.Tuple(strList("sftp", "scp")),
+		"formats":    jinja.Tuple(pycompat.StrList("pfx", "pem-pair", "pem-combined")),
+		"transports": jinja.Tuple(pycompat.StrList("sftp", "scp")),
 	}))
 
 	a.Handle("routes.api_dns_providers", func(c *Ctx) error {
 		if !c.Superadmin() {
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
-		result, err := daemonClients().CertdDNS("dns-providers", newMap())
+		result, err := a.Deps.clients.CertdDNS("dns-providers", pycompat.NewMap())
 		if err != nil {
 			return c.certdFailure(err)
 		}
@@ -86,35 +89,35 @@ func (a *App) registerDNSDelivery() {
 			return c.superadminDenied("dns_provider.save", "dns_provider", name)
 		}
 		if !dnsProfileRe.MatchString(name) {
-			return c.JSON(400, newMap("ok", false, "error", "the profile name may use a-z, 0-9 and dashes"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "the profile name may use a-z, 0-9 and dashes"))
 		}
 		if !containsAny(dnsProviders, provider) {
-			return c.JSON(400, newMap("ok", false, "error", "unsupported provider"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "unsupported provider"))
 		}
-		supplied, ok := asMap(payload.Value("credentials"))
+		supplied, ok := pycompat.AsMap(payload.Value("credentials"))
 		if !ok || supplied.Len() == 0 {
-			return c.JSON(400, newMap("ok", false, "error", "credentials are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "credentials are required"))
 		}
-		credentials := newMap()
+		credentials := pycompat.NewMap()
 		var tooLong string
 		supplied.Each(func(k, v any) {
-			text := strOrEmpty(v)
+			text := pycompat.StrOrEmpty(v)
 			if text == "" || tooLong != "" {
 				return
 			}
-			if pyLen(text) > dnsMaxCredentialLength {
+			if pycompat.Len(text) > dnsMaxCredentialLength {
 				tooLong = pyStr(k)
 				return
 			}
 			credentials.Set(pyStr(k), text)
 		})
 		if tooLong != "" {
-			return c.JSON(400, newMap("ok", false, "error", tooLong+" is too long"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", tooLong+" is too long"))
 		}
 		if credentials.Len() == 0 {
-			return c.JSON(400, newMap("ok", false, "error", "credentials are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "credentials are required"))
 		}
-		result, err := daemonClients().CertdDNS("dns-providers/save", newMap("name", name, "provider", provider, "credentials", credentials))
+		result, err := a.Deps.clients.CertdDNS("dns-providers/save", pycompat.NewMap("name", name, "provider", provider, "credentials", credentials))
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -124,7 +127,7 @@ func (a *App) registerDNSDelivery() {
 		}
 		if !truthy(result.Value("ok")) {
 			c.RecordRequest("dns_provider.save", AuditEntry{ObjectType: "dns_provider", ObjectID: name, Result: auditResultFailure,
-				Detail: strOrEmpty(result.Value("error"))})
+				Detail: pycompat.StrOrEmpty(result.Value("error"))})
 			return c.JSON(400, result)
 		}
 		// The credential values are deliberately absent from the record.
@@ -143,9 +146,9 @@ func (a *App) registerDNSDelivery() {
 			return c.superadminDenied("dns_provider.delete", "dns_provider", name)
 		}
 		if !dnsProfileRe.MatchString(name) {
-			return c.JSON(400, newMap("ok", false, "error", "invalid profile name"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "invalid profile name"))
 		}
-		result, err := daemonClients().CertdDNS("dns-providers/delete", newMap("name", name, "actor", c.User()))
+		result, err := a.Deps.clients.CertdDNS("dns-providers/delete", pycompat.NewMap("name", name, "actor", c.User()))
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -162,27 +165,27 @@ func (a *App) registerDNSDelivery() {
 
 	a.Handle("routes.api_cert_delivery_list", func(c *Ctx) error {
 		if !c.Superadmin() {
-			return c.JSON(403, newMap("ok", false, "error", "superadmin required"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
-		payload, err := daemonClients().CertdDelivery("deliveries", newMap())
+		payload, err := a.Deps.clients.CertdDelivery("deliveries", pycompat.NewMap())
 		if err != nil {
 			return c.certdFailure(err)
 		}
 		// The lineages the page offers to choose from, in the same answer.
 		available := []any{}
-		if items, ok := daemonClients().CertdListAll().Value("letsencrypt").([]any); ok {
+		if items, ok := a.Deps.clients.CertdListAll().Value("letsencrypt").([]any); ok {
 			for _, it := range items {
-				item, ok := asMap(it)
+				item, ok := pycompat.AsMap(it)
 				if !ok {
-					log.Printf("cannot list certificates for the delivery page: %s object has no attribute 'get'", pyRepr(pyTypeName(it)))
+					log.Printf("cannot list certificates for the delivery page: %s object has no attribute 'get'", pycompat.Repr(pycompat.TypeName(it)))
 					break
 				}
-				if name := orStr(item.Value("lineage")); name != "" {
+				if name := pycompat.OrStr(item.Value("lineage")); name != "" {
 					expires, has := item.Get("not_after")
 					if !has {
 						expires = ""
 					}
-					available = append(available, newMap("name", name, "expires", expires))
+					available = append(available, pycompat.NewMap("name", name, "expires", expires))
 				}
 			}
 		}
@@ -201,11 +204,11 @@ func (a *App) registerDNSDelivery() {
 		}
 		// Only the obvious size guard here; certd validates everything else.
 		for _, field := range []string{"private_key", "host_key"} {
-			if pyLen(strOrEmpty(payload.Value(field))) > deliveryMaxKeyLength {
-				return c.JSON(400, newMap("ok", false, "error", field+" is too long"))
+			if pycompat.Len(pycompat.StrOrEmpty(payload.Value(field))) > deliveryMaxKeyLength {
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", field+" is too long"))
 			}
 		}
-		result, err := daemonClients().CertdDelivery("deliveries/save", payload)
+		result, err := a.Deps.clients.CertdDelivery("deliveries/save", payload)
 		if err != nil {
 			var down *CertdUnavailable
 			if errors.As(err, &down) {
@@ -235,7 +238,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("cert_delivery.delete", "cert_delivery", name)
 		}
-		result, err := daemonClients().CertdDelivery("deliveries/delete", newMap("name", name, "actor", c.User()))
+		result, err := a.Deps.clients.CertdDelivery("deliveries/delete", pycompat.NewMap("name", name, "actor", c.User()))
 		if err != nil {
 			return c.certdFailure(err)
 		}
@@ -255,7 +258,7 @@ func (a *App) registerDNSDelivery() {
 		if !c.Superadmin() {
 			return c.superadminDenied("cert_delivery.test", "cert_delivery", name)
 		}
-		result, err := daemonClients().CertdDelivery("deliveries/test", newMap("name", name))
+		result, err := a.Deps.clients.CertdDelivery("deliveries/test", pycompat.NewMap("name", name))
 		if err != nil {
 			return c.certdFailure(err)
 		}
@@ -263,7 +266,7 @@ func (a *App) registerDNSDelivery() {
 		if v, has := result.Get("output"); has {
 			output = pyStr(v)
 		}
-		entry := AuditEntry{ObjectType: "cert_delivery", ObjectID: name, Detail: truncRunes(output, 400)}
+		entry := AuditEntry{ObjectType: "cert_delivery", ObjectID: name, Detail: pycompat.TruncateRunes(output, 400)}
 		if !truthy(result.Value("ok")) {
 			entry.Result = auditResultFailure
 		}

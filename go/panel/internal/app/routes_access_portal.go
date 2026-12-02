@@ -4,6 +4,9 @@ package app
 // downloads require a verified gate login.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"fmt"
 	"mime"
@@ -28,8 +31,8 @@ const (
 var portalDownloadSlots = make(chan struct{}, 4)
 
 // portalSite is _site: the raw site, or 404 unless it is an access gate.
-func portalSite(name string) (*Map, error) {
-	_, raw, eff, err := SiteRawAndEffective(name)
+func (deps *Deps) portalSite(name string) (*pycompat.Map, error) {
+	_, raw, eff, err := deps.SiteRawAndEffective(name)
 	if err != nil {
 		return nil, err
 	}
@@ -41,20 +44,20 @@ func portalSite(name string) (*Map, error) {
 
 // portalSetRouting is set_routing: opt in this site only; apply remains in
 // the normal guarded workflow.
-func portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
+func (deps *Deps) portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	data, err := loadYAML(WebsitesYAML)
+	data, err := haproxy.LoadYAML(deps.WebsitesYAML)
 	if err != nil {
 		return false, err
 	}
 	sites, _ := data.Value("sites").([]any)
-	var site *Map
+	var site *pycompat.Map
 	for _, s := range sites {
-		if m, ok := asMap(s); ok && pyEqual(m.Value("name"), name) {
+		if m, ok := pycompat.AsMap(s); ok && validation.PyEqual(m.Value("name"), name) {
 			site = m
 			break
 		}
@@ -70,7 +73,7 @@ func portalSetRouting(op *Op, name string, enabled bool) (bool, error) {
 	if err != nil {
 		return false, &ValueError{Msg: err.Error()}
 	}
-	if ok, message := UpdateYAMLFile(op, "websites", dumped); !ok {
+	if ok, message := deps.haproxyService().UpdateYAMLFile(op, "websites", dumped); !ok {
 		return false, &ValueError{Msg: message}
 	}
 	return true, nil
@@ -82,22 +85,22 @@ func (c *Ctx) portalJSONError(err error) error {
 	var verr *ValueError
 	switch {
 	case errors.As(err, &conflict):
-		return c.JSON(409, newMap("ok", false, "error", conflict.msg))
+		return c.JSON(409, pycompat.NewMap("ok", false, "error", conflict.Error()))
 	case errors.As(err, &verr):
-		return c.JSON(400, newMap("ok", false, "error", verr.Msg))
+		return c.JSON(400, pycompat.NewMap("ok", false, "error", verr.Msg))
 	}
 	return err
 }
 
 // publicPortal is _public_portal.
-func (c *Ctx) publicPortal() (*Map, *Map, error) {
+func (c *Ctx) publicPortal() (*pycompat.Map, *pycompat.Map, error) {
 	if !c.ID.AccessPortal {
 		return nil, nil, Abort(403, "")
 	}
-	site, err := portalSiteByHost(c.R.Header.Get(portalHostHeader))
-	var value *Map
+	site, err := c.App.Deps.portalSiteByHost(c.R.Header.Get(portalHostHeader))
+	var value *pycompat.Map
 	if err == nil {
-		value, err = PortalSettings(strOrEmpty(site.Value("name")))
+		value, err = c.App.Deps.portals().PortalSettings(pycompat.StrOrEmpty(site.Value("name")))
 	}
 	if err != nil {
 		var verr *ValueError
@@ -107,7 +110,7 @@ func (c *Ctx) publicPortal() (*Map, *Map, error) {
 		}
 		return nil, nil, err
 	}
-	if lang := strOrEmpty(value.Value("language")); lang != "auto" {
+	if lang := pycompat.StrOrEmpty(value.Value("language")); lang != "auto" {
 		c.Lang = lang
 	}
 	return site, value, nil
@@ -132,11 +135,11 @@ func (c *Ctx) portalRefused(message string) error {
 // httpDate is werkzeug's http_date.
 func httpDate(t time.Time) string { return t.UTC().Format(http.TimeFormat) }
 
-func (c *Ctx) portalSend(f *os.File, item *Map, done func()) error {
+func (c *Ctx) portalSend(f *os.File, item *pycompat.Map, done func()) error {
 	defer done()
 	size := pyIntOr0(item.Value("size"))
 	h := c.W.Header()
-	h.Set("Content-Disposition", contentDisposition(strOrEmpty(item.Value("filename"))))
+	h.Set("Content-Disposition", contentDisposition(pycompat.StrOrEmpty(item.Value("filename"))))
 	h.Set("Content-Length", strconv.FormatInt(size, 10))
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Expires", httpDate(time.Now()))
@@ -169,20 +172,20 @@ func (c *Ctx) portalSend(f *os.File, item *Map, done func()) error {
 
 func (a *App) registerAccessPortal() {
 	a.Handle("access_portal.health", func(c *Ctx) error {
-		return c.JSON(200, newMap("ok", true))
+		return c.JSON(200, pycompat.NewMap("ok", true))
 	})
 
 	a.Handle("access_portal.sites", func(c *Ctx) error {
 		var errMsg any
 		if c.R.Method == http.MethodPost {
-			domain, err := validateDomain(c.FormStr("domain"), "domain", false)
+			domain, err := validation.ValidateDomain(c.FormStr("domain"), "domain", false)
 			if err != nil {
 				errMsg = err.Error()
 			} else {
-				ok, message := AddSiteMinimal(c.op(), domain, domain, "", "", nil)
+				ok, message := a.Deps.AddSiteMinimal(c.op(), domain, domain, "", "", nil)
 				detail := "Service access site"
 				if !ok {
-					detail = truncRunes(message, 500)
+					detail = pycompat.TruncateRunes(message, 500)
 				}
 				c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: domain, Result: recordResult(ok), Detail: detail})
 				if ok {
@@ -192,13 +195,13 @@ func (a *App) registerAccessPortal() {
 				errMsg = message
 			}
 		}
-		_, items, err := SitesAndDefaultsForUI()
+		_, items, err := a.Deps.SitesAndDefaultsForUI()
 		if err != nil {
 			return err
 		}
 		gates := []any{}
 		for _, item := range items {
-			if get(get(item, "effective"), "access_gate") == true {
+			if pycompat.Get(pycompat.Get(item, "effective"), "access_gate") == true {
 				gates = append(gates, item)
 			}
 		}
@@ -207,7 +210,7 @@ func (a *App) registerAccessPortal() {
 
 	a.Handle("access_portal.edit", func(c *Ctx) error {
 		name := c.Args["name"]
-		site, err := portalSite(name)
+		site, err := a.Deps.portalSite(name)
 		if err != nil {
 			return err
 		}
@@ -245,7 +248,7 @@ func (a *App) registerAccessPortal() {
 				revision = v
 			}
 			del := action == "delete"
-			ok, message, serr := SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
+			ok, message, serr := a.Deps.SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
 			if serr != nil {
 				var stale *StaleEntry
 				if !errors.As(serr, &stale) {
@@ -267,7 +270,7 @@ func (a *App) registerAccessPortal() {
 				}
 				errMsg = message
 			}
-			if site, err = portalSite(name); err != nil {
+			if site, err = a.Deps.portalSite(name); err != nil {
 				return err
 			}
 		}
@@ -277,22 +280,22 @@ func (a *App) registerAccessPortal() {
 		}
 		return c.Render("access_portal_settings.html", map[string]any{
 			"site": site, "error": errMsg, "messages": messages,
-			"site_revision": EntryRevision(site), "cert": CertStatusForSite(site),
+			"site_revision": haproxy.EntryRevision(site), "cert": a.Deps.CertStatusForSite(site),
 		})
 	})
 
 	a.Handle("access_portal.settings", func(c *Ctx) error {
 		name := c.Args["name"]
-		if _, err := portalSite(name); err != nil {
+		if _, err := a.Deps.portalSite(name); err != nil {
 			return err
 		}
-		var value *Map
+		var value *pycompat.Map
 		var err error
 		if c.R.Method == http.MethodPost {
 			changed := false
 			op := c.op()
-			value, err = PortalConfigure(name, c.SilentJSON(), func(enabled bool) error {
-				ch, err := portalSetRouting(op, name, enabled)
+			value, err = a.Deps.portals().PortalConfigure(name, c.SilentJSON(), func(enabled bool) error {
+				ch, err := a.Deps.portalSetRouting(op, name, enabled)
 				changed = changed || ch
 				return err
 			})
@@ -302,17 +305,17 @@ func (a *App) registerAccessPortal() {
 					Detail: "Access page instructions and attachment labels updated"})
 			}
 		} else {
-			value, err = PortalSettings(name)
+			value, err = a.Deps.portals().PortalSettings(name)
 		}
 		if err != nil {
 			return c.portalJSONError(err)
 		}
-		return c.JSON(200, newMap("ok", true, "settings", value))
+		return c.JSON(200, pycompat.NewMap("ok", true, "settings", value))
 	})
 
 	a.Handle("access_portal.upload", func(c *Ctx) error {
 		name := c.Args["name"]
-		if _, err := portalSite(name); err != nil {
+		if _, err := a.Deps.portalSite(name); err != nil {
 			return err
 		}
 		mt, _, _ := mime.ParseMediaType(c.R.Header.Get("Content-Type"))
@@ -322,7 +325,7 @@ func (a *App) registerAccessPortal() {
 		if c.R.ContentLength > portalMaxFileBytes {
 			return Abort(413, "")
 		}
-		value, err := PortalUpload(name, c.QueryStr("filename"), c.R.Body)
+		value, err := a.Deps.portals().PortalUpload(name, c.QueryStr("filename"), c.R.Body)
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -331,20 +334,20 @@ func (a *App) registerAccessPortal() {
 			return c.portalJSONError(err)
 		}
 		c.RecordRequest("access_portal.upload", AuditEntry{ObjectType: "site", ObjectID: name, Detail: "Access page attachment uploaded"})
-		return c.JSON(200, newMap("ok", true, "settings", value))
+		return c.JSON(200, pycompat.NewMap("ok", true, "settings", value))
 	})
 
 	a.Handle("access_portal.delete", func(c *Ctx) error {
 		name := c.Args["name"]
-		if _, err := portalSite(name); err != nil {
+		if _, err := a.Deps.portalSite(name); err != nil {
 			return err
 		}
-		value, err := PortalDelete(name, c.Args["identifier"])
+		value, err := a.Deps.portals().PortalDelete(name, c.Args["identifier"])
 		if err != nil {
 			return c.portalJSONError(err)
 		}
 		c.RecordRequest("access_portal.delete", AuditEntry{ObjectType: "site", ObjectID: name, Detail: "Access page attachment removed"})
-		return c.JSON(200, newMap("ok", true, "settings", value))
+		return c.JSON(200, pycompat.NewMap("ok", true, "settings", value))
 	})
 
 	a.Handle("access_portal.page", func(c *Ctx) error {
@@ -367,7 +370,7 @@ func (a *App) registerAccessPortal() {
 				if len(args) == 0 {
 					return nil, fmt.Errorf("file_size needs a size")
 				}
-				n, err := pyInt(args[0])
+				n, err := pycompat.Int(args[0])
 				if err != nil {
 					return nil, err
 				}
@@ -386,7 +389,7 @@ func (a *App) registerAccessPortal() {
 		if err != nil {
 			return err
 		}
-		turn, err := portalDownloadTurn(c.User())
+		turn, err := a.Deps.portals().DownloadTurn(c.User())
 		if err != nil {
 			return err
 		}
@@ -411,7 +414,7 @@ func (a *App) registerAccessPortal() {
 				release()
 			}
 		}()
-		f, item, err := portalOpenDownload(strOrEmpty(site.Value("name")), c.Args["identifier"])
+		f, item, err := a.Deps.portals().OpenDownload(pycompat.StrOrEmpty(site.Value("name")), c.Args["identifier"])
 		if err != nil {
 			var missing *portalNotFound
 			if errors.As(err, &missing) {

@@ -5,6 +5,8 @@ package app
 
 import (
 	"bytes"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"io"
 	"net"
@@ -14,7 +16,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -22,7 +23,7 @@ import (
 func envBounded(name string, def, lo, hi int64) int64 {
 	v := def
 	if raw, ok := os.LookupEnv(name); ok {
-		if n, err := parsePyIntString(raw); err == nil {
+		if n, err := pycompat.ParseInt(raw); err == nil {
 			v = n
 		}
 	}
@@ -30,42 +31,25 @@ func envBounded(name string, def, lo, hi int64) int64 {
 }
 
 var (
-	autheliaBansSocket      = envStrip("AUTHELIA_BANS_SOCKET", "")
-	autheliaBansTimeout     = envBounded("AUTHELIA_BANS_SOCKET_TIMEOUT", 10, 2, 60)
-	autheliaBansMaxResponse = envBounded("AUTHELIA_BANS_MAX_RESPONSE_BYTES", 2*1024*1024, 4096, 16*1024*1024)
-	autheliaLogFile         = envStrip("AUTHELIA_LOG_FILE", "")
-	autheliaLogLimit        = envBounded("AUTHELIA_LOG_LIMIT", 200, 1, 1000)
-	autheliaLogMaxScan      = envBounded("AUTHELIA_LOG_MAX_SCAN_BYTES", 16*1024*1024, 64*1024, 128*1024*1024)
-	autheliaUsersSocket     = envStrip("AUTHELIA_USERS_SOCKET", "/run/easy-ha-proxy/authelia-usersd.sock")
-	autheliaUsersTimeout    = envBounded("AUTHELIA_USERS_SOCKET_TIMEOUT", 10, 2, 60)
-	autheliaUsersMaxResp    = envBounded("AUTHELIA_USERS_MAX_RESPONSE_BYTES", 2*1024*1024, 4096, 16*1024*1024)
-
 	autheliaUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9._@-]+$`)
 	autheliaIPCIDRRe   = regexp.MustCompile(`^[0-9a-fA-F:./]+$`)
 )
 
-// pyIsSpace is str.isspace for one character.
-func pyIsSpace(r rune) bool {
-	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
-}
-
-func pyStripSpace(s string) string { return strings.TrimFunc(s, pyIsSpace) }
-
 // jsonLineCall is the shared body of _call_authelia_usersd and _call_authelia_bansd:
 // connect within 2 s, one JSON line each way, any failure as {"ok": False, "error": str(exc)}.
-func jsonLineCall(socketPath string, payload *Map, timeout time.Duration, maxResponse int64, name string) *Map {
-	text, err := PyJSON(payload, JSONOpts{})
+func jsonLineCall(socketPath string, payload *pycompat.Map, timeout time.Duration, maxResponse int64, name string) *pycompat.Map {
+	text, err := pycompat.PyJSON(payload, pycompat.JSONOpts{})
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
 	conn, err := net.DialTimeout("unix", socketPath, 2*time.Second)
 	if err != nil {
-		return newMap("ok", false, "error", pyOSError(err))
+		return pycompat.NewMap("ok", false, "error", pyOSError(err))
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte(text + "\n")); err != nil {
-		return newMap("ok", false, "error", pyOSError(err))
+		return pycompat.NewMap("ok", false, "error", pyOSError(err))
 	}
 	var buf []byte
 	chunk := make([]byte, 4096)
@@ -73,55 +57,55 @@ func jsonLineCall(socketPath string, payload *Map, timeout time.Duration, maxRes
 		n, err := conn.Read(chunk)
 		buf = append(buf, chunk[:n]...)
 		if int64(len(buf)) > maxResponse {
-			return newMap("ok", false, "error", "reply from "+name+" is too large")
+			return pycompat.NewMap("ok", false, "error", "reply from "+name+" is too large")
 		}
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return newMap("ok", false, "error", pyOSError(err))
+			return pycompat.NewMap("ok", false, "error", pyOSError(err))
 		}
 	}
 	if len(buf) == 0 {
 		if name == "authelia-usersd" {
-			return newMap("ok", false, "error", "empty reply from authelia-usersd")
+			return pycompat.NewMap("ok", false, "error", "empty reply from authelia-usersd")
 		}
-		return newMap("ok", false, "error", "empty reply from daemon")
+		return pycompat.NewMap("ok", false, "error", "empty reply from daemon")
 	}
 	line, _, _ := bytes.Cut(buf, []byte("\n"))
 	v, err := pyyaml.JSONLoads(line)
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
-	m, ok := asMap(v)
+	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return newMap("ok", false, "error", "invalid reply from "+name)
+		return pycompat.NewMap("ok", false, "error", "invalid reply from "+name)
 	}
 	return m
 }
 
-func callUsersd(payload *Map) *Map {
-	if autheliaUsersSocket == "" {
-		return newMap("ok", false, "error", "AUTHELIA_USERS_SOCKET not set")
+func (deps *Deps) callUsersd(payload *pycompat.Map) *pycompat.Map {
+	if deps.autheliaUsersSocket == "" {
+		return pycompat.NewMap("ok", false, "error", "AUTHELIA_USERS_SOCKET not set")
 	}
-	return jsonLineCall(autheliaUsersSocket, payload, time.Duration(autheliaUsersTimeout)*time.Second, autheliaUsersMaxResp, "authelia-usersd")
+	return jsonLineCall(deps.autheliaUsersSocket, payload, time.Duration(deps.autheliaUsersTimeout)*time.Second, deps.autheliaUsersMaxResp, "authelia-usersd")
 }
 
-func callBansd(action string, kv ...any) *Map {
-	if autheliaBansSocket == "" {
-		return newMap("ok", false, "error", "AUTHELIA_BANS_SOCKET not set")
+func (deps *Deps) callBansd(action string, kv ...any) *pycompat.Map {
+	if deps.autheliaBansSocket == "" {
+		return pycompat.NewMap("ok", false, "error", "AUTHELIA_BANS_SOCKET not set")
 	}
-	req := newMap(append([]any{"action", action}, kv...)...)
-	return jsonLineCall(autheliaBansSocket, req, time.Duration(autheliaBansTimeout)*time.Second, autheliaBansMaxResponse, "authelia-bansd")
+	req := pycompat.NewMap(append([]any{"action", action}, kv...)...)
+	return jsonLineCall(deps.autheliaBansSocket, req, time.Duration(deps.autheliaBansTimeout)*time.Second, deps.autheliaBansMaxResponse, "authelia-bansd")
 }
 
-func usersdError(resp *Map, def string) string {
-	return pyStr(orValue(resp.Value("error"), def))
+func usersdError(resp *pycompat.Map, def string) string {
+	return pyStr(pycompat.OrValue(resp.Value("error"), def))
 }
 
 func normalizeGroups(v any) []any {
-	g := orValue(v, []any{})
-	if l, ok := asList(g); ok {
+	g := pycompat.OrValue(v, []any{})
+	if l, ok := pycompat.AsList(g); ok {
 		out := make([]any, len(l))
 		for i, x := range l {
 			out[i] = pyStr(x)
@@ -131,7 +115,7 @@ func normalizeGroups(v any) []any {
 	return []any{pyStr(g)}
 }
 
-func getOr(m *Map, key string, def any) any {
+func getOr(m *pycompat.Map, key string, def any) any {
 	if v, ok := m.Get(key); ok {
 		return v
 	}
@@ -139,12 +123,12 @@ func getOr(m *Map, key string, def any) any {
 }
 
 // GetAutheliaUsers is get_authelia_users: (users, all_groups, error).
-func GetAutheliaUsers() ([]any, []any, any) {
-	resp := callUsersd(newMap("action", "list"))
+func (deps *Deps) GetAutheliaUsers() ([]any, []any, any) {
+	resp := deps.callUsersd(pycompat.NewMap("action", "list"))
 	if !truthy(resp.Value("ok")) {
 		return []any{}, []any{}, usersdError(resp, "authelia-usersd list failed")
 	}
-	users, ok := asList(orValue(resp.Value("users"), []any{}))
+	users, ok := pycompat.AsList(pycompat.OrValue(resp.Value("users"), []any{}))
 	if !ok {
 		users = nil
 	}
@@ -152,7 +136,7 @@ func GetAutheliaUsers() ([]any, []any, any) {
 	var all []string
 	out := []any{}
 	for _, it := range users {
-		u, ok := asMap(it)
+		u, ok := pycompat.AsMap(it)
 		if !ok {
 			continue
 		}
@@ -163,8 +147,8 @@ func GetAutheliaUsers() ([]any, []any, any) {
 				all = append(all, s)
 			}
 		}
-		out = append(out, newMap("username", pyStr(getOr(u, "username", "")), "displayname", orValue(getOr(u, "displayname", ""), ""),
-			"email", orValue(getOr(u, "email", ""), ""), "groups", groups, "disabled", truthy(getOr(u, "disabled", false))))
+		out = append(out, pycompat.NewMap("username", pyStr(getOr(u, "username", "")), "displayname", pycompat.OrValue(getOr(u, "displayname", ""), ""),
+			"email", pycompat.OrValue(getOr(u, "email", ""), ""), "groups", groups, "disabled", truthy(getOr(u, "disabled", false))))
 	}
 	sort.Strings(all)
 	allAny := make([]any, len(all))
@@ -175,48 +159,48 @@ func GetAutheliaUsers() ([]any, []any, any) {
 }
 
 // GetAutheliaUser is get_authelia_user: (user, error).
-func GetAutheliaUser(username string) (*Map, string) {
-	username = strings.TrimFunc(username, pyIsSpace)
+func (deps *Deps) GetAutheliaUser(username string) (*pycompat.Map, string) {
+	username = strings.TrimFunc(username, pycompat.IsSpace)
 	if username == "" {
 		return nil, "username is required"
 	}
-	resp := callUsersd(newMap("action", "get", "username", username))
+	resp := deps.callUsersd(pycompat.NewMap("action", "get", "username", username))
 	if !truthy(resp.Value("ok")) {
 		return nil, usersdError(resp, "authelia-usersd get failed")
 	}
-	u, ok := asMap(orValue(resp.Value("user"), newMap()))
+	u, ok := pycompat.AsMap(pycompat.OrValue(resp.Value("user"), pycompat.NewMap()))
 	if !ok {
 		return nil, "invalid user payload from authelia-usersd"
 	}
-	return newMap("username", pyStr(getOr(u, "username", username)), "displayname", orValue(getOr(u, "displayname", ""), ""),
-		"email", orValue(getOr(u, "email", ""), ""), "groups", normalizeGroups(u.Value("groups")), "disabled", truthy(getOr(u, "disabled", false))), ""
+	return pycompat.NewMap("username", pyStr(getOr(u, "username", username)), "displayname", pycompat.OrValue(getOr(u, "displayname", ""), ""),
+		"email", pycompat.OrValue(getOr(u, "email", ""), ""), "groups", normalizeGroups(u.Value("groups")), "disabled", truthy(getOr(u, "disabled", false))), ""
 }
 
-func usersdWrite(action, username string, fields *Map, password string, hasPassword bool) string {
-	username = strings.TrimFunc(username, pyIsSpace)
+func (deps *Deps) usersdWrite(action, username string, fields *pycompat.Map, password string, hasPassword bool) string {
+	username = strings.TrimFunc(username, pycompat.IsSpace)
 	if username == "" {
 		return "username is required"
 	}
-	payload := newMap("action", action, "username", username, "fields", fields)
+	payload := pycompat.NewMap("action", action, "username", username, "fields", fields)
 	if hasPassword {
 		payload.Set("password_plain", password)
 	}
-	resp := callUsersd(payload)
+	resp := deps.callUsersd(payload)
 	if !truthy(resp.Value("ok")) {
 		return usersdError(resp, "authelia-usersd "+action+" failed")
 	}
-	if _, ok := asMap(orValue(resp.Value("user"), newMap())); !ok {
+	if _, ok := pycompat.AsMap(pycompat.OrValue(resp.Value("user"), pycompat.NewMap())); !ok {
 		return "invalid user payload from authelia-usersd"
 	}
 	return ""
 }
 
-func deleteAutheliaUser(username string) string {
-	username = strings.TrimFunc(username, pyIsSpace)
+func (deps *Deps) deleteAutheliaUser(username string) string {
+	username = strings.TrimFunc(username, pycompat.IsSpace)
 	if username == "" {
 		return "username is required"
 	}
-	resp := callUsersd(newMap("action", "delete", "username", username))
+	resp := deps.callUsersd(pycompat.NewMap("action", "delete", "username", username))
 	if !truthy(resp.Value("ok")) {
 		return usersdError(resp, "authelia-usersd delete failed")
 	}
@@ -225,20 +209,20 @@ func deleteAutheliaUser(username string) string {
 
 // ---- bans ----
 
-func autheliaBansError(resp *Map) string {
-	errText := pyStripSpace(pyStr(orValue(resp.Value("error"), "authelia-bansd error")))
+func autheliaBansError(resp *pycompat.Map) string {
+	errText := pycompat.StripSpace(pyStr(pycompat.OrValue(resp.Value("error"), "authelia-bansd error")))
 	var details []string
 	for _, kl := range [][2]string{{"rc_users", "users"}, {"rc_ips", "ips"}} {
 		v := resp.Value(kl[0])
-		if v == nil || pyEqual(v, int64(0)) || v == "0" {
+		if v == nil || validation.PyEqual(v, int64(0)) || v == "0" {
 			continue
 		}
 		details = append(details, kl[1]+" rc="+pyStr(v))
 	}
 	for _, kl := range [][2]string{{"stderr_users", "users"}, {"stderr_ips", "ips"}, {"stdout_users", "users output"}, {"stdout_ips", "ips output"}} {
-		v := strings.Join(strings.FieldsFunc(pyStr(orValue(resp.Value(kl[0]), "")), pyIsSpace), " ")
+		v := strings.Join(strings.FieldsFunc(pyStr(pycompat.OrValue(resp.Value(kl[0]), "")), pycompat.IsSpace), " ")
 		if v != "" {
-			details = append(details, kl[1]+": "+truncRunes(v, 1000))
+			details = append(details, kl[1]+": "+pycompat.TruncateRunes(v, 1000))
 		}
 	}
 	if len(details) > 0 {
@@ -248,7 +232,7 @@ func autheliaBansError(resp *Map) string {
 }
 
 func parseAutheliaBanList(output any, subjectHeader string) ([]any, string) {
-	text := pyStripSpace(pyStr(orValue(output, "")))
+	text := pycompat.StripSpace(pyStr(pycompat.OrValue(output, "")))
 	if text == "" {
 		return []any{}, ""
 	}
@@ -256,9 +240,9 @@ func parseAutheliaBanList(output any, subjectHeader string) ([]any, string) {
 		return []any{}, ""
 	}
 	var lines [][]rune
-	for _, l := range pySplitlines(text) {
-		if pyStripSpace(l) != "" {
-			lines = append(lines, []rune(strings.TrimRightFunc(l, pyIsSpace)))
+	for _, l := range pycompat.SplitLines(text) {
+		if pycompat.StripSpace(l) != "" {
+			lines = append(lines, []rune(strings.TrimRightFunc(l, pycompat.IsSpace)))
 		}
 	}
 	if len(lines) < 2 {
@@ -268,12 +252,12 @@ func parseAutheliaBanList(output any, subjectHeader string) ([]any, string) {
 	var starts []int
 	var words []string
 	for i := 0; i < len(header); {
-		if pyIsSpace(header[i]) {
+		if pycompat.IsSpace(header[i]) {
 			i++
 			continue
 		}
 		j := i
-		for j < len(header) && !pyIsSpace(header[j]) {
+		for j < len(header) && !pycompat.IsSpace(header[j]) {
 			j++
 		}
 		starts = append(starts, i)
@@ -298,47 +282,47 @@ func parseAutheliaBanList(output any, subjectHeader string) ([]any, string) {
 			if end < st {
 				end = st
 			}
-			values[i] = pyStripSpace(string(line[st:end]))
+			values[i] = pycompat.StripSpace(string(line[st:end]))
 		}
 		if len(values) != 5 || values[0] == "" || values[1] == "" {
 			return []any{}, text
 		}
-		entries = append(entries, newMap("id", values[0], "subject", values[1], "expires", values[2], "source", values[3], "reason", values[4]))
+		entries = append(entries, pycompat.NewMap("id", values[0], "subject", values[1], "expires", values[2], "source", values[3], "reason", values[4]))
 	}
 	return entries, ""
 }
 
-func autheliaBansResult(usersOut, ipsOut any) *Map {
+func autheliaBansResult(usersOut, ipsOut any) *pycompat.Map {
 	users, usersRaw := parseAutheliaBanList(usersOut, "Username")
 	ips, ipsRaw := parseAutheliaBanList(ipsOut, "IP")
-	return newMap("users", users, "ips", ips, "users_raw", usersRaw, "ips_raw", ipsRaw, "error", nil)
+	return pycompat.NewMap("users", users, "ips", ips, "users_raw", usersRaw, "ips_raw", ipsRaw, "error", nil)
 }
 
-func emptyBans(errText string) *Map {
-	return newMap("users", []any{}, "ips", []any{}, "users_raw", "", "ips_raw", "", "error", errText)
+func emptyBans(errText string) *pycompat.Map {
+	return pycompat.NewMap("users", []any{}, "ips", []any{}, "users_raw", "", "ips_raw", "", "error", errText)
 }
 
 // GetAutheliaBans is get_authelia_bans.
-func GetAutheliaBans() *Map {
-	if autheliaBansSocket == "" {
+func (deps *Deps) GetAutheliaBans() *pycompat.Map {
+	if deps.autheliaBansSocket == "" {
 		return emptyBans("AUTHELIA_BANS_SOCKET is not configured")
 	}
-	resp := callBansd("list")
+	resp := deps.callBansd("list")
 	if !truthy(resp.Value("ok")) {
 		return emptyBans(autheliaBansError(resp))
 	}
 	return autheliaBansResult(getOr(resp, "users", ""), getOr(resp, "ips", ""))
 }
 
-func autheliaUnban(kind, value string) (string, int) {
-	if autheliaBansSocket == "" {
+func (deps *Deps) autheliaUnban(kind, value string) (string, int) {
+	if deps.autheliaBansSocket == "" {
 		return "AUTHELIA_BANS_SOCKET is not configured", 500
 	}
-	var resp *Map
+	var resp *pycompat.Map
 	if kind == "user" {
-		resp = callBansd("revoke-user", "username", value)
+		resp = deps.callBansd("revoke-user", "username", value)
 	} else {
-		resp = callBansd("revoke-ip", "ip", value)
+		resp = deps.callBansd("revoke-ip", "ip", value)
 	}
 	if !truthy(resp.Value("ok")) {
 		return pyStr(getOr(resp, "error", "authelia-bansd daemon error")), 500
@@ -347,32 +331,32 @@ func autheliaUnban(kind, value string) (string, int) {
 	if kind == "ip" {
 		def = "IP unbanned (if a ban existed)"
 	}
-	return pyStr(orValue(resp.Value("message"), def)), 200
+	return pyStr(pycompat.OrValue(resp.Value("message"), def)), 200
 }
 
-func autheliaUnbanUser(username string) (string, int) {
-	username = strings.TrimFunc(username, pyIsSpace)
+func (deps *Deps) autheliaUnbanUser(username string) (string, int) {
+	username = strings.TrimFunc(username, pycompat.IsSpace)
 	if username == "" {
 		return "Empty username", 400
 	}
 	if !autheliaUsernameRe.MatchString(username) {
 		return "Invalid characters in username", 400
 	}
-	return autheliaUnban("user", username)
+	return deps.autheliaUnban("user", username)
 }
 
-func autheliaUnbanIP(ip string) (string, int) {
-	ip = strings.TrimFunc(ip, pyIsSpace)
+func (deps *Deps) autheliaUnbanIP(ip string) (string, int) {
+	ip = strings.TrimFunc(ip, pycompat.IsSpace)
 	if ip == "" {
 		return "IP is required", 400
 	}
 	if !autheliaIPCIDRRe.MatchString(ip) {
 		return "Invalid IP/CIDR", 400
 	}
-	if _, ok := pyIPNetwork(ip); !ok {
+	if _, ok := validation.PyIPNetwork(ip); !ok {
 		return "Invalid IP/CIDR", 400
 	}
-	return autheliaUnban("ip", ip)
+	return deps.autheliaUnban("ip", ip)
 }
 
 // ---- Authelia log ----
@@ -442,13 +426,13 @@ func shlexSplit(s string) ([]string, error) {
 }
 
 // autheliaLogLinesReverse is _iter_authelia_log_lines_reverse.
-func autheliaLogLinesReverse(f *os.File, yield func(string) bool) error {
+func (deps *Deps) autheliaLogLinesReverse(f *os.File, yield func(string) bool) error {
 	end, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
 	position := end
-	remaining := min(position, autheliaLogMaxScan)
+	remaining := min(position, deps.autheliaLogMaxScan)
 	const chunk = 64 * 1024
 	var pending []byte
 	for position > 0 && remaining > 0 {
@@ -464,46 +448,46 @@ func autheliaLogLinesReverse(f *os.File, yield func(string) bool) error {
 		pending = parts[0]
 		for k := len(parts) - 1; k >= 1; k-- {
 			if len(parts[k]) > 0 {
-				if !yield(strings.TrimRight(pyDecodeReplace(parts[k]), "\r")) {
+				if !yield(strings.TrimRight(pycompat.DecodeReplace(parts[k]), "\r")) {
 					return nil
 				}
 			}
 		}
 	}
 	if position == 0 && len(pending) > 0 {
-		yield(strings.TrimRight(pyDecodeReplace(pending), "\r"))
+		yield(strings.TrimRight(pycompat.DecodeReplace(pending), "\r"))
 	}
 	return nil
 }
 
-func parseAutheliaTextLogLine(line string) *Map {
+func parseAutheliaTextLogLine(line string) *pycompat.Map {
 	if !strings.Contains(line, "=") {
-		return newMap()
+		return pycompat.NewMap()
 	}
 	tokens, err := shlexSplit(line)
 	if err != nil {
-		return newMap()
+		return pycompat.NewMap()
 	}
-	res := newMap()
+	res := pycompat.NewMap()
 	for _, t := range tokens {
 		k, v, ok := strings.Cut(t, "=")
 		if ok && k != "" {
 			res.Set(k, v)
 		}
 	}
-	if has(res, "time") || has(res, "level") || has(res, "msg") {
+	if pycompat.Has(res, "time") || pycompat.Has(res, "level") || pycompat.Has(res, "msg") {
 		return res
 	}
-	return newMap()
+	return pycompat.NewMap()
 }
 
-func parseAutheliaLogLine(line string) *Map {
-	var parsed *Map
+func parseAutheliaLogLine(line string) *pycompat.Map {
+	var parsed *pycompat.Map
 	if v, err := pyyaml.JSONLoads([]byte(line)); err == nil {
-		if m, ok := asMap(v); ok {
+		if m, ok := pycompat.AsMap(v); ok {
 			parsed = m
 		} else {
-			parsed = newMap()
+			parsed = pycompat.NewMap()
 		}
 	} else {
 		parsed = parseAutheliaTextLogLine(line)
@@ -518,8 +502,8 @@ func autheliaLogText(v any) string {
 		return ""
 	case string:
 		return x
-	case *Map, []any, bool, int64, int, float64:
-		if s, err := PyJSON(x, JSONOpts{SortKeys: true}); err == nil {
+	case *pycompat.Map, []any, bool, int64, int, float64:
+		if s, err := pycompat.PyJSON(x, pycompat.JSONOpts{SortKeys: true}); err == nil {
 			return s
 		}
 	}
@@ -529,7 +513,7 @@ func autheliaLogText(v any) string {
 var autheliaLogPrimary = map[string]bool{"time": true, "level": true, "remote_ip": true, "method": true, "path": true,
 	"username": true, "msg": true, "error": true, "raw": true}
 
-func autheliaLogEntry(data *Map, line string) *Map {
+func autheliaLogEntry(data *pycompat.Map, line string) *pycompat.Map {
 	type detail struct{ name, value string }
 	var details []detail
 	data.Each(func(k, v any) {
@@ -553,9 +537,9 @@ func autheliaLogEntry(data *Map, line string) *Map {
 	})
 	dl := make([]any, len(details))
 	for i, d := range details {
-		dl[i] = newMap("name", d.name, "value", d.value)
+		dl[i] = pycompat.NewMap("name", d.name, "value", d.value)
 	}
-	e := newMap()
+	e := pycompat.NewMap()
 	for _, k := range []string{"time", "level", "remote_ip", "method", "path", "username", "msg", "error"} {
 		e.Set(k, autheliaLogText(data.Value(k)))
 	}
@@ -565,30 +549,30 @@ func autheliaLogEntry(data *Map, line string) *Map {
 }
 
 // GetAutheliaLogs is get_authelia_logs.
-func GetAutheliaLogs(ip, username, level string) ([]any, any) {
-	if autheliaLogFile == "" {
+func (deps *Deps) GetAutheliaLogs(ip, username, level string) ([]any, any) {
+	if deps.autheliaLogFile == "" {
 		return []any{}, "AUTHELIA_LOG_FILE is not configured (no path to Authelia logs)"
 	}
-	limit := autheliaLogLimit
-	st, err := os.Stat(autheliaLogFile)
+	limit := deps.autheliaLogLimit
+	st, err := os.Stat(deps.autheliaLogFile)
 	if err != nil {
-		return []any{}, "Cannot access Authelia log file: " + pyFileError(err, autheliaLogFile)
+		return []any{}, "Cannot access Authelia log file: " + pyFileError(err, deps.autheliaLogFile)
 	}
 	if st.Size() == 0 {
 		return []any{}, nil
 	}
-	ip = pyStripSpace(ip)
-	username = pyStripSpace(username)
-	level = strings.ToLower(pyStripSpace(level))
+	ip = pycompat.StripSpace(ip)
+	username = pycompat.StripSpace(username)
+	level = strings.ToLower(pycompat.StripSpace(level))
 	userFolded := strings.ToLower(username)
 	entries := []any{}
-	f, err := os.Open(autheliaLogFile)
+	f, err := os.Open(deps.autheliaLogFile)
 	if err != nil {
-		return []any{}, "Cannot read Authelia log file: " + pyFileError(err, autheliaLogFile)
+		return []any{}, "Cannot read Authelia log file: " + pyFileError(err, deps.autheliaLogFile)
 	}
 	defer f.Close()
-	err = autheliaLogLinesReverse(f, func(line string) bool {
-		if pyStripSpace(line) == "" {
+	err = deps.autheliaLogLinesReverse(f, func(line string) bool {
+		if pycompat.StripSpace(line) == "" {
 			return true
 		}
 		entry := autheliaLogEntry(parseAutheliaLogLine(line), line)
@@ -596,7 +580,7 @@ func GetAutheliaLogs(ip, username, level string) ([]any, any) {
 			return true
 		}
 		if ip != "" {
-			remote := pyStripSpace(entry.Value("remote_ip").(string))
+			remote := pycompat.StripSpace(entry.Value("remote_ip").(string))
 			if remote != "" {
 				if ip != remote {
 					return true
@@ -615,7 +599,7 @@ func GetAutheliaLogs(ip, username, level string) ([]any, any) {
 		return int64(len(entries)) < limit
 	})
 	if err != nil {
-		return []any{}, "Cannot read Authelia log file: " + pyFileError(err, autheliaLogFile)
+		return []any{}, "Cannot read Authelia log file: " + pyFileError(err, deps.autheliaLogFile)
 	}
 	return entries, nil
 }
@@ -641,12 +625,12 @@ func sortedUnique(items []string) []any {
 
 func (a *App) registerAutheliaUsers() {
 	a.Handle("routes.authelia_users", func(c *Ctx) error {
-		users, all, errV := GetAutheliaUsers()
+		users, all, errV := a.Deps.GetAutheliaUsers()
 		msg := c.QueryStr("msg")
 		return c.Render("authelia_users.html", map[string]any{"users": users, "all_groups": all, "error": errV, "message": msg})
 	})
 	a.Handle("routes.authelia_user_new", func(c *Ctx) error {
-		_, all, usersErr := GetAutheliaUsers()
+		_, all, usersErr := a.Deps.GetAutheliaUsers()
 		if c.R.Method == http.MethodGet {
 			return c.Render("authelia_user_new.html", map[string]any{"all_groups": all, "error": usersErr})
 		}
@@ -657,7 +641,7 @@ func (a *App) registerAutheliaUsers() {
 		extraRaw := c.FormStrip("groups_extra")
 		groups := append([]string{}, selected...)
 		for _, g := range strings.Split(extraRaw, ",") {
-			if t := strip(g); t != "" {
+			if t := pycompat.Strip(g); t != "" {
 				groups = append(groups, t)
 			}
 		}
@@ -668,7 +652,7 @@ func (a *App) registerAutheliaUsers() {
 		for i, s := range selected {
 			selAny[i] = s
 		}
-		form := newMap("username", username, "displayname", displayname, "email", email, "selected_groups", selAny, "groups_extra", extraRaw)
+		form := pycompat.NewMap("username", username, "displayname", displayname, "email", email, "selected_groups", selAny, "groups_extra", extraRaw)
 		fail := func(msg string) error {
 			return c.Render("authelia_user_new.html", map[string]any{"error": msg, "form": form, "all_groups": all})
 		}
@@ -684,18 +668,18 @@ func (a *App) registerAutheliaUsers() {
 		case password != password2:
 			return fail("Password and confirmation do not match")
 		}
-		fields := newMap("displayname", displayname, "email", email, "disabled", false, "groups", groupList)
-		if e := usersdWrite("create", username, fields, password, true); e != "" {
+		fields := pycompat.NewMap("displayname", displayname, "email", email, "disabled", false, "groups", groupList)
+		if e := a.Deps.usersdWrite("create", username, fields, password, true); e != "" {
 			c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 			return fail("Creation error: " + e)
 		}
-		after := copyMap(fields)
+		after := pycompat.CopyMap(fields)
 		after.Set("password", "set")
-		c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(newMap(), after)})
+		c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(pycompat.NewMap(), after)})
 		return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" created"), 303)
 	})
 	a.Handle("routes.authelia_user_edit", func(c *Ctx) error {
-		username := strings.TrimFunc(c.Args["username"], pyIsSpace)
+		username := strings.TrimFunc(c.Args["username"], pycompat.IsSpace)
 		if username == "" {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Empty username"), 302)
 		}
@@ -707,7 +691,7 @@ func (a *App) registerAutheliaUsers() {
 			groups := append([]string{}, c.FormList("groups")...)
 			if extra := c.FormStrip("groups_extra"); extra != "" {
 				for _, g := range strings.Split(extra, ",") {
-					g = strip(g)
+					g = pycompat.Strip(g)
 					if g != "" && !containsStr(groups, g) {
 						groups = append(groups, g)
 					}
@@ -727,7 +711,7 @@ func (a *App) registerAutheliaUsers() {
 				required = append(required, "Password and confirmation do not match")
 			}
 			renderErr := func(errV any) error {
-				_, all, _ := GetAutheliaUsers()
+				_, all, _ := a.Deps.GetAutheliaUsers()
 				names := make([]string, 0, len(all)+len(groupList))
 				for _, g := range all {
 					names = append(names, g.(string))
@@ -742,49 +726,49 @@ func (a *App) registerAutheliaUsers() {
 				for i, s := range names {
 					allAny[i] = s
 				}
-				user := newMap("username", username, "displayname", displayname, "email", email, "groups", groupList, "disabled", disabled)
+				user := pycompat.NewMap("username", username, "displayname", displayname, "email", email, "groups", groupList, "disabled", disabled)
 				return c.Render("authelia_user_edit.html", map[string]any{"user": user, "all_groups": allAny, "error": errV, "is_new": false})
 			}
 			if len(required) > 0 {
 				return renderErr(strings.Join(required, " "))
 			}
-			fields := newMap("displayname", displayname, "email", email, "disabled", disabled, "groups", groupList)
-			previous, _ := GetAutheliaUser(username)
+			fields := pycompat.NewMap("displayname", displayname, "email", email, "disabled", disabled, "groups", groupList)
+			previous, _ := a.Deps.GetAutheliaUser(username)
 			if previous == nil {
-				previous = newMap()
+				previous = pycompat.NewMap()
 			}
-			before := newMap()
+			before := pycompat.NewMap()
 			for _, k := range []string{"displayname", "email", "disabled", "groups"} {
 				before.Set(k, previous.Value(k))
 			}
-			after := copyMap(fields)
+			after := pycompat.CopyMap(fields)
 			if password != "" {
 				before.Set("password", "kept")
 				after.Set("password", "changed")
 			}
-			if e := usersdWrite("update", username, fields, password, password != ""); e != "" {
+			if e := a.Deps.usersdWrite("update", username, fields, password, password != ""); e != "" {
 				c.RecordRequest("user.update", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 				return renderErr(e)
 			}
 			c.RecordRequest("user.update", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(before, after)})
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" updated"), 303)
 		}
-		user, e := GetAutheliaUser(username)
+		user, e := a.Deps.GetAutheliaUser(username)
 		if e != "" {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", e), 302)
 		}
-		_, all, _ := GetAutheliaUsers()
+		_, all, _ := a.Deps.GetAutheliaUsers()
 		return c.Render("authelia_user_edit.html", map[string]any{"user": user, "all_groups": all, "error": nil, "is_new": false})
 	})
 	a.Handle("routes.authelia_user_delete", func(c *Ctx) error {
-		username := strings.TrimFunc(c.Args["username"], pyIsSpace)
+		username := strings.TrimFunc(c.Args["username"], pycompat.IsSpace)
 		if username == "" {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Empty username"), 302)
 		}
-		if username == strings.TrimFunc(c.User(), pyIsSpace) {
+		if username == strings.TrimFunc(c.User(), pycompat.IsSpace) {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "The currently authenticated user cannot be deleted"), 303)
 		}
-		if e := deleteAutheliaUser(username); e != "" {
+		if e := a.Deps.deleteAutheliaUser(username); e != "" {
 			c.RecordRequest("user.delete", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Deletion error: "+username+": "+e), 302)
 		}
@@ -792,9 +776,9 @@ func (a *App) registerAutheliaUsers() {
 		return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" deleted"), 303)
 	})
 	a.Handle("routes.authelia_bans", func(c *Ctx) error {
-		logIP := truncRunes(pyStripSpace(c.QueryStr("log_ip")), 256)
-		logUser := truncRunes(pyStripSpace(c.QueryStr("log_user")), 256)
-		logLevel := truncRunes(pyStripSpace(c.QueryStr("log_level")), 64)
+		logIP := pycompat.TruncateRunes(pycompat.StripSpace(c.QueryStr("log_ip")), 256)
+		logUser := pycompat.TruncateRunes(pycompat.StripSpace(c.QueryStr("log_user")), 256)
+		logLevel := pycompat.TruncateRunes(pycompat.StripSpace(c.QueryStr("log_level")), 64)
 		if c.R.Method == http.MethodPost {
 			action, _ := c.Form("action")
 			target := ""
@@ -803,10 +787,10 @@ func (a *App) registerAutheliaUsers() {
 			switch action {
 			case "unban_user":
 				target, _ = c.Form("username")
-				message, code = autheliaUnbanUser(target)
+				message, code = a.Deps.autheliaUnbanUser(target)
 			case "unban_ip":
 				target, _ = c.Form("ip")
-				message, code = autheliaUnbanIP(target)
+				message, code = a.Deps.autheliaUnbanIP(target)
 			default:
 				message, code = "Unknown unban action", 400
 			}
@@ -817,7 +801,7 @@ func (a *App) registerAutheliaUsers() {
 				}
 				detail := ""
 				if code != 200 {
-					detail = truncRunes(message, 500)
+					detail = pycompat.TruncateRunes(message, 500)
 				}
 				c.RecordRequest("authelia_ban.lift", AuditEntry{ObjectType: objType, ObjectID: target, Result: recordResult(code == 200), Detail: detail})
 			}
@@ -835,11 +819,11 @@ func (a *App) registerAutheliaUsers() {
 			return c.Redirect(c.URLFor("routes.authelia_bans", args...), 303)
 		}
 		// The ban list comes from authelia-bansd, the log from a file: read both at once.
-		var bans *Map
+		var bans *pycompat.Map
 		var logs []any
 		var logsErr any
-		concurrently(func() { bans = GetAutheliaBans() },
-			func() { logs, logsErr = GetAutheliaLogs(logIP, logUser, logLevel) })
+		pycompat.Concurrently(func() { bans = a.Deps.GetAutheliaBans() },
+			func() { logs, logsErr = a.Deps.GetAutheliaLogs(logIP, logUser, logLevel) })
 		return c.Render("authelia_bans.html", map[string]any{"bans": bans, "bans_error": bans.Value("error"), "logs": logs,
 			"logs_error": logsErr, "log_ip": logIP, "log_user": logUser, "log_level": logLevel})
 	})

@@ -2,6 +2,8 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"strings"
 
 	"easy-ha-proxy/panel/internal/i18n"
@@ -46,7 +48,7 @@ func (a *App) registerSimpleMode() {
 			return err
 		}
 		mode := strings.ToLower(c.FormStrip("mode"))
-		if err := saveUserUIMode(c.User(), mode); err != nil {
+		if err := a.Deps.saveUserUIMode(c.User(), mode); err != nil {
 			return Abort(400, c.T("Unsupported interface mode"))
 		}
 		c.RecordRequest("ui.mode", AuditEntry{ObjectType: "ui", ObjectID: c.User(), Result: auditResultSuccess, Summary: "mode: " + mode})
@@ -61,21 +63,21 @@ func (a *App) registerSimpleMode() {
 	})
 
 	a.Handle("simple.sites", page("simple_sites.html", func(c *Ctx) (map[string]any, error) {
-		sites, err := simpleSites(true)
+		sites, err := a.Deps.simpleSites(true)
 		if err != nil {
 			return nil, err
 		}
 		others := map[string]any{"tcp": 0, "udp": 0, "service": 0}
-		if list, err := GetTCPProxiesList(); err == nil {
+		if list, err := a.Deps.GetTCPProxiesList(); err == nil {
 			others["tcp"] = len(list)
 		}
-		if list, err := GetUDPForwardsList(); err == nil {
+		if list, err := a.Deps.GetUDPForwardsList(); err == nil {
 			others["udp"] = len(list)
 		}
-		if _, all, err := SitesAndDefaultsForUI(); err == nil {
+		if _, all, err := a.Deps.SitesAndDefaultsForUI(); err == nil {
 			n := 0
 			for _, s := range all {
-				if get(get(s, "effective"), "access_gate") == true {
+				if pycompat.Get(pycompat.Get(s, "effective"), "access_gate") == true {
 					n++
 				}
 			}
@@ -86,17 +88,17 @@ func (a *App) registerSimpleMode() {
 
 	a.Handle("simple.publish", page("simple_publish.html", func(c *Ctx) (map[string]any, error) {
 		return map[string]any{
-			"certificate_source": siteCertificateSource(),
-			"authelia_ready":     simpleAutheliaReady() == "",
+			"certificate_source": a.Deps.siteCertificateSource(),
+			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
 		}, nil
 	}))
 
 	a.Handle("simple.site", page("simple_site.html", func(c *Ctx) (map[string]any, error) {
-		site, err := simpleSiteByName(c.Args["name"])
+		site, err := a.Deps.simpleSiteByName(c.Args["name"])
 		if err != nil || site == nil {
 			return nil, err
 		}
-		return map[string]any{"site": site, "authelia_ready": simpleAutheliaReady() == ""}, nil
+		return map[string]any{"site": site, "authelia_ready": a.Deps.simpleAutheliaReady() == ""}, nil
 	}))
 
 	// ---- JSON ----
@@ -105,7 +107,7 @@ func (a *App) registerSimpleMode() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		sites, err := simpleSites(true)
+		sites, err := a.Deps.simpleSites(true)
 		if err != nil {
 			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
@@ -120,7 +122,7 @@ func (a *App) registerSimpleMode() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		site, err := simpleSiteByName(c.Args["name"])
+		site, err := a.Deps.simpleSiteByName(c.Args["name"])
 		if err != nil {
 			return c.apiJSON(500, api.Error{Error: err.Error()})
 		}
@@ -138,24 +140,24 @@ func (a *App) registerSimpleMode() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
-			p = newMap()
+			p = pycompat.NewMap()
 		}
-		domain, err := validateDomain(p.Value("domain"), "Site address", false)
+		domain, err := validation.ValidateDomain(p.Value("domain"), "Site address", false)
 		if err != nil {
 			return c.apiJSON(400, api.Error{Error: "Enter the site address, for example blog.example.com."})
 		}
-		return c.JSON(200, simpleDNSCheck(domain))
+		return c.JSON(200, a.Deps.simpleDNSCheck(domain))
 	})
 
 	a.Handle("simple.api_backend_probe", func(c *Ctx) error {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
-			p = newMap()
+			p = pycompat.NewMap()
 		}
 		input := simpleSiteInput(p)
 		input.Access = "everyone"
@@ -170,7 +172,7 @@ func (a *App) registerSimpleMode() {
 		if !c.Superadmin() {
 			return c.simpleJSONDenied()
 		}
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
 			return c.apiJSON(400, api.Error{Error: "Invalid request"})
 		}
@@ -178,7 +180,7 @@ func (a *App) registerSimpleMode() {
 		if msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		ok, msg, note := simpleCreateSite(c.op(), req)
+		ok, msg, note := a.Deps.simpleCreateSite(c.op(), req)
 		c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: req.Domain, Result: recordResult(ok),
 			Summary: simpleSummary(req), Detail: detailIfFailed(ok, msg)})
 		if !ok {
@@ -192,7 +194,7 @@ func (a *App) registerSimpleMode() {
 			return c.simpleJSONDenied()
 		}
 		name := c.Args["name"]
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		if p == nil {
 			return c.apiJSON(400, api.Error{Error: "Invalid request"})
 		}
@@ -201,7 +203,7 @@ func (a *App) registerSimpleMode() {
 		if msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
 		}
-		ok, msg, note, _, err := simpleUpdateSite(c.op(), name, req, input.Revision)
+		ok, msg, note, _, err := a.Deps.simpleUpdateSite(c.op(), name, req, input.Revision)
 		if err != nil {
 			return err
 		}
@@ -215,7 +217,7 @@ func (a *App) registerSimpleMode() {
 			if strings.Contains(msg, "another session") {
 				status = 409
 			}
-			return c.JSON(status, newMap("ok", false, "error", msg))
+			return c.JSON(status, pycompat.NewMap("ok", false, "error", msg))
 		}
 		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg, Detail: &note})
 	})
@@ -225,9 +227,9 @@ func (a *App) registerSimpleMode() {
 			return c.simpleJSONDenied()
 		}
 		name := c.Args["name"]
-		p, _ := asMap(c.silentJSONMap())
+		p, _ := pycompat.AsMap(c.silentJSONMap())
 		paused := p != nil && simpleBool(p.Value("paused"))
-		ok, msg := SetSitePause(c.op(), name, "paused", paused, false)
+		ok, msg := a.Deps.SetSitePause(c.op(), name, "paused", paused, false)
 		action := "site.resume"
 		if paused {
 			action = "site.pause"
@@ -244,7 +246,7 @@ func (a *App) registerSimpleMode() {
 			return c.simpleJSONDenied()
 		}
 		name := c.Args["name"]
-		ok, msg := DeleteSiteByName(c.op(), name, false)
+		ok, msg := a.Deps.DeleteSiteByName(c.op(), name, false)
 		c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 		if !ok {
 			return c.apiJSON(400, api.Error{Error: msg})

@@ -9,6 +9,8 @@ package app
 // the editor and there is no second copy to keep in step.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"regexp"
 	"sort"
 	"strings"
@@ -33,7 +35,9 @@ const (
 )
 
 // autheliaConfigView is configd's config_view; a variable for tests.
-var autheliaConfigView = func() *Map { return ConfigClient(newMap("action", "config_view"), 5*time.Second) }
+func (deps *Deps) defaultAutheliaConfigView() *pycompat.Map {
+	return deps.ConfigClient(pycompat.NewMap("action", "config_view"), 5*time.Second)
+}
 
 // siteLogin is what the editor knows about a site's Authelia sign-in.
 type siteLogin struct {
@@ -50,18 +54,18 @@ type siteLogin struct {
 
 // AutheliaCookieDomains are the domains Authelia's session cookies are set
 // for. ok is false when configd could not say.
-func AutheliaCookieDomains() ([]string, bool) {
-	resp := autheliaConfigView()
+func (deps *Deps) AutheliaCookieDomains() ([]string, bool) {
+	resp := deps.autheliaConfigView()
 	if resp == nil || !truthy(resp.Value("ok")) {
 		return nil, false
 	}
-	cookies, ok := asList(getNested(resp.Value("config"), "session", "cookies"))
+	cookies, ok := pycompat.AsList(getNested(resp.Value("config"), "session", "cookies"))
 	if !ok {
 		return nil, false
 	}
 	var out []string
 	for _, c := range cookies {
-		d := strings.Trim(strings.ToLower(strings.TrimSpace(strOrEmpty(get(c, "domain")))), ".")
+		d := strings.Trim(strings.ToLower(strings.TrimSpace(pycompat.StrOrEmpty(pycompat.Get(c, "domain")))), ".")
 		if d != "" {
 			out = append(out, d)
 		}
@@ -94,18 +98,18 @@ func UncoveredNames(names, cookieDomains []string) []string {
 }
 
 // siteLoginNames are the names a site answers to: its domain and alt_names.
-func siteLoginNames(eff *Map) []string {
+func siteLoginNames(eff *pycompat.Map) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(v any) {
-		n := strings.ToLower(strings.TrimSpace(strOrEmpty(v)))
+		n := strings.ToLower(strings.TrimSpace(pycompat.StrOrEmpty(v)))
 		if n != "" && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
 		}
 	}
 	add(eff.Value("domain"))
-	if alts, ok := asList(eff.Value("alt_names")); ok {
+	if alts, ok := pycompat.AsList(eff.Value("alt_names")); ok {
 		for _, a := range alts {
 			add(a)
 		}
@@ -114,20 +118,20 @@ func siteLoginNames(eff *Map) []string {
 }
 
 // siteLoginApplies: Authelia is consulted for this site.
-func siteLoginApplies(eff *Map) bool {
+func siteLoginApplies(eff *pycompat.Map) bool {
 	return eff != nil && truthy(eff.Value("authelia_enabled")) && !truthy(eff.Value("tcp_passthrough")) &&
 		eff.Value("access_gate") != true
 }
 
-func ruleDomainList(rule *Map) []string {
+func ruleDomainList(rule *pycompat.Map) []string {
 	v := rule.Value("domain")
-	list, ok := asList(v)
+	list, ok := pycompat.AsList(v)
 	if !ok {
 		list = []any{v}
 	}
 	var out []string
 	for _, d := range list {
-		if s := strings.ToLower(strings.TrimSpace(strOrEmpty(d))); s != "" {
+		if s := strings.ToLower(strings.TrimSpace(pycompat.StrOrEmpty(d))); s != "" {
 			out = append(out, s)
 		}
 	}
@@ -137,7 +141,7 @@ func ruleDomainList(rule *Map) []string {
 // ruleCoversHost: the rule's domains name host, by name or wildcard, or its
 // domain_regex could match it (a regex that does not compile counts as a
 // match: the editor then leaves the site alone rather than guess).
-func ruleCoversHost(rule *Map, host string) bool {
+func ruleCoversHost(rule *pycompat.Map, host string) bool {
 	for _, d := range ruleDomainList(rule) {
 		if d == host {
 			return true
@@ -147,12 +151,12 @@ func ruleCoversHost(rule *Map, host string) bool {
 		}
 	}
 	if v, has := rule.Get("domain_regex"); has {
-		list, ok := asList(v)
+		list, ok := pycompat.AsList(v)
 		if !ok {
 			list = []any{v}
 		}
 		for _, p := range list {
-			re, err := regexp.Compile(strOrEmpty(p))
+			re, err := regexp.Compile(pycompat.StrOrEmpty(p))
 			if err != nil || re.MatchString(host) {
 				return true
 			}
@@ -163,18 +167,18 @@ func ruleCoversHost(rule *Map, host string) bool {
 
 // simpleLoginRule reads a rule of the editor's shape: domain, a one or two
 // factor policy and, optionally, a flat list of groups.
-func simpleLoginRule(rule *Map) (policy string, groups []string, ok bool) {
+func simpleLoginRule(rule *pycompat.Map) (policy string, groups []string, ok bool) {
 	for _, k := range rule.Keys() {
 		if k != "domain" && k != "policy" && k != "subject" {
 			return "", nil, false
 		}
 	}
-	policy = strOrEmpty(rule.Value("policy"))
+	policy = pycompat.StrOrEmpty(rule.Value("policy"))
 	if policy != "one_factor" && policy != "two_factor" {
 		return "", nil, false
 	}
 	if subj, has := rule.Get("subject"); has && subj != nil {
-		list, isList := asList(subj)
+		list, isList := pycompat.AsList(subj)
 		if !isList {
 			list = []any{subj}
 		}
@@ -213,7 +217,7 @@ func analyzeSiteLogin(rules []any, names []string) siteLogin {
 	res := siteLogin{Names: names, Index: -1}
 	var covering []int
 	for i, r := range rules {
-		rule, ok := asMap(r)
+		rule, ok := pycompat.AsMap(r)
 		if !ok {
 			continue
 		}
@@ -228,8 +232,8 @@ func analyzeSiteLogin(rules []any, names []string) siteLogin {
 		res.State = loginStateNone
 		return res
 	}
-	first, _ := asMap(rules[covering[0]])
-	res.Policy = strOrEmpty(first.Value("policy"))
+	first, _ := pycompat.AsMap(rules[covering[0]])
+	res.Policy = pycompat.StrOrEmpty(first.Value("policy"))
 	policy, groups, simple := simpleLoginRule(first)
 	switch {
 	case !simple:
@@ -244,19 +248,19 @@ func analyzeSiteLogin(rules []any, names []string) siteLogin {
 	return res
 }
 
-func loadAutheliaRuleList() ([]any, error) {
-	if autheliaLoadRulesYAML == nil {
+func (deps *Deps) loadAutheliaRuleList() ([]any, error) {
+	if deps.autheliaLoadRulesYAML == nil {
 		return nil, &ValueError{Msg: "authelia rules helper unavailable"}
 	}
-	text, err := autheliaLoadRulesYAML()
+	text, err := deps.autheliaLoadRulesYAML()
 	if err != nil {
 		return nil, err
 	}
 	v, err := pyyaml.Load([]byte(text))
 	if err != nil {
-		return nil, &ValueError{Msg: pyYAMLErrorText(err)}
+		return nil, &ValueError{Msg: haproxy.PyYAMLErrorText(err)}
 	}
-	rules, ok := asList(v)
+	rules, ok := pycompat.AsList(v)
 	if !ok || !truthy(v) {
 		rules = []any{}
 	}
@@ -264,16 +268,16 @@ func loadAutheliaRuleList() ([]any, error) {
 }
 
 // LoadSiteLogin is the editor's view of a site's sign-in.
-func LoadSiteLogin(eff *Map) siteLogin {
+func (deps *Deps) LoadSiteLogin(eff *pycompat.Map) siteLogin {
 	names := siteLoginNames(eff)
 	res := siteLogin{Names: names, Index: -1}
-	rules, err := loadAutheliaRuleList()
+	rules, err := deps.loadAutheliaRuleList()
 	if err != nil {
 		res.State = loginStateUnavailable
 	} else {
 		res = analyzeSiteLogin(rules, names)
 	}
-	res.CookieDomains, res.CookiesKnown = AutheliaCookieDomains()
+	res.CookieDomains, res.CookiesKnown = deps.AutheliaCookieDomains()
 	if res.CookiesKnown {
 		res.Uncovered = UncoveredNames(names, res.CookieDomains)
 	}
@@ -293,11 +297,11 @@ func parseSiteLoginRequest(v any) (*siteLoginRequest, string) {
 	if v == nil {
 		return nil, ""
 	}
-	m, ok := asMap(v)
+	m, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, "authelia_login must be an object"
 	}
-	req := &siteLoginRequest{Policy: strOrEmpty(m.Value("policy"))}
+	req := &siteLoginRequest{Policy: pycompat.StrOrEmpty(m.Value("policy"))}
 	if req.Policy != "one_factor" && req.Policy != "two_factor" {
 		return nil, "The Authelia sign-in level must be one_factor or two_factor"
 	}
@@ -309,7 +313,7 @@ func parseSiteLoginRequest(v any) (*siteLoginRequest, string) {
 			raw = append(raw, part)
 		}
 	default:
-		list, isList := asList(g)
+		list, isList := pycompat.AsList(g)
 		if !isList {
 			return nil, "Authelia groups must be a list of names"
 		}
@@ -337,7 +341,7 @@ func parseSiteLoginRequest(v any) (*siteLoginRequest, string) {
 	return req, ""
 }
 
-func buildSiteLoginRule(names []string, req siteLoginRequest) *Map {
+func buildSiteLoginRule(names []string, req siteLoginRequest) *pycompat.Map {
 	var domain any = names[0]
 	if len(names) > 1 {
 		list := make([]any, len(names))
@@ -346,7 +350,7 @@ func buildSiteLoginRule(names []string, req siteLoginRequest) *Map {
 		}
 		domain = list
 	}
-	rule := newMap("domain", domain, "policy", req.Policy)
+	rule := pycompat.NewMap("domain", domain, "policy", req.Policy)
 	if len(req.Groups) > 0 {
 		subj := make([]any, len(req.Groups))
 		for i, g := range req.Groups {
@@ -366,18 +370,18 @@ const (
 	loginRuleNoRestart = "The site's Authelia access rule was saved, but Authelia could not be restarted to load it; restart it on the Authelia settings page."
 )
 
-func saveAutheliaRulesAndRestart(op *Op, rules []any, done string) string {
-	if autheliaSaveRulesFromYAML == nil || autheliaConfigdRequest == nil {
+func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, rules []any, done string) string {
+	if deps.autheliaSaveRulesFromYAML == nil || deps.autheliaConfigdRequest == nil {
 		return "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable."
 	}
 	dumped, err := dumpYAML(rules)
 	if err != nil {
 		return "The site's Authelia access rule could not be changed: " + err.Error()
 	}
-	if ok, msg := autheliaSaveRulesFromYAML(op, dumped); !ok {
+	if ok, msg := deps.autheliaSaveRulesFromYAML(op, dumped); !ok {
 		return "The site's Authelia access rule could not be changed: " + msg
 	}
-	restart, err := autheliaConfigdRequest(newMap("action", "restart"))
+	restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart"))
 	if err != nil || !truthy(restart.Value("ok")) {
 		return loginRuleNoRestart
 	}
@@ -387,11 +391,11 @@ func saveAutheliaRulesAndRestart(op *Op, rules []any, done string) string {
 // EnsureSiteLoginRule gives the site the rule req asks for; with req nil it
 // keeps a rule the site already has and otherwise adds one_factor for every
 // user. A managed rule is never touched. "" means nothing had to change.
-func EnsureSiteLoginRule(op *Op, names []string, req *siteLoginRequest) string {
+func (deps *Deps) EnsureSiteLoginRule(op *Op, names []string, req *siteLoginRequest) string {
 	if len(names) == 0 {
 		return ""
 	}
-	rules, err := loadAutheliaRuleList()
+	rules, err := deps.loadAutheliaRuleList()
 	if err != nil {
 		return "The site's Authelia access rule could not be read: " + err.Error()
 	}
@@ -408,24 +412,24 @@ func EnsureSiteLoginRule(op *Op, names []string, req *siteLoginRequest) string {
 		}
 		rules = append([]any{}, rules...)
 		rules[state.Index] = buildSiteLoginRule(names, *req)
-		return saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
+		return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
 	default:
 		want := siteLoginRequest{Policy: "one_factor"}
 		if req != nil {
 			want = *req
 		}
 		rules = append(append([]any{}, rules...), buildSiteLoginRule(names, want))
-		return saveAutheliaRulesAndRestart(op, rules, loginRuleAdded)
+		return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleAdded)
 	}
 }
 
 // RemoveSiteLoginRule drops the site's rule when it is of the editor's own
 // shape; a rule edited into anything else stays.
-func RemoveSiteLoginRule(op *Op, names []string) string {
+func (deps *Deps) RemoveSiteLoginRule(op *Op, names []string) string {
 	if len(names) == 0 {
 		return ""
 	}
-	rules, err := loadAutheliaRuleList()
+	rules, err := deps.loadAutheliaRuleList()
 	if err != nil {
 		return "The site's Authelia access rule could not be read: " + err.Error()
 	}
@@ -434,7 +438,7 @@ func RemoveSiteLoginRule(op *Op, names []string) string {
 		return ""
 	}
 	rules = append(append([]any{}, rules[:state.Index]...), rules[state.Index+1:]...)
-	return saveAutheliaRulesAndRestart(op, rules, loginRuleRemoved)
+	return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleRemoved)
 }
 
 // loginRefusal is the save's answer when Authelia would be turned on for a
@@ -443,11 +447,11 @@ func RemoveSiteLoginRule(op *Op, names []string) string {
 // be held hostage by it); the editor and the site list say what is wrong.
 const loginUncoveredError = "Authelia cannot protect this site: its sign-in covers only the domains in the Authelia settings, and at least one of the site's names is outside them. Turn Authelia off for this site, or serve it under a domain Authelia covers."
 
-func loginRefusal(before, after *Map) string {
+func (deps *Deps) loginRefusal(before, after *pycompat.Map) string {
 	if !siteLoginApplies(after) {
 		return ""
 	}
-	cookies, known := AutheliaCookieDomains()
+	cookies, known := deps.AutheliaCookieDomains()
 	if !known {
 		return ""
 	}
@@ -465,19 +469,19 @@ func loginRefusal(before, after *Map) string {
 // before and after are the site's effective settings (before nil for a new
 // site), req the editor's authelia_login. The result is a sentence for the
 // answer's detail, "" when no rule changed.
-func SyncSiteLoginAfterSave(op *Op, before, after *Map, req *siteLoginRequest) string {
+func (deps *Deps) SyncSiteLoginAfterSave(op *Op, before, after *pycompat.Map, req *siteLoginRequest) string {
 	wasOn, isOn := siteLoginApplies(before), siteLoginApplies(after)
 	switch {
 	case !wasOn && !isOn:
 		return ""
 	case !isOn:
-		return RemoveSiteLoginRule(op, siteLoginNames(before))
+		return deps.RemoveSiteLoginRule(op, siteLoginNames(before))
 	}
 	oldNames, newNames := siteLoginNames(before), siteLoginNames(after)
 	if wasOn && !sameNameSet(oldNames, newNames) {
 		// Renamed: carry the site's own rule over to the new names where it
 		// stands, keeping its level and groups unless the editor sent others.
-		rules, err := loadAutheliaRuleList()
+		rules, err := deps.loadAutheliaRuleList()
 		if err != nil {
 			return "The site's Authelia access rule could not be read: " + err.Error()
 		}
@@ -488,10 +492,10 @@ func SyncSiteLoginAfterSave(op *Op, before, after *Map, req *siteLoginRequest) s
 			}
 			rules = append([]any{}, rules...)
 			rules[old.Index] = buildSiteLoginRule(newNames, want)
-			return saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
+			return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
 		}
 	}
-	return EnsureSiteLoginRule(op, newNames, req)
+	return deps.EnsureSiteLoginRule(op, newNames, req)
 }
 
 // siteLoginView is what templates get.
@@ -521,30 +525,30 @@ func (s siteLogin) view(mailRelay bool, knownGroups []any) map[string]any {
 
 // autheliaMailRelay: Authelia sends mail out (relay mode), rather than
 // writing it to a file nobody reads.
-func autheliaMailRelay() bool {
-	settings, err := loadMailSettings()
+func (deps *Deps) autheliaMailRelay() bool {
+	settings, err := deps.loadMailSettings()
 	if err != nil {
 		return false
 	}
-	return strOrEmpty(getNested(settings, "settings", "mode")) == "relay"
+	return pycompat.StrOrEmpty(getNested(settings, "settings", "mode")) == "relay"
 }
 
 // EffectiveSiteSettings is a site merged over site_defaults, as the editor
 // and HAProxy see it.
-func EffectiveSiteSettings(site *Map) (*Map, error) {
-	cv, err := loadYAML(ConfigYAML)
+func (deps *Deps) EffectiveSiteSettings(site *pycompat.Map) (*pycompat.Map, error) {
+	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return nil, err
 	}
-	defaults, ok := asMap(orValue(cv.Value("site_defaults"), pyyaml.NewMap()))
+	defaults, ok := pycompat.AsMap(pycompat.OrValue(cv.Value("site_defaults"), pyyaml.NewMap()))
 	if !ok {
 		defaults = pyyaml.NewMap()
 	}
-	effV, err := jinja.CombineFilter(nil, defaults, []any{site}, newMap("recursive", true))
+	effV, err := jinja.CombineFilter(nil, defaults, []any{site}, pycompat.NewMap("recursive", true))
 	if err != nil {
 		return nil, err
 	}
-	eff, ok := effV.(*Map)
+	eff, ok := effV.(*pycompat.Map)
 	if !ok {
 		return nil, &ValueError{Msg: "the site's effective settings are not a mapping"}
 	}
@@ -558,12 +562,12 @@ func loginNoteOK(note string) bool {
 
 // siteLoginForEditor is the editor's sign-in block: the rule, the cookie
 // domains, whether mail goes out, and the groups Authelia knows.
-func siteLoginForEditor(eff *Map) map[string]any {
-	_, groups, _ := GetAutheliaUsers()
+func (deps *Deps) siteLoginForEditor(eff *pycompat.Map) map[string]any {
+	_, groups, _ := deps.GetAutheliaUsers()
 	if groups == nil {
 		groups = []any{}
 	}
-	return LoadSiteLogin(eff).view(autheliaMailRelay(), groups)
+	return deps.LoadSiteLogin(eff).view(deps.autheliaMailRelay(), groups)
 }
 
 // splitRuleDomains reads the access rules page's domain field: names
@@ -582,24 +586,24 @@ func splitRuleDomains(text string) []string {
 // visitors to Authelia but cannot let anyone in: login_issue is "uncovered"
 // (no session cookie domain covers it) or "no_rule" (no access rule names
 // it). configd is asked only when some site uses Authelia.
-func annotateSiteLoginIssues(items []any) {
+func (deps *Deps) annotateSiteLoginIssues(items []any) {
 	var rules []any
 	var rulesErr error
 	var cookies []string
 	var cookiesKnown, asked bool
 	for _, it := range items {
-		item, ok := asMap(it)
+		item, ok := pycompat.AsMap(it)
 		if !ok {
 			continue
 		}
-		eff, _ := asMap(item.Value("effective"))
+		eff, _ := pycompat.AsMap(item.Value("effective"))
 		if !siteLoginApplies(eff) {
 			continue
 		}
 		if !asked {
 			asked = true
-			rules, rulesErr = loadAutheliaRuleList()
-			cookies, cookiesKnown = AutheliaCookieDomains()
+			rules, rulesErr = deps.loadAutheliaRuleList()
+			cookies, cookiesKnown = deps.AutheliaCookieDomains()
 		}
 		names := siteLoginNames(eff)
 		switch {

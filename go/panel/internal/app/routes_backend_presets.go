@@ -3,6 +3,8 @@ package app
 // Port of routes_backend_presets.py.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,7 +16,7 @@ func (c *Ctx) FormList(name string) []string {
 	return c.R.PostForm[name]
 }
 
-func (c *Ctx) formPreset() *Map {
+func (c *Ctx) formPreset() *pycompat.Map {
 	hosts := c.FormList("server_host")
 	roles := c.FormList("server_role")
 	weights := c.FormList("server_weight")
@@ -34,9 +36,9 @@ func (c *Ctx) formPreset() *Map {
 		if i < len(notes) {
 			note = notes[i]
 		}
-		servers = append(servers, newMap("host", strings.TrimSpace(host), "role", role, "weight", weight, "note", note))
+		servers = append(servers, pycompat.NewMap("host", strings.TrimSpace(host), "role", role, "weight", weight, "note", note))
 	}
-	return newMap("name", c.FormStrip("name"), "servers", servers)
+	return pycompat.NewMap("name", c.FormStrip("name"), "servers", servers)
 }
 
 func (a *App) registerBackendPresetRoutes() {
@@ -44,10 +46,10 @@ func (a *App) registerBackendPresetRoutes() {
 		var errMsg, formPreset, originalName, revision any
 		op := c.op()
 		if c.R.Method == http.MethodPost {
-			action := strings.TrimSpace(orStr(orValue(c.FormStr("action"), "save")))
+			action := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("action"), "save")))
 			if action == "delete" {
 				name := c.FormStrip("name")
-				ok, msg := DeletePreset(op, name)
+				ok, msg := a.Deps.DeletePreset(op, name)
 				c.RecordRequest("backend_set.delete", AuditEntry{ObjectType: "backend_set", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				if ok {
 					c.Flash(msg, "success")
@@ -56,22 +58,22 @@ func (a *App) registerBackendPresetRoutes() {
 				errMsg = msg
 			} else {
 				orig := c.FormStrip("original_name")
-				originalName = noneIfEmpty(orig)
+				originalName = pycompat.NoneIfEmpty(orig)
 				rev := c.FormStrip("revision")
-				revision = noneIfEmpty(rev)
+				revision = pycompat.NoneIfEmpty(rev)
 				fp := c.formPreset()
 				formPreset = fp
-				ok, msg := SavePreset(op, fp, orig, rev)
+				ok, msg := a.Deps.SavePreset(op, fp, orig, rev)
 				summary := ""
 				if ok {
 					var parts []string
 					for _, s := range fp.Value("servers").([]any) {
-						sm := s.(*Map)
+						sm := s.(*pycompat.Map)
 						if pyStr(sm.Value("host")) != "" {
 							parts = append(parts, fmt.Sprintf("%s (%s)", pyStr(sm.Value("host")), pyStr(sm.Value("role"))))
 						}
 					}
-					summary = truncRunes(strings.Join(parts, ", "), 500)
+					summary = pycompat.TruncateRunes(strings.Join(parts, ", "), 500)
 				}
 				act := "backend_set.create"
 				if orig != "" {
@@ -85,29 +87,29 @@ func (a *App) registerBackendPresetRoutes() {
 				errMsg = msg
 			}
 		}
-		presets, err := loadPresets()
+		presets, err := a.Deps.loadPresets()
 		if err != nil {
 			return err
 		}
 		if c.R.Method == http.MethodGet {
 			orig := strings.TrimSpace(c.QueryStr("edit"))
-			originalName = noneIfEmpty(orig)
+			originalName = pycompat.NoneIfEmpty(orig)
 			if orig != "" {
 				if p := findPreset(presets, orig); p == nil {
-					errMsg = fmt.Sprintf("Backend set %s was not found", pyRepr(orig))
+					errMsg = fmt.Sprintf("Backend set %s was not found", pycompat.Repr(orig))
 					originalName = nil
 				} else {
 					formPreset = p
-					revision = EntryRevision(p)
+					revision = haproxy.EntryRevision(p)
 				}
 			}
 		}
-		used, err := PresetUsage(nil, nil, nil, presets, true)
+		used, err := a.Deps.PresetUsage(nil, nil, nil, presets, true)
 		if err != nil {
 			return err
 		}
 		if formPreset == nil {
-			formPreset = newMap("name", "", "servers", []any{})
+			formPreset = pycompat.NewMap("name", "", "servers", []any{})
 		}
 		presetList := make([]any, len(presets))
 		for i, p := range presets {

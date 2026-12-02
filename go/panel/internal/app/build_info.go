@@ -1,6 +1,8 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"os"
 	"time"
 
@@ -8,19 +10,19 @@ import (
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
-var buildInfoCache buildinfo.Cache
-
 // UpdatedRequest is updated_client.updated_request.
 func (a *App) UpdatedRequest(payload any, timeout time.Duration) (*pyyaml.Map, error) {
 	return JSONLineRequest(a.Cfg.UpdatedSocket, payload, "software-update", timeout, 64*1024, 4*1024*1024)
 }
 
-func RememberBadge(summary any) any            { return buildInfoCache.RememberBadge(summary) }
-func ForgetBadge()                             { buildInfoCache.ForgetBadge() }
-func ForgetHAProxyVersion()                    { buildInfoCache.ForgetHAProxyVersion() }
-func SyncHAProxyVersionFromStatus(result *Map) { buildInfoCache.SyncHAProxyVersionFromStatus(result) }
+func (deps *Deps) RememberBadge(summary any) any { return deps.buildInfoCache.RememberBadge(summary) }
+func (deps *Deps) ForgetBadge()                  { deps.buildInfoCache.ForgetBadge() }
+func (deps *Deps) ForgetHAProxyVersion()         { deps.buildInfoCache.ForgetHAProxyVersion() }
+func (deps *Deps) SyncHAProxyVersionFromStatus(result *pycompat.Map) {
+	deps.buildInfoCache.SyncHAProxyVersionFromStatus(result)
+}
 
-func (a *App) freshBadge() (any, any) { return buildInfoCache.FreshBadge(a.UpdatedRequest) }
+func (a *App) freshBadge() (any, any) { return a.Deps.buildInfoCache.FreshBadge(a.UpdatedRequest) }
 
 func (a *App) updatesBadge(c *Ctx) any {
 	if !c.Superadmin() {
@@ -32,8 +34,8 @@ func (a *App) updatesBadge(c *Ctx) any {
 
 func (a *App) buildFooter(_ *Ctx) any {
 	_, reported := a.freshBadge()
-	version := buildInfoCache.HAProxyVersion(func() any {
-		reply, err := HAProxyRuntimeCommand("show info", SOCKET, 2*time.Second)
+	version := a.Deps.buildInfoCache.HAProxyVersion(func() any {
+		reply, err := haproxy.HAProxyRuntimeCommand("show info", a.Deps.SOCKET, 2*time.Second)
 		if err != nil {
 			return nil
 		}

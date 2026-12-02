@@ -5,6 +5,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"regexp"
 	"sort"
 	"strings"
@@ -49,14 +50,14 @@ var (
 )
 
 // daemonResponse is _daemon_response.
-func (c *Ctx) daemonResponse(result *Map, accepted bool) error {
+func (c *Ctx) daemonResponse(result *pycompat.Map, accepted bool) error {
 	if truthy(result.Value("ok")) {
 		if accepted {
 			return c.JSON(202, result)
 		}
 		return c.JSON(200, result)
 	}
-	code := strOrEmpty(result.Value("error_code"))
+	code := pycompat.StrOrEmpty(result.Value("error_code"))
 	status := 502
 	switch {
 	case conflictCodes[code] || truthy(result.Value("conflict")):
@@ -70,13 +71,13 @@ func (c *Ctx) daemonResponse(result *Map, accepted bool) error {
 }
 
 // callDaemon is _call_daemon: one audit point for every action that changes the host.
-func (c *Ctx) callDaemon(payload *Map, accepted bool) (*Map, error) {
-	entry, audited := auditedActions[strOrEmpty(payload.Value("action"))]
+func (c *Ctx) callDaemon(payload *pycompat.Map, accepted bool) (*pycompat.Map, error) {
+	entry, audited := auditedActions[pycompat.StrOrEmpty(payload.Value("action"))]
 	result, err := c.App.UpdatedRequest(payload, 10*time.Second)
 	if err != nil {
 		if audited {
 			c.RecordRequest(entry.action, AuditEntry{ObjectType: "system", ObjectID: "updates", Result: auditResultFailure,
-				Detail: truncRunes(err.Error(), 500)})
+				Detail: pycompat.TruncateRunes(err.Error(), 500)})
 		}
 		return nil, c.apiJSON(503, api.Error{Error: err.Error()})
 	}
@@ -90,22 +91,22 @@ func (c *Ctx) callDaemon(payload *Map, accepted bool) (*Map, error) {
 		}
 		detail := ""
 		if !ok {
-			detail = truncRunes(strOrEmpty(result.Value("error")), 500)
+			detail = pycompat.TruncateRunes(pycompat.StrOrEmpty(result.Value("error")), 500)
 		}
-		c.RecordRequest(entry.action, AuditEntry{ObjectType: "system", ObjectID: pyStr(orValue(result.Value("job_id"), "updates")),
+		c.RecordRequest(entry.action, AuditEntry{ObjectType: "system", ObjectID: pyStr(pycompat.OrValue(result.Value("job_id"), "updates")),
 			Result: recordResult(ok), Summary: strings.Join(parts, ", "), Detail: detail})
 	}
 	return result, c.daemonResponse(result, accepted)
 }
 
-func (c *Ctx) daemon(payload *Map, accepted bool) error {
+func (c *Ctx) daemon(payload *pycompat.Map, accepted bool) error {
 	_, err := c.callDaemon(payload, accepted)
 	return err
 }
 
 // jsonPayloadFields is _json_payload: an object with exactly the allowed keys.
-func (c *Ctx) jsonPayloadFields(required []string, optional ...string) (*Map, error) {
-	payload, ok := asMap(c.SilentJSON())
+func (c *Ctx) jsonPayloadFields(required []string, optional ...string) (*pycompat.Map, error) {
+	payload, ok := pycompat.AsMap(c.SilentJSON())
 	if !ok {
 		return nil, Abort(400, "a JSON object is required")
 	}
@@ -120,7 +121,7 @@ func (c *Ctx) jsonPayloadFields(required []string, optional ...string) (*Map, er
 		}
 	})
 	for _, k := range required {
-		if !has(payload, k) {
+		if !pycompat.Has(payload, k) {
 			bad = true
 		}
 	}
@@ -131,7 +132,7 @@ func (c *Ctx) jsonPayloadFields(required []string, optional ...string) (*Map, er
 }
 
 func updIdentifier(v any, label string) (string, error) {
-	text := strings.ToLower(pyStripSpace(strOrEmpty(v)))
+	text := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(v)))
 	if !updIdentifierRe.MatchString(text) {
 		return "", Abort(400, "invalid "+label)
 	}
@@ -139,7 +140,7 @@ func updIdentifier(v any, label string) (string, error) {
 }
 
 func updBootID(v any) (string, error) {
-	text := strings.ToLower(pyStripSpace(strOrEmpty(v)))
+	text := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(v)))
 	if !updBootIDRe.MatchString(text) {
 		return "", Abort(400, "invalid boot id")
 	}
@@ -147,7 +148,7 @@ func updBootID(v any) (string, error) {
 }
 
 func (c *Ctx) updActor() (string, error) {
-	value := pyStripSpace(c.User())
+	value := pycompat.StripSpace(c.User())
 	if !updActorRe.MatchString(value) {
 		return "", Abort(403, "authenticated actor is unavailable")
 	}
@@ -159,7 +160,7 @@ func isIntNotBool(v any) (int64, bool) {
 	return n, ok
 }
 
-func channelOf(payload *Map, key string, allowed []string) (string, error) {
+func channelOf(payload *pycompat.Map, key string, allowed []string) (string, error) {
 	v, ok := payload.Value(key).(string)
 	if !ok || pick(allowed, v, "") == "" {
 		return "", Abort(400, key+" must be one of: "+strings.Join(allowed, ", "))
@@ -170,31 +171,31 @@ func channelOf(payload *Map, key string, allowed []string) (string, error) {
 // migrationConfigurationError is _migration_configuration_error: blocked is
 // true when the refusal has been answered and the view must stop.
 func (c *Ctx) migrationConfigurationError() (blocked bool, err error) {
-	state, serr := GetHAProxyConfigurationState(c.op())
+	state, serr := c.App.Deps.haproxyService().GetHAProxyConfigurationState(c.op())
 	if serr != nil {
-		return true, c.JSON(503, newMap("ok", false, "error", "HAProxy configuration state is unavailable",
+		return true, c.JSON(503, pycompat.NewMap("ok", false, "error", "HAProxy configuration state is unavailable",
 			"error_code", "configuration_state_unavailable"))
 	}
 	if state.Value("state") != "clean" {
-		return true, c.JSON(409, newMap("ok", false, "error", "Resolve pending HAProxy configuration changes before migration",
+		return true, c.JSON(409, pycompat.NewMap("ok", false, "error", "Resolve pending HAProxy configuration changes before migration",
 			"error_code", "configuration_not_clean"))
 	}
 	return false, nil
 }
 
-func withAction(action string, payload *Map) *Map {
-	out := newMap("action", action)
+func withAction(action string, payload *pycompat.Map) *pycompat.Map {
+	out := pycompat.NewMap("action", action)
 	if payload != nil {
 		payload.Each(func(k, v any) { out.Set(k, v) })
 	}
 	return out
 }
 
-func (c *Ctx) statusWithJob(action string, strict bool) (*Map, error) {
-	payload := newMap("action", action)
+func (c *Ctx) statusWithJob(action string, strict bool) (*pycompat.Map, error) {
+	payload := pycompat.NewMap("action", action)
 	raw, _ := c.queryOpt("job_id")
 	if strict {
-		raw = strings.ToLower(pyStripSpace(raw))
+		raw = strings.ToLower(pycompat.StripSpace(raw))
 	}
 	if raw != "" {
 		id, err := updIdentifier(raw, "job id")
@@ -216,10 +217,10 @@ func (a *App) registerUpdatesOps() {
 		result, err := c.callDaemon(payload, false)
 		// Every poll of the page keeps the navigation's dot in step with it.
 		if result != nil && truthy(result.Value("ok")) {
-			if summary, ok := asMap(result.Value("summary")); ok {
-				RememberBadge(summary)
+			if summary, ok := pycompat.AsMap(result.Value("summary")); ok {
+				a.Deps.RememberBadge(summary)
 			}
-			SyncHAProxyVersionFromStatus(result)
+			a.Deps.SyncHAProxyVersionFromStatus(result)
 		}
 		return err
 	})
@@ -230,12 +231,12 @@ func (a *App) registerUpdatesOps() {
 			if err != nil {
 				return err
 			}
-			command := newMap("action", action)
+			command := pycompat.NewMap("action", action)
 			for _, ch := range []struct {
 				key     string
 				allowed []string
 			}{{"release_channel", releaseChannels}, {"image_channel", imageChannels}, {"source_channel", sourceChannels}} {
-				if has(payload, ch.key) {
+				if pycompat.Has(payload, ch.key) {
 					v, err := channelOf(payload, ch.key, ch.allowed)
 					if err != nil {
 						return err
@@ -261,7 +262,7 @@ func (a *App) registerUpdatesOps() {
 		if !ok || !autoCheckHours[n] {
 			return Abort(400, "choose one of the offered check intervals")
 		}
-		return c.daemon(newMap("action", "set_settings", "auto_check_hours", n), false)
+		return c.daemon(pycompat.NewMap("action", "set_settings", "auto_check_hours", n), false)
 	})
 
 	a.Handle("system_updates.save_auto_install", func(c *Ctx) error {
@@ -294,7 +295,7 @@ func (a *App) registerUpdatesOps() {
 		if start == end {
 			return Abort(400, "the window must not start and end at the same hour")
 		}
-		req := newMap("action", "set_auto_install", "enabled", enabled, "start", start, "end", end)
+		req := pycompat.NewMap("action", "set_auto_install", "enabled", enabled, "start", start, "end", end)
 		for _, k := range []string{"os", "unified", "runtime"} {
 			if v, found := payload.Get(k); found {
 				req.Set(k, v)
@@ -340,19 +341,19 @@ func (a *App) registerUpdatesOps() {
 		}
 		sort.Strings(sensitive)
 		if len(sensitive) > 0 {
-			state, err := GetHAProxyConfigurationState(c.op())
+			state, err := a.Deps.haproxyService().GetHAProxyConfigurationState(c.op())
 			if err != nil {
-				return c.JSON(503, newMap("ok", false, "error", "HAProxy configuration state is unavailable; source and host-service updates are blocked",
+				return c.JSON(503, pycompat.NewMap("ok", false, "error", "HAProxy configuration state is unavailable; source and host-service updates are blocked",
 					"error_code", "configuration_state_unavailable"))
 			}
-			st := pyStr(orValue(state.Value("state"), "unknown"))
+			st := pyStr(pycompat.OrValue(state.Value("state"), "unknown"))
 			if st != "clean" {
-				return c.JSON(409, newMap("ok", false, "error", "Resolve pending HAProxy configuration changes before updating source or host services",
-					"error_code", "configuration_not_clean", "configuration_state", st, "blocked_components", strList(sensitive...)))
+				return c.JSON(409, pycompat.NewMap("ok", false, "error", "Resolve pending HAProxy configuration changes before updating source or host services",
+					"error_code", "configuration_not_clean", "configuration_state", st, "blocked_components", pycompat.StrList(sensitive...)))
 			}
 		}
 		if seen["haproxy"] || seen["all"] {
-			ForgetHAProxyVersion()
+			a.Deps.ForgetHAProxyVersion()
 		}
 		command, err := apiObject(api.UpdateApply{Action: "start_apply", PlanID: planID, Components: components, Confirmation: "UPDATE"})
 		if err != nil {
@@ -373,8 +374,8 @@ func (a *App) registerUpdatesOps() {
 		if blocked, err := c.migrationConfigurationError(); blocked {
 			return err
 		}
-		ForgetHAProxyVersion()
-		return c.daemon(newMap("action", "start_haproxy_transition", "target_branch", target, "confirmed", true), true)
+		a.Deps.ForgetHAProxyVersion()
+		return c.daemon(pycompat.NewMap("action", "start_haproxy_transition", "target_branch", target, "confirmed", true), true)
 	})
 	a.Handle("system_updates.prepare_haproxy_migration", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"target_branch"})
@@ -388,7 +389,7 @@ func (a *App) registerUpdatesOps() {
 		if blocked, err := c.migrationConfigurationError(); blocked {
 			return err
 		}
-		return c.daemon(newMap("action", "prepare_haproxy_migration", "target_branch", target), true)
+		return c.daemon(pycompat.NewMap("action", "prepare_haproxy_migration", "target_branch", target), true)
 	})
 	a.Handle("system_updates.apply_haproxy_migration", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"plan_id", "confirmation"})
@@ -406,8 +407,8 @@ func (a *App) registerUpdatesOps() {
 		if blocked, err := c.migrationConfigurationError(); blocked {
 			return err
 		}
-		ForgetHAProxyVersion()
-		return c.daemon(newMap("action", "apply_haproxy_migration", "plan_id", planID, "confirmation", confirmation), true)
+		a.Deps.ForgetHAProxyVersion()
+		return c.daemon(pycompat.NewMap("action", "apply_haproxy_migration", "plan_id", planID, "confirmation", confirmation), true)
 	})
 	a.Handle("system_updates.reboot", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"confirmation", "expected_boot_id"})
@@ -425,7 +426,7 @@ func (a *App) registerUpdatesOps() {
 		if err != nil {
 			return err
 		}
-		return c.daemon(newMap("action", "reboot", "confirmation", "REBOOT", "expected_boot_id", boot, "actor", actor), false)
+		return c.daemon(pycompat.NewMap("action", "reboot", "confirmation", "REBOOT", "expected_boot_id", boot, "actor", actor), false)
 	})
 	a.Handle("system_updates.cancel_reboot", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"expected_boot_id"})
@@ -440,7 +441,7 @@ func (a *App) registerUpdatesOps() {
 		if err != nil {
 			return err
 		}
-		return c.daemon(newMap("action", "cancel_reboot", "expected_boot_id", boot, "actor", actor), false)
+		return c.daemon(pycompat.NewMap("action", "cancel_reboot", "expected_boot_id", boot, "actor", actor), false)
 	})
 
 	// ---- OS security ----
@@ -469,7 +470,7 @@ func (a *App) registerUpdatesOps() {
 					return err
 				}
 			}
-			command := newMap("action", action)
+			command := pycompat.NewMap("action", action)
 			if confirm != "" {
 				command.Set("confirmation", confirm)
 			}
@@ -531,7 +532,7 @@ func (a *App) registerUpdatesOps() {
 				return err
 			}
 		}
-		command := newMap("action", "set_auto_reboot", "enabled", enabled, "time", tm)
+		command := pycompat.NewMap("action", "set_auto_reboot", "enabled", enabled, "time", tm)
 		if found {
 			command.Set("allow_service_reboot", allow)
 		}
@@ -594,12 +595,12 @@ func (a *App) registerUpdatesOps() {
 		return c.daemon(withAction("ssh_protection_connection", payload), false)
 	})
 	a.Handle("ssh_security.unblock_history", func(c *Ctx) error {
-		history := Audit().Query(AuditQuery{Action: "ssh.unban", Result: auditResultSuccess, Limit: 25})
+		history := a.Deps.Audit().Query(AuditQuery{Action: "ssh.unban", Result: auditResultSuccess, Limit: 25})
 		events := []any{}
 		for _, row := range listOf(history, "events") {
-			events = append(events, newMap("ts", get(row, "ts"), "actor", get(row, "actor"), "summary", get(row, "summary")))
+			events = append(events, pycompat.NewMap("ts", pycompat.Get(row, "ts"), "actor", pycompat.Get(row, "actor"), "summary", pycompat.Get(row, "summary")))
 		}
-		return c.JSON(200, newMap("ok", true, "available", history.Value("available"), "events", events))
+		return c.JSON(200, pycompat.NewMap("ok", true, "available", history.Value("available"), "events", events))
 	})
 	a.Handle("ssh_security.monitoring", func(c *Ctx) error {
 		payload, err := c.jsonPayloadFields([]string{"enabled"})

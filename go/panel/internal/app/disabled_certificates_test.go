@@ -1,6 +1,8 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,24 +21,24 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 		save        func() (bool, string)
 	}{
 		{"created", "", func() (bool, string) {
-			return AddSiteMinimal(NewOp(), taken, taken, "192.0.2.1", int64(80), newMap("alt_names", strList(alias)))
+			return testDeps.AddSiteMinimal(testDeps.NewOp(), taken, taken, "192.0.2.1", int64(80), pycompat.NewMap("alt_names", pycompat.StrList(alias)))
 		}},
 		{"restored from the trash", "", func() (bool, string) {
-			ok, msg, _ := RestoreSite(NewOp(), newMap("name", taken, "domain", taken, "alt_names", strList(alias),
+			ok, msg, _ := testDeps.RestoreSite(testDeps.NewOp(), pycompat.NewMap("name", taken, "domain", taken, "alt_names", pycompat.StrList(alias),
 				"backend_ip", "192.0.2.1", "backend_port", int64(80), "paused", true), nil)
 			return ok, msg
 		}},
 		{"renamed in the raw entry", existing("old.example.test"), func() (bool, string) {
-			return SaveSiteRaw(NewOp(), "site", newMap("name", "site", "domain", taken, "alt_names", strList(alias),
+			return testDeps.SaveSiteRaw(testDeps.NewOp(), "site", pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
 				"backend_ip", "192.0.2.1", "backend_port", int64(80)))
 		}},
 		{"renamed in the editor", existing("old.example.test"), func() (bool, string) {
-			_, raw, _, err := SiteRawAndEffective("site")
+			_, raw, _, err := testDeps.SiteRawAndEffective("site")
 			if err != nil {
 				return false, err.Error()
 			}
-			ok, msg, err := SaveSiteFromJSON(NewOp(), newMap("name", "site", "domain", taken, "alt_names", strList(alias),
-				"backend_ip", "192.0.2.1", "backend_port", int64(80)), "site", EntryRevision(raw))
+			ok, msg, err := testDeps.SaveSiteFromJSON(testDeps.NewOp(), pycompat.NewMap("name", "site", "domain", taken, "alt_names", pycompat.StrList(alias),
+				"backend_ip", "192.0.2.1", "backend_port", int64(80)), "site", haproxy.EntryRevision(raw))
 			if err != nil {
 				return false, err.Error()
 			}
@@ -45,11 +47,13 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			base, cfg, web, tcp, udp := BaseDir, ConfigYAML, WebsitesYAML, TCPYAML, UDPYAML
-			t.Cleanup(func() { BaseDir, ConfigYAML, WebsitesYAML, TCPYAML, UDPYAML = base, cfg, web, tcp, udp })
+			base, cfg, web, tcp, udp := testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML, testDeps.TCPYAML, testDeps.UDPYAML
+			t.Cleanup(func() {
+				testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML, testDeps.TCPYAML, testDeps.UDPYAML = base, cfg, web, tcp, udp
+			})
 			config := filepath.Join(dir, "config")
-			BaseDir, ConfigYAML, WebsitesYAML = dir, filepath.Join(config, "vars.yml"), filepath.Join(config, "websites.yml")
-			TCPYAML, UDPYAML = filepath.Join(config, "tcp.yml"), filepath.Join(config, "udp.yml")
+			testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML = dir, filepath.Join(config, "vars.yml"), filepath.Join(config, "websites.yml")
+			testDeps.TCPYAML, testDeps.UDPYAML = filepath.Join(config, "tcp.yml"), filepath.Join(config, "udp.yml")
 			if err := os.MkdirAll(config, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -58,8 +62,8 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 				sites = "sites:\n" + tc.sites
 			}
 			for path, text := range map[string]string{
-				ConfigYAML:   "root_domain: example.test\nsite_defaults: {}\n",
-				WebsitesYAML: sites + "disabled_site_certificates: [" + taken + ", " + alias + ", " + other + "]\n",
+				testDeps.ConfigYAML:   "root_domain: example.test\nsite_defaults: {}\n",
+				testDeps.WebsitesYAML: sites + "disabled_site_certificates: [" + taken + ", " + alias + ", " + other + "]\n",
 			} {
 				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 					t.Fatal(err)
@@ -68,11 +72,11 @@ func TestASiteTakingANameAgainEndsItsDisabledCertificate(t *testing.T) {
 			if ok, msg := tc.save(); !ok {
 				t.Fatal(msg)
 			}
-			data, err := loadYAML(WebsitesYAML)
+			data, err := haproxy.LoadYAML(testDeps.WebsitesYAML)
 			if err != nil {
 				t.Fatal(err)
 			}
-			left, _ := asList(data.Value(disabledSiteCertificatesKey))
+			left, _ := pycompat.AsList(data.Value(disabledSiteCertificatesKey))
 			if len(left) != 1 || left[0] != other {
 				t.Fatalf("the list should keep only the site that is still deleted: %v", left)
 			}

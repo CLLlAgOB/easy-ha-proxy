@@ -3,6 +3,9 @@ package app
 // Port of routes_haproxy_config.py: the site editor page and certificate issue.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
 	"net/http"
@@ -18,21 +21,21 @@ var (
 )
 
 // mergeSiteFromEditForm is merge_site_from_edit_form.
-func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
+func mergeSiteFromEditForm(c *Ctx, name string, existing *pycompat.Map) (*pycompat.Map, string) {
 	domain := c.FormStrip("domain")
 	backendIP := c.FormStrip("backend_ip")
 	portStr := c.FormStrip("backend_port")
 	if domain == "" || backendIP == "" || portStr == "" {
 		return nil, "The domain, backend_ip, and backend_port fields are required"
 	}
-	port, err := parsePyIntString(portStr)
+	port, err := pycompat.ParseInt(portStr)
 	if err != nil {
 		return nil, "backend_port must be a number"
 	}
 	if port < 1 || port > 65535 {
 		return nil, "backend_port must be between 1 and 65535"
 	}
-	site := copyMap(existing)
+	site := pycompat.CopyMap(existing)
 	site.Set("name", name)
 	site.Set("domain", domain)
 	site.Set("backend_ip", backendIP)
@@ -40,7 +43,7 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 	inForm := func(k string) bool { _, ok := c.Form(k); return ok }
 	lines := func(k string) []any {
 		var out []any
-		for _, l := range pySplitlines(c.FormStr(k)) {
+		for _, l := range pycompat.SplitLines(c.FormStr(k)) {
 			if strings.TrimSpace(l) != "" {
 				out = append(out, strings.TrimSpace(l))
 			}
@@ -129,7 +132,7 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 			site.Delete(f)
 			continue
 		}
-		n, err := parsePyIntString(v)
+		n, err := pycompat.ParseInt(v)
 		if err != nil {
 			return nil, f + " must be a number"
 		}
@@ -149,18 +152,18 @@ func mergeSiteFromEditForm(c *Ctx, name string, existing *Map) (*Map, string) {
 }
 
 // availableDNSProfiles is _available_dns_profiles.
-func availableDNSProfiles() []any {
-	data, err := daemonClients().CertdDNS("dns-providers", newMap())
+func (deps *Deps) availableDNSProfiles() []any {
+	data, err := deps.clients.CertdDNS("dns-providers", pycompat.NewMap())
 	if err != nil {
 		return []any{}
 	}
-	profiles, ok := asList(data.Value("profiles"))
+	profiles, ok := pycompat.AsList(data.Value("profiles"))
 	if !ok {
 		return []any{}
 	}
 	out := []any{}
 	for _, p := range profiles {
-		if m, ok := asMap(p); ok && truthy(m.Value("name")) {
+		if m, ok := pycompat.AsMap(p); ok && truthy(m.Value("name")) {
 			out = append(out, m)
 		}
 	}
@@ -171,7 +174,7 @@ func (a *App) registerSiteEdit() {
 	a.Handle("routes.haproxy_site_edit", func(c *Ctx) error {
 		name := c.Args["name"]
 		var errMsg, message any
-		defaults, raw, eff, err := SiteRawAndEffective(name)
+		defaults, raw, eff, err := a.Deps.SiteRawAndEffective(name)
 		if err != nil {
 			return err
 		}
@@ -192,7 +195,7 @@ func (a *App) registerSiteEdit() {
 			}
 			switch action {
 			case "delete":
-				ok, msg := DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
+				ok, msg := a.Deps.DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 				c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				if ok {
 					c.Flash(msg, "message")
@@ -207,15 +210,15 @@ func (a *App) registerSiteEdit() {
 				if err != nil {
 					return err
 				}
-				var newSite *Map
+				var newSite *pycompat.Map
 				var ok bool
 				var msg string
 				var abortErr error
-				var beforeEff *Map
+				var beforeEff *pycompat.Map
 				var loginReq *siteLoginRequest
 				if _, has := c.Form("authelia_policy"); has {
 					var lerr string
-					loginReq, lerr = parseSiteLoginRequest(newMap("policy", c.FormStrip("authelia_policy"), "groups", c.FormStr("authelia_groups")))
+					loginReq, lerr = parseSiteLoginRequest(pycompat.NewMap("policy", c.FormStrip("authelia_policy"), "groups", c.FormStr("authelia_groups")))
 					if lerr != "" {
 						errMsg = lerr
 					}
@@ -225,7 +228,7 @@ func (a *App) registerSiteEdit() {
 					if errMsg != nil {
 						return
 					}
-					defaults, raw, eff, err = SiteRawAndEffective(name)
+					defaults, raw, eff, err = a.Deps.SiteRawAndEffective(name)
 					if err != nil {
 						abortErr = err
 						return
@@ -234,7 +237,7 @@ func (a *App) registerSiteEdit() {
 						abortErr = Abort(404, "")
 						return
 					}
-					if serr := CheckEntryRevision(raw, c.FormStr("revision"), "This site"); serr != nil {
+					if serr := haproxy.CheckEntryRevision(raw, c.FormStr("revision"), "This site"); serr != nil {
 						errMsg = serr.Error()
 						return
 					}
@@ -245,20 +248,20 @@ func (a *App) registerSiteEdit() {
 						return
 					}
 					beforeEff = eff
-					afterEff, err := EffectiveSiteSettings(newSite)
+					afterEff, err := a.Deps.EffectiveSiteSettings(newSite)
 					if err != nil {
 						abortErr = err
 						return
 					}
-					if refusal := loginRefusal(beforeEff, afterEff); refusal != "" {
+					if refusal := a.Deps.loginRefusal(beforeEff, afterEff); refusal != "" {
 						errMsg = refusal
 						return
 					}
-					ok, msg = saveSiteRaw(op, name, newSite)
+					ok, msg = a.Deps.saveSiteRaw(op, name, newSite)
 				}()
 				if abortErr == nil && errMsg == nil && ok {
-					if _, _, savedEff, err := SiteRawAndEffective(name); err == nil && savedEff != nil {
-						if note := SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq); note != "" {
+					if _, _, savedEff, err := a.Deps.SiteRawAndEffective(name); err == nil && savedEff != nil {
+						if note := a.Deps.SyncSiteLoginAfterSave(op, beforeEff, savedEff, loginReq); note != "" {
 							msg += " " + note
 						}
 					}
@@ -267,8 +270,8 @@ func (a *App) registerSiteEdit() {
 					return abortErr
 				}
 				if errMsg == nil {
-					if ok && !pyEqual(raw.Value("cert_renewal_paused"), newSite.Value("cert_renewal_paused")) {
-						SyncRenewalPauses()
+					if ok && !validation.PyEqual(raw.Value("cert_renewal_paused"), newSite.Value("cert_renewal_paused")) {
+						a.Deps.SyncRenewalPauses()
 					}
 					summary := ""
 					if ok {
@@ -277,7 +280,7 @@ func (a *App) registerSiteEdit() {
 					c.RecordRequest("site.update", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg + " JavaScript was unavailable, so only the fields this form carries were saved; the backend servers, certificate source, key types and error-exclusion rules were kept as they were."
-						if defaults, raw, eff, err = SiteRawAndEffective(name); err != nil {
+						if defaults, raw, eff, err = a.Deps.SiteRawAndEffective(name); err != nil {
 							return err
 						}
 					} else {
@@ -286,37 +289,37 @@ func (a *App) registerSiteEdit() {
 				}
 			}
 		}
-		certData := daemonClients().CertdListAll()
-		authorities, _ := asMap(orValue(certData.Value("certificate_authorities"), newMap()))
+		certData := a.Deps.clients.CertdListAll()
+		authorities, _ := pycompat.AsMap(pycompat.OrValue(certData.Value("certificate_authorities"), pycompat.NewMap()))
 		if authorities == nil {
-			authorities = newMap()
+			authorities = pycompat.NewMap()
 		}
 		return c.Render("haproxy_site_edit.html", map[string]any{
 			"site": raw, "eff": eff, "site_defaults": defaults, "error": errMsg, "message": message,
-			"original_name": name, "site_revision": EntryRevision(raw), "is_new": false,
-			"internal_ca": authorities.Value("internal"), "external_cas": orValue(authorities.Value("external"), []any{}),
-			"dns_profiles": availableDNSProfiles(), "geoip_country_codes": strList(ConfiguredGeoIPCountries()...),
-			"site_login": siteLoginForEditor(eff),
+			"original_name": name, "site_revision": haproxy.EntryRevision(raw), "is_new": false,
+			"internal_ca": authorities.Value("internal"), "external_cas": pycompat.OrValue(authorities.Value("external"), []any{}),
+			"dns_profiles": a.Deps.availableDNSProfiles(), "geoip_country_codes": pycompat.StrList(a.Deps.ConfiguredGeoIPCountries()...),
+			"site_login": a.Deps.siteLoginForEditor(eff),
 		})
 	})
 	a.Handle("routes.haproxy_site_issue_cert", func(c *Ctx) error {
 		name := c.Args["name"]
-		res, err := func() (*Map, error) {
-			_, raw, eff, err := SiteRawAndEffective(name)
+		res, err := func() (*pycompat.Map, error) {
+			_, raw, eff, err := a.Deps.SiteRawAndEffective(name)
 			if err != nil {
 				return nil, err
 			}
 			if raw == nil {
-				return newMap("ok", false, "status", "ERROR", "message", fmt.Sprintf("Site %s not found", pyRepr(name))), nil
+				return pycompat.NewMap("ok", false, "status", "ERROR", "message", fmt.Sprintf("Site %s not found", pycompat.Repr(name))), nil
 			}
-			domain := orValue(eff.Value("domain"), eff.Value("name"))
+			domain := pycompat.OrValue(eff.Value("domain"), eff.Value("name"))
 			if !truthy(domain) {
-				return newMap("ok", false, "status", "ERROR", "message", "The site has no domain"), nil
+				return pycompat.NewMap("ok", false, "status", "ERROR", "message", "The site has no domain"), nil
 			}
-			alts, _ := asList(orValue(eff.Value("alt_names"), []any{}))
-			keyTypes := orValue(eff.Value("key_types"), []any{})
+			alts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("alt_names"), []any{}))
+			keyTypes := pycompat.OrValue(eff.Value("key_types"), []any{})
 			payload := c.silentJSONMap()
-			requested := strings.ToLower(orStr(get(payload, "source")))
+			requested := strings.ToLower(pycompat.OrStr(pycompat.Get(payload, "source")))
 			source := any(requested)
 			if requested == "" {
 				source = raw.Value("certificate_source")
@@ -331,17 +334,17 @@ func (a *App) registerSiteEdit() {
 					source = "letsencrypt"
 				}
 			}
-			var rawRes *Map
+			var rawRes *pycompat.Map
 			switch source {
 			case "external":
-				rawRes = newMap("ok", false, "error", "External CA certificates must be uploaded with their private key.")
+				rawRes = pycompat.NewMap("ok", false, "error", "External CA certificates must be uploaded with their private key.")
 			case "internal":
-				rawRes = daemonClients().CertdIssueInternal(pyStr(domain), alts)
+				rawRes = a.Deps.clients.CertdIssueInternal(pyStr(domain), alts)
 			default:
-				certAlts, _ := asList(orValue(eff.Value("cert_alt_names"), []any{}))
-				rawRes = daemonClients().CertdIssue(pyStr(domain), append(append([]any{}, alts...), certAlts...), keyTypes, strOrEmpty(eff.Value("dns_profile")), nil)
+				certAlts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("cert_alt_names"), []any{}))
+				rawRes = a.Deps.clients.CertdIssue(pyStr(domain), append(append([]any{}, alts...), certAlts...), keyTypes, pycompat.StrOrEmpty(eff.Value("dns_profile")), nil)
 			}
-			res := copyMap(rawRes)
+			res := pycompat.CopyMap(rawRes)
 			if _, has := res.Get("source"); !has {
 				res.Set("source", source)
 			}
@@ -355,7 +358,7 @@ func (a *App) registerSiteEdit() {
 				res.Set("status", "UNKNOWN")
 			}
 			if !truthy(res.Value("message")) {
-				msg := orValue(res.Value("error"), res.Value("details"), res.Value("detail"), res.Value("stderr"), res.Value("stdout"))
+				msg := pycompat.OrValue(res.Value("error"), res.Value("details"), res.Value("detail"), res.Value("stderr"), res.Value("stdout"))
 				if truthy(msg) {
 					res.Set("message", pyStr(msg))
 				} else {
@@ -371,12 +374,12 @@ func (a *App) registerSiteEdit() {
 				summary += ", profile: " + pyStr(eff.Value("dns_profile"))
 			}
 			ok := truthy(res.Value("ok"))
-			c.RecordRequest("certificate.issue", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, strOrEmpty(res.Value("message")))})
+			c.RecordRequest("certificate.issue", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, pycompat.StrOrEmpty(res.Value("message")))})
 			return res, nil
 		}()
 		if err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
-			return c.JSON(500, newMap("ok", false, "status", "ERROR", "message", "Certificate issuance error: "+err.Error()))
+			return c.JSON(500, pycompat.NewMap("ok", false, "status", "ERROR", "message", "Certificate issuance error: "+err.Error()))
 		}
 		return c.JSON(200, res)
 	})

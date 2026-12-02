@@ -16,6 +16,9 @@ package app
 
 import (
 	"context"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"net"
 	"regexp"
 	"sort"
@@ -36,8 +39,8 @@ type signInDomain struct {
 	DNSProfile        string
 }
 
-func (d signInDomain) entry() *Map {
-	m := newMap("domain", d.Domain, "portal", d.Portal)
+func (d signInDomain) entry() *pycompat.Map {
+	m := pycompat.NewMap("domain", d.Domain, "portal", d.Portal)
 	if d.CertificateSource != "" {
 		m.Set("certificate_source", d.CertificateSource)
 	}
@@ -47,21 +50,21 @@ func (d signInDomain) entry() *Map {
 	return m
 }
 
-func (d signInDomain) cookie() *Map {
-	return newMap("domain", d.Domain, "authelia_url", "https://"+d.Portal,
+func (d signInDomain) cookie() *pycompat.Map {
+	return pycompat.NewMap("domain", d.Domain, "authelia_url", "https://"+d.Portal,
 		"default_redirection_url", "https://"+d.Portal+"/access_granted")
 }
 
-func signInDomainsFromVars(vars *Map) []signInDomain {
+func signInDomainsFromVars(vars *pycompat.Map) []signInDomain {
 	var out []signInDomain
-	list, _ := asList(vars.Value("authelia_extra_domains"))
+	list, _ := pycompat.AsList(vars.Value("authelia_extra_domains"))
 	for _, it := range list {
-		m, ok := asMap(it)
+		m, ok := pycompat.AsMap(it)
 		if !ok {
 			continue
 		}
-		d := signInDomain{Domain: strings.ToLower(strOrEmpty(m.Value("domain"))), Portal: strings.ToLower(strOrEmpty(m.Value("portal"))),
-			CertificateSource: strOrEmpty(m.Value("certificate_source")), DNSProfile: strOrEmpty(m.Value("dns_profile"))}
+		d := signInDomain{Domain: strings.ToLower(pycompat.StrOrEmpty(m.Value("domain"))), Portal: strings.ToLower(pycompat.StrOrEmpty(m.Value("portal"))),
+			CertificateSource: pycompat.StrOrEmpty(m.Value("certificate_source")), DNSProfile: pycompat.StrOrEmpty(m.Value("dns_profile"))}
 		if d.Domain != "" && d.Portal != "" {
 			out = append(out, d)
 		}
@@ -71,9 +74,9 @@ func signInDomainsFromVars(vars *Map) []signInDomain {
 
 // signInPortals are the portal names of the extra sign-in domains, which no
 // site may take; a variable for tests.
-var signInPortals = func() map[string]bool {
+func (deps *Deps) defaultSignInPortals() map[string]bool {
 	out := map[string]bool{}
-	vars, err := loadYAML(ConfigYAML)
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil || vars == nil {
 		return out
 	}
@@ -87,12 +90,12 @@ var signInPortals = func() map[string]bool {
 // is a sign-in portal ("" when none is).
 const signInPortalTaken = "This name is the Authelia sign-in portal of an extra sign-in domain, so no site can use it."
 
-func signInPortalConflict(site *Map) string {
+func (deps *Deps) signInPortalConflict(site *pycompat.Map) string {
 	if site.Value("paused") == true {
 		return ""
 	}
-	portals := signInPortals()
-	for n := range routingNames(site) {
+	portals := deps.signInPortals()
+	for n := range validation.RoutingNames(site) {
 		if portals[n] {
 			return signInPortalTaken
 		}
@@ -106,65 +109,65 @@ func domainsOverlap(a, b string) bool {
 }
 
 // liveCookies are Authelia's session cookies as configd reads them now.
-func liveCookies() ([]*Map, bool) {
-	resp := autheliaConfigView()
+func (deps *Deps) liveCookies() ([]*pycompat.Map, bool) {
+	resp := deps.autheliaConfigView()
 	if resp == nil || !truthy(resp.Value("ok")) {
 		return nil, false
 	}
-	list, ok := asList(getNested(resp.Value("config"), "session", "cookies"))
+	list, ok := pycompat.AsList(getNested(resp.Value("config"), "session", "cookies"))
 	if !ok {
 		return nil, false
 	}
-	var out []*Map
+	var out []*pycompat.Map
 	for _, it := range list {
-		if m, ok := asMap(it); ok {
-			out = append(out, copyMap(m))
+		if m, ok := pycompat.AsMap(it); ok {
+			out = append(out, pycompat.CopyMap(m))
 		}
 	}
 	return out, len(out) > 0
 }
 
-func cookieDomain(c *Map) string {
-	return strings.Trim(strings.ToLower(strings.TrimSpace(strOrEmpty(c.Value("domain")))), ".")
+func cookieDomain(c *pycompat.Map) string {
+	return strings.Trim(strings.ToLower(strings.TrimSpace(pycompat.StrOrEmpty(c.Value("domain")))), ".")
 }
 
 // cookieMatches: Authelia has the cookie this entry asks for.
-func cookieMatches(cookies []*Map, d signInDomain) bool {
+func cookieMatches(cookies []*pycompat.Map, d signInDomain) bool {
 	for _, c := range cookies {
 		if cookieDomain(c) == d.Domain {
-			return strings.TrimRight(strOrEmpty(c.Value("authelia_url")), "/") == "https://"+d.Portal
+			return strings.TrimRight(pycompat.StrOrEmpty(c.Value("authelia_url")), "/") == "https://"+d.Portal
 		}
 	}
 	return false
 }
 
 // autheliaSetCookies writes Authelia's session cookie list.
-var autheliaSetCookies = func(cookies []*Map) (bool, string) {
+func (deps *Deps) defaultAutheliaSetCookies(cookies []*pycompat.Map) (bool, string) {
 	list := make([]any, len(cookies))
 	for i, c := range cookies {
 		list[i] = c
 	}
-	resp := ConfigClient(newMap("action", "settings_update", "config", newMap("session", newMap("cookies", list))), 90*time.Second)
+	resp := deps.ConfigClient(pycompat.NewMap("action", "settings_update", "config", pycompat.NewMap("session", pycompat.NewMap("cookies", list))), 90*time.Second)
 	if !truthy(resp.Value("ok")) {
-		return false, pyStr(orValue(resp.Value("error"), "unknown error"))
+		return false, pyStr(pycompat.OrValue(resp.Value("error"), "unknown error"))
 	}
 	return true, ""
 }
 
 // isPortalRule: the rule this page adds for a portal, and nothing more.
-func isPortalRule(rule *Map, portal string) bool {
-	if rule == nil || rule.Len() != 3 || strOrEmpty(rule.Value("policy")) != "one_factor" {
+func isPortalRule(rule *pycompat.Map, portal string) bool {
+	if rule == nil || rule.Len() != 3 || pycompat.StrOrEmpty(rule.Value("policy")) != "one_factor" {
 		return false
 	}
 	names := ruleDomainList(rule)
 	if len(names) != 1 || names[0] != portal {
 		return false
 	}
-	res, ok := asList(rule.Value("resources"))
-	return ok && len(res) == 1 && strOrEmpty(res[0]) == signInPortalResource
+	res, ok := pycompat.AsList(rule.Value("resources"))
+	return ok && len(res) == 1 && pycompat.StrOrEmpty(res[0]) == signInPortalResource
 }
 
-func ruleNamesHost(rule *Map, host string) bool {
+func ruleNamesHost(rule *pycompat.Map, host string) bool {
 	for _, n := range ruleDomainList(rule) {
 		if n == host {
 			return true
@@ -201,13 +204,13 @@ const (
 	signInErrPortalSource = "The portal uses an external certificate: upload it on the certificates page."
 )
 
-func signInEffectiveSource(d signInDomain, vars *Map) string {
+func signInEffectiveSource(d signInDomain, vars *pycompat.Map) string {
 	if d.CertificateSource != "" {
 		return d.CertificateSource
 	}
-	sd, _ := asMap(vars.Value("site_defaults"))
+	sd, _ := pycompat.AsMap(vars.Value("site_defaults"))
 	if sd != nil {
-		if s := strOrEmpty(sd.Value("certificate_source")); s == "letsencrypt" || s == "internal" || s == "external" {
+		if s := pycompat.StrOrEmpty(sd.Value("certificate_source")); s == "letsencrypt" || s == "internal" || s == "external" {
 			return s
 		}
 		if le, has := sd.Get("le_managed"); has && !truthy(le) {
@@ -219,40 +222,40 @@ func signInEffectiveSource(d signInDomain, vars *Map) string {
 
 // issueSignInPortalCert issues the portal's certificate when it is missing
 // or expired (or an internal one is close to its end).
-var issueSignInPortalCert = func(d signInDomain, vars *Map, force bool) *Map {
+func (deps *Deps) defaultIssueSignInPortalCert(d signInDomain, vars *pycompat.Map, force bool) *pycompat.Map {
 	source := signInEffectiveSource(d, vars)
-	state := CertStatusForSite(newMap("domain", d.Portal)).Value("state")
+	state := deps.CertStatusForSite(pycompat.NewMap("domain", d.Portal)).Value("state")
 	if !force && state != "missing" && state != "expired" && !(source == "internal" && state == "warning") {
 		return nil
 	}
 	switch source {
 	case "internal":
-		return daemonClients().CertdIssueInternal(d.Portal, nil)
+		return deps.clients.CertdIssueInternal(d.Portal, nil)
 	case "letsencrypt":
-		return daemonClients().CertdIssue(d.Portal, nil, nil, d.DNSProfile, nil)
+		return deps.clients.CertdIssue(d.Portal, nil, nil, d.DNSProfile, nil)
 	}
-	return newMap("ok", false, "error", signInErrPortalSource)
+	return pycompat.NewMap("ok", false, "error", signInErrPortalSource)
 }
 
 // signInPortalCertsBeforeApply issues the portals' missing certificates
 // before an apply. A failure never stops the apply: a portal whose DNS is not
 // there yet must not hold every other change back; the settings page shows
 // the certificate's state.
-func signInPortalCertsBeforeApply() []any {
-	vars, err := loadYAML(ConfigYAML)
+func (deps *Deps) signInPortalCertsBeforeApply() []any {
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil || vars == nil || !autheliaOn(vars) {
 		return nil
 	}
 	var actions []any
 	for _, d := range signInDomainsFromVars(vars) {
-		if res := issueSignInPortalCert(d, vars, false); res != nil {
-			actions = append(actions, newMap("domain", d.Portal, "result", res, "blocking", false))
+		if res := deps.issueSignInPortalCert(d, vars, false); res != nil {
+			actions = append(actions, pycompat.NewMap("domain", d.Portal, "result", res, "blocking", false))
 		}
 	}
 	return actions
 }
 
-func autheliaOn(vars *Map) bool {
+func autheliaOn(vars *pycompat.Map) bool {
 	v, has := vars.Get("authelia_enabled")
 	return !has || truthy(v)
 }
@@ -262,21 +265,19 @@ type signInRequest struct {
 	Domain, Prefix, CertificateSource, DNSProfile string
 }
 
-func dnsProfileKnown(name string) bool {
-	for _, p := range availableDNSProfiles() {
-		if strings.EqualFold(strOrEmpty(get(p, "name")), name) {
+func (deps *Deps) dnsProfileKnown(name string) bool {
+	for _, p := range deps.availableDNSProfiles() {
+		if strings.EqualFold(pycompat.StrOrEmpty(pycompat.Get(p, "name")), name) {
 			return true
 		}
 	}
 	return false
 }
 
-var signInDNSProfileKnown = dnsProfileKnown
-
 // AddSignInDomain adds an extra sign-in domain, or writes one already in the
 // list back into Authelia. It answers ok, the message and further notes.
-func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
-	if pending, msg := signInPending(op); pending {
+func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
+	if pending, msg := deps.signInPending(op); pending {
 		return false, msg, nil
 	}
 	release, err := op.Lock("vars")
@@ -284,18 +285,18 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 		return false, err.Error(), nil
 	}
 	defer release()
-	vars, err := loadYAML(ConfigYAML)
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return false, err.Error(), nil
 	}
 	if !autheliaOn(vars) {
 		return false, signInErrDisabled, nil
 	}
-	autDomain := strings.ToLower(strOrEmpty(vars.Value("aut_domain")))
+	autDomain := strings.ToLower(pycompat.StrOrEmpty(vars.Value("aut_domain")))
 	if autDomain == "" {
 		return false, signInErrNoPortal, nil
 	}
-	domain, err := validateDomain(strings.TrimSpace(req.Domain), "domain", false)
+	domain, err := validation.ValidateDomain(strings.TrimSpace(req.Domain), "domain", false)
 	if err != nil || !strings.Contains(domain, ".") {
 		return false, signInErrDomain, nil
 	}
@@ -314,7 +315,7 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 	if want.DNSProfile != "" {
 		if signInEffectiveSource(want, vars) != "letsencrypt" {
 			want.DNSProfile = ""
-		} else if !signInDNSProfileKnown(want.DNSProfile) {
+		} else if !deps.signInDNSProfileKnown(want.DNSProfile) {
 			return false, signInErrProfile, nil
 		}
 	}
@@ -335,7 +336,7 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 	if existing < 0 && len(extras) >= 50 {
 		return false, signInErrTooMany, nil
 	}
-	cookies, known := liveCookies()
+	cookies, known := deps.liveCookies()
 	if !known {
 		return false, signInErrCookies, nil
 	}
@@ -344,14 +345,14 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 			return false, signInErrOverlap, nil
 		}
 	}
-	if domainsOverlap(strOrEmpty(vars.Value("root_domain")), domain) {
+	if domainsOverlap(pycompat.StrOrEmpty(vars.Value("root_domain")), domain) {
 		return false, signInErrOverlap, nil
 	}
-	taken := map[string]bool{autDomain: true, strings.ToLower(strOrEmpty(vars.Value("admin_domain"))): true}
-	sites, _ := GetWebsitesList()
+	taken := map[string]bool{autDomain: true, strings.ToLower(pycompat.StrOrEmpty(vars.Value("admin_domain"))): true}
+	sites, _ := deps.GetWebsitesList()
 	for _, s := range sites {
-		if m, ok := asMap(s); ok {
-			for n := range routingNames(m) {
+		if m, ok := pycompat.AsMap(s); ok {
+			for n := range validation.RoutingNames(m) {
 				taken[n] = true
 			}
 		}
@@ -366,51 +367,51 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 	changedAuthelia := false
 	previous := cookies
 	if !cookieMatches(cookies, want) {
-		next := []*Map{}
+		next := []*pycompat.Map{}
 		for _, c := range cookies {
 			if cookieDomain(c) != domain {
 				next = append(next, c)
 			}
 		}
 		next = append(next, want.cookie())
-		if ok, msg := autheliaSetCookies(next); !ok {
+		if ok, msg := deps.autheliaSetCookies(next); !ok {
 			return false, signInErrAuthelia + " " + msg, nil
 		}
 		changedAuthelia = true
 	}
 	if existing < 0 {
-		list, _ := asList(vars.Value("authelia_extra_domains"))
+		list, _ := pycompat.AsList(vars.Value("authelia_extra_domains"))
 		list = append(append([]any{}, list...), want.entry())
 		vars.Set("authelia_extra_domains", list)
 		dumped, err := dumpYAMLWide(vars)
 		if err != nil {
 			if changedAuthelia {
-				autheliaSetCookies(previous)
+				deps.autheliaSetCookies(previous)
 			}
 			return false, signInErrVarsWrite + " " + err.Error(), nil
 		}
-		if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumped, "authelia_extra_domains"); !ok {
+		if ok, msg := deps.haproxyService().ReplaceYAMLSource("vars", deps.ConfigYAML, dumped, "authelia_extra_domains"); !ok {
 			if changedAuthelia {
-				autheliaSetCookies(previous)
+				deps.autheliaSetCookies(previous)
 			}
 			return false, signInErrVarsWrite + " " + msg, nil
 		}
 	}
 	var notes []string
-	if rules, err := loadAutheliaRuleList(); err != nil {
+	if rules, err := deps.loadAutheliaRuleList(); err != nil {
 		notes = append(notes, signInMsgRuleFailed)
 	} else {
 		found := false
 		for _, r := range rules {
-			if m, ok := asMap(r); ok && ruleNamesHost(m, want.Portal) {
+			if m, ok := pycompat.AsMap(r); ok && ruleNamesHost(m, want.Portal) {
 				found = true
 			}
 		}
 		if !found {
-			rules = append(append([]any{}, rules...), newMap("domain", want.Portal, "policy", "one_factor", "resources", []any{signInPortalResource}))
+			rules = append(append([]any{}, rules...), pycompat.NewMap("domain", want.Portal, "policy", "one_factor", "resources", []any{signInPortalResource}))
 			if dumped, err := dumpYAML(rules); err != nil {
 				notes = append(notes, signInMsgRuleFailed)
-			} else if ok, _ := autheliaSaveRulesFromYAML(op, dumped); ok {
+			} else if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped); ok {
 				changedAuthelia = true
 			} else {
 				notes = append(notes, signInMsgRuleFailed)
@@ -418,7 +419,7 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 		}
 	}
 	if signInEffectiveSource(want, vars) == "internal" {
-		if res := issueSignInPortalCert(want, vars, false); res != nil {
+		if res := deps.issueSignInPortalCert(want, vars, false); res != nil {
 			if truthy(res.Value("ok")) {
 				notes = append(notes, signInMsgCertIssued)
 			} else {
@@ -432,7 +433,7 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 		}
 		return true, signInMsgAdded, notes
 	}
-	if restart, err := autheliaConfigdRequest(newMap("action", "restart")); err != nil || !truthy(restart.Value("ok")) {
+	if restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart")); err != nil || !truthy(restart.Value("ok")) {
 		return true, signInMsgNoRestart, notes
 	}
 	if existing >= 0 {
@@ -443,15 +444,15 @@ func AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
 
 // signInDomainUsers are the names of serving sites under domain that send
 // their visitors to Authelia (access gates included).
-func signInDomainUsers(domain string) []string {
-	sites, _ := GetWebsitesList()
+func (deps *Deps) signInDomainUsers(domain string) []string {
+	sites, _ := deps.GetWebsitesList()
 	var out []string
 	for _, s := range sites {
-		m, ok := asMap(s)
+		m, ok := pycompat.AsMap(s)
 		if !ok || m.Value("paused") == true {
 			continue
 		}
-		eff, err := EffectiveSiteSettings(m)
+		eff, err := deps.EffectiveSiteSettings(m)
 		if err != nil || eff == nil {
 			continue
 		}
@@ -469,9 +470,9 @@ func signInDomainUsers(domain string) []string {
 }
 
 // RemoveSignInDomain takes an extra sign-in domain away.
-func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
+func (deps *Deps) RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 	domain = strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
-	if pending, msg := signInPending(op); pending {
+	if pending, msg := deps.signInPending(op); pending {
 		return false, msg, nil
 	}
 	release, err := op.Lock("vars")
@@ -479,7 +480,7 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 		return false, err.Error(), nil
 	}
 	defer release()
-	vars, err := loadYAML(ConfigYAML)
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -493,30 +494,30 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 	if target == nil {
 		return false, signInErrNotFound, nil
 	}
-	if users := signInDomainUsers(domain); len(users) > 0 {
+	if users := deps.signInDomainUsers(domain); len(users) > 0 {
 		return false, signInErrInUse + " " + strings.Join(users, ", "), nil
 	}
-	cookies, known := liveCookies()
+	cookies, known := deps.liveCookies()
 	if !known {
 		return false, signInErrCookies, nil
 	}
 	changedAuthelia := false
-	next := []*Map{}
+	next := []*pycompat.Map{}
 	for _, c := range cookies {
 		if cookieDomain(c) != domain {
 			next = append(next, c)
 		}
 	}
 	if len(next) != len(cookies) {
-		if ok, msg := autheliaSetCookies(next); !ok {
+		if ok, msg := deps.autheliaSetCookies(next); !ok {
 			return false, signInErrAuthelia + " " + msg, nil
 		}
 		changedAuthelia = true
 	}
-	list, _ := asList(vars.Value("authelia_extra_domains"))
+	list, _ := pycompat.AsList(vars.Value("authelia_extra_domains"))
 	kept := []any{}
 	for _, it := range list {
-		if strings.ToLower(strOrEmpty(get(it, "domain"))) != domain {
+		if strings.ToLower(pycompat.StrOrEmpty(pycompat.Get(it, "domain"))) != domain {
 			kept = append(kept, it)
 		}
 	}
@@ -528,35 +529,35 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 	dumped, err := dumpYAMLWide(vars)
 	if err != nil {
 		if changedAuthelia {
-			autheliaSetCookies(cookies)
+			deps.autheliaSetCookies(cookies)
 		}
 		return false, signInErrVarsWrite + " " + err.Error(), nil
 	}
-	if ok, msg := replaceYAMLSource("vars", ConfigYAML, dumped, "authelia_extra_domains"); !ok {
+	if ok, msg := deps.haproxyService().ReplaceYAMLSource("vars", deps.ConfigYAML, dumped, "authelia_extra_domains"); !ok {
 		if changedAuthelia {
-			autheliaSetCookies(cookies)
+			deps.autheliaSetCookies(cookies)
 		}
 		return false, signInErrVarsWrite + " " + msg, nil
 	}
 	var notes []string
-	if rules, err := loadAutheliaRuleList(); err == nil {
+	if rules, err := deps.loadAutheliaRuleList(); err == nil {
 		keptRules := []any{}
 		for _, r := range rules {
-			if m, ok := asMap(r); ok && isPortalRule(m, target.Portal) {
+			if m, ok := pycompat.AsMap(r); ok && isPortalRule(m, target.Portal) {
 				continue
 			}
 			keptRules = append(keptRules, r)
 		}
 		if len(keptRules) != len(rules) {
 			if dumped, err := dumpYAML(keptRules); err == nil {
-				if ok, _ := autheliaSaveRulesFromYAML(op, dumped); ok {
+				if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped); ok {
 					changedAuthelia = true
 				}
 			}
 		}
 	}
 	if changedAuthelia {
-		if restart, err := autheliaConfigdRequest(newMap("action", "restart")); err != nil || !truthy(restart.Value("ok")) {
+		if restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart")); err != nil || !truthy(restart.Value("ok")) {
 			return true, signInMsgNoRestart, notes
 		}
 	}
@@ -564,21 +565,21 @@ func RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 }
 
 // IssueSignInPortalCertificate is the page's Issue certificate button.
-func IssueSignInPortalCertificate(domain string) (bool, string) {
+func (deps *Deps) IssueSignInPortalCertificate(domain string) (bool, string) {
 	domain = strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
-	vars, err := loadYAML(ConfigYAML)
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return false, err.Error()
 	}
 	for _, d := range signInDomainsFromVars(vars) {
 		if d.Domain == domain {
-			res := issueSignInPortalCert(d, vars, true)
+			res := deps.issueSignInPortalCert(d, vars, true)
 			if res != nil && truthy(res.Value("ok")) {
 				return true, signInMsgCertIssued
 			}
 			detail := ""
 			if res != nil {
-				detail = strOrEmpty(orValue(res.Value("error"), res.Value("message")))
+				detail = pycompat.StrOrEmpty(pycompat.OrValue(res.Value("error"), res.Value("message")))
 			}
 			return false, strings.TrimSpace("The portal's certificate could not be issued: " + detail)
 		}
@@ -599,19 +600,19 @@ var lookupHost = func(name string) []string {
 }
 
 // SignInDomainsView is what the settings page shows.
-func SignInDomainsView() map[string]any {
+func (deps *Deps) SignInDomainsView() map[string]any {
 	view := map[string]any{"items": []any{}, "available": false}
-	vars, err := loadYAML(ConfigYAML)
+	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil || vars == nil {
 		return view
 	}
-	autDomain := strings.ToLower(strOrEmpty(vars.Value("aut_domain")))
+	autDomain := strings.ToLower(pycompat.StrOrEmpty(vars.Value("aut_domain")))
 	view["aut_domain"] = autDomain
 	view["enabled"] = autheliaOn(vars)
 	view["available"] = autheliaOn(vars) && autDomain != ""
 	view["default_source"] = signInEffectiveSource(signInDomain{}, vars)
 	extras := signInDomainsFromVars(vars)
-	cookies, known := liveCookies()
+	cookies, known := deps.liveCookies()
 	view["cookies_known"] = known
 
 	names := []string{autDomain}
@@ -651,7 +652,7 @@ func SignInDomainsView() map[string]any {
 				dnsState = "resolves"
 			}
 		}
-		cert := CertStatusForSite(newMap("domain", d.Portal))
+		cert := deps.CertStatusForSite(pycompat.NewMap("domain", d.Portal))
 		items = append(items, map[string]any{
 			"domain": d.Domain, "portal": d.Portal, "prefix": strings.TrimSuffix(d.Portal, "."+d.Domain),
 			"in_authelia":        known && cookieMatches(cookies, d),
@@ -664,9 +665,8 @@ func SignInDomainsView() map[string]any {
 		})
 	}
 	view["items"] = items
-	view["dns_profiles"] = availableDNSProfiles()
+	view["dns_profiles"] = deps.availableDNSProfiles()
 	return view
 }
 
 // signInPending is ConfigTransactionIsPending; a variable for tests.
-var signInPending = ConfigTransactionIsPending

@@ -4,6 +4,10 @@ package app
 // through haproxy-controld) and routes_audit.py (browsing the change log).
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/portal"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -23,12 +27,12 @@ var (
 	auditResultList = []string{auditResultSuccess, auditResultFailure, auditResultDenied}
 )
 
-func geoipRequest(command string, payload *Map) *Map {
+func (deps *Deps) geoipRequest(command string, payload *pycompat.Map) *pycompat.Map {
 	if payload != nil {
 		text, _ := pyyaml.JSONDumps(payload, true, true)
 		command += " " + base64.StdEncoding.EncodeToString([]byte(text))
 	}
-	return controldJSONRequest(command, 360)
+	return deps.haproxyService().ControldJSONRequest(command, 360)
 }
 
 // normalizeCountries is normalize_countries.
@@ -46,29 +50,29 @@ func normalizeCountries(v any) ([]any, error) {
 		if !ok {
 			return nil, &ValueError{Msg: "country codes must be strings"}
 		}
-		code := strings.ToUpper(pyStripSpace(s))
+		code := strings.ToUpper(pycompat.StripSpace(s))
 		if !geoipCountryRe.MatchString(code) {
-			return nil, &ValueError{Msg: "invalid ISO country code: " + pyRepr(s)}
+			return nil, &ValueError{Msg: "invalid ISO country code: " + pycompat.Repr(s)}
 		}
 		set[code] = true
 	}
-	return strList(sortedKeys(set)...), nil
+	return pycompat.StrList(haproxy.SortedKeys(set)...), nil
 }
 
-func runtimeGeoIPConfig() *Map {
-	fail := func(msg string) *Map { return newMap("available", false, "error", msg) }
-	raw, err := os.ReadFile(ConfigYAML)
+func (deps *Deps) runtimeGeoIPConfig() *pycompat.Map {
+	fail := func(msg string) *pycompat.Map { return pycompat.NewMap("available", false, "error", msg) }
+	raw, err := os.ReadFile(deps.ConfigYAML)
 	if err != nil {
-		return fail("Cannot read runtime vars.yml: " + pyFileError(err, ConfigYAML))
+		return fail("Cannot read runtime vars.yml: " + pyFileError(err, deps.ConfigYAML))
 	}
 	v, err := pyyaml.Load(raw)
 	if err != nil {
 		return fail("Cannot read runtime vars.yml: " + err.Error())
 	}
 	if !truthy(v) {
-		v = newMap()
+		v = pycompat.NewMap()
 	}
-	values, ok := asMap(v)
+	values, ok := pycompat.AsMap(v)
 	if !ok {
 		return fail("Runtime vars.yml root is not a mapping")
 	}
@@ -76,64 +80,64 @@ func runtimeGeoIPConfig() *Map {
 	if !found {
 		enabled = false
 	}
-	mode := strings.ToLower(pyStripSpace(pyStr(orValue(values.Value("geoip_mode"), "allow"))))
+	mode := strings.ToLower(pycompat.StripSpace(pyStr(pycompat.OrValue(values.Value("geoip_mode"), "allow"))))
 	if _, isBool := enabled.(bool); !isBool {
 		return fail("enable_geoip must be boolean")
 	}
 	if mode != "allow" && mode != "deny" {
 		return fail("geoip_mode must be allow or deny")
 	}
-	countries, err := normalizeCountries(orValue(values.Value("geoip_country_codes"), []any{}))
+	countries, err := normalizeCountries(pycompat.OrValue(values.Value("geoip_country_codes"), []any{}))
 	if err != nil {
 		return fail(err.Error())
 	}
-	return newMap("available", true, "enable_geoip", enabled, "geoip_mode", mode, "countries", countries)
+	return pycompat.NewMap("available", true, "enable_geoip", enabled, "geoip_mode", mode, "countries", countries)
 }
 
-func attachRuntimeConfig(result *Map) *Map {
-	runtime := runtimeGeoIPConfig()
+func (deps *Deps) attachRuntimeConfig(result *pycompat.Map) *pycompat.Map {
+	runtime := deps.runtimeGeoIPConfig()
 	result.Set("runtime_config", runtime)
-	selection, isMap := asMap(result.Value("selection"))
+	selection, isMap := pycompat.AsMap(result.Value("selection"))
 	inSync := false
 	if isMap && truthy(runtime.Value("available")) {
-		inSync = pyEqual(selection.Value("countries"), runtime.Value("countries")) &&
-			pyEqual(selection.Value("access_filter_enabled"), runtime.Value("enable_geoip"))
+		inSync = validation.PyEqual(selection.Value("countries"), runtime.Value("countries")) &&
+			validation.PyEqual(selection.Value("access_filter_enabled"), runtime.Value("enable_geoip"))
 	}
 	result.Set("runtime_config_in_sync", inSync)
 	return result
 }
 
-func attachToStatus(result *Map) *Map {
-	if status, ok := asMap(result.Value("status")); ok {
-		attachRuntimeConfig(status)
+func (deps *Deps) attachToStatus(result *pycompat.Map) *pycompat.Map {
+	if status, ok := pycompat.AsMap(result.Value("status")); ok {
+		deps.attachRuntimeConfig(status)
 	}
 	return result
 }
 
-func siteGeoIPCountryUsage() (map[string][]string, error) {
-	raw, err := os.ReadFile(WebsitesYAML)
+func (deps *Deps) siteGeoIPCountryUsage() (map[string][]string, error) {
+	raw, err := os.ReadFile(deps.WebsitesYAML)
 	if err != nil {
-		return nil, &ValueError{Msg: "Cannot read websites.yml GeoIP policies: " + pyFileError(err, WebsitesYAML)}
+		return nil, &ValueError{Msg: "Cannot read websites.yml GeoIP policies: " + pyFileError(err, deps.WebsitesYAML)}
 	}
 	v, err := pyyaml.Load(raw)
 	if err != nil {
 		return nil, &ValueError{Msg: "Cannot read websites.yml GeoIP policies: " + err.Error()}
 	}
 	if !truthy(v) {
-		v = newMap()
+		v = pycompat.NewMap()
 	}
-	websites, ok := asMap(v)
+	websites, ok := pycompat.AsMap(v)
 	if !ok {
 		return nil, &ValueError{Msg: "websites.yml root must be a mapping"}
 	}
-	sitesV := orValue(websites.Value("sites"), []any{})
+	sitesV := pycompat.OrValue(websites.Value("sites"), []any{})
 	sites, ok := sitesV.([]any)
 	if !ok {
 		return nil, &ValueError{Msg: "websites.yml sites value must be a list"}
 	}
 	usage := map[string][]string{}
 	for i, s := range sites {
-		site, ok := asMap(s)
+		site, ok := pycompat.AsMap(s)
 		if !ok {
 			return nil, &ValueError{Msg: fmt.Sprintf("sites[%d] must be an object", i)}
 		}
@@ -145,7 +149,7 @@ func siteGeoIPCountryUsage() (map[string][]string, error) {
 		if err != nil {
 			return nil, &ValueError{Msg: fmt.Sprintf("sites[%d].geo_countries: %s", i, err.Error())}
 		}
-		label := pyStr(orValue(site.Value("domain"), site.Value("name"), fmt.Sprintf("sites[%d]", i)))
+		label := pyStr(pycompat.OrValue(site.Value("domain"), site.Value("name"), fmt.Sprintf("sites[%d]", i)))
 		for _, code := range codes {
 			usage[code.(string)] = append(usage[code.(string)], label)
 		}
@@ -153,19 +157,19 @@ func siteGeoIPCountryUsage() (map[string][]string, error) {
 	return usage, nil
 }
 
-func validationError(msg string) *Map {
-	return newMap("ok", false, "validation_error", true, "error", msg)
+func validationError(msg string) *pycompat.Map {
+	return pycompat.NewMap("ok", false, "validation_error", true, "error", msg)
 }
 
-func configureGeoIPCountries(op *Op, values, revision any) *Map {
-	if pending, msg := ConfigTransactionIsPending(op); pending {
-		return newMap("ok", false, "conflict", true, "error", msg)
+func (deps *Deps) configureGeoIPCountries(op *Op, values, revision any) *pycompat.Map {
+	if pending, msg := deps.ConfigTransactionIsPending(op); pending {
+		return pycompat.NewMap("ok", false, "conflict", true, "error", msg)
 	}
 	countries, err := normalizeCountries(values)
 	if err != nil {
 		return validationError(err.Error())
 	}
-	usage, err := siteGeoIPCountryUsage()
+	usage, err := deps.siteGeoIPCountryUsage()
 	if err != nil {
 		return validationError(err.Error())
 	}
@@ -189,28 +193,28 @@ func configureGeoIPCountries(op *Op, values, revision any) *Map {
 		}
 		return validationError("Countries used by per-site GeoIP policies cannot be removed: " + strings.Join(parts, "; "))
 	}
-	revisionText := strings.ToLower(pyStripSpace(strOrEmpty(revision)))
+	revisionText := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(revision)))
 	if !geoipRevisionRe.MatchString(revisionText) {
 		return validationError("the GeoIP selection revision is missing or invalid")
 	}
-	return attachToStatus(geoipRequest("geoip-configure", newMap("countries", countries, "revision", revisionText)))
+	return deps.attachToStatus(deps.geoipRequest("geoip-configure", pycompat.NewMap("countries", countries, "revision", revisionText)))
 }
 
 // geoipAudited is _audited: record the outcome, hand the answer back unchanged.
-func (c *Ctx) geoipAudited(action string, result *Map, summary string) *Map {
+func (c *Ctx) geoipAudited(action string, result *pycompat.Map, summary string) *pycompat.Map {
 	ok := truthy(result.Value("ok"))
 	entry := AuditEntry{ObjectType: "geoip", Result: recordResult(ok)}
 	if ok {
 		entry.Summary = summary
 	} else {
-		entry.Detail = truncRunes(strOrEmpty(result.Value("error")), 500)
+		entry.Detail = pycompat.TruncateRunes(pycompat.StrOrEmpty(result.Value("error")), 500)
 	}
 	c.RecordRequest(action, entry)
 	return result
 }
 
 // geoipResponse is _response.
-func (c *Ctx) geoipResponse(result *Map) error {
+func (c *Ctx) geoipResponse(result *pycompat.Map) error {
 	status := 200
 	switch {
 	case truthy(result.Value("ok")):
@@ -226,11 +230,11 @@ func (c *Ctx) geoipResponse(result *Map) error {
 
 func (a *App) registerGeoIPAudit() {
 	a.Handle("routes.haproxy_geoip_status", func(c *Ctx) error {
-		return c.geoipResponse(attachRuntimeConfig(geoipRequest("geoip-status", nil)))
+		return c.geoipResponse(a.Deps.attachRuntimeConfig(a.Deps.geoipRequest("geoip-status", nil)))
 	})
 
 	a.Handle("routes.haproxy_geoip_update", func(c *Ctx) error {
-		payload, ok := asMap(c.silentJSONMap())
+		payload, ok := pycompat.AsMap(c.silentJSONMap())
 		if ok {
 			payload.Each(func(k, _ any) {
 				if k != "force" {
@@ -239,17 +243,17 @@ func (a *App) registerGeoIPAudit() {
 			})
 		}
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "invalid request fields"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "invalid request fields"))
 		}
 		force := truthy(payload.Value("force"))
-		result := attachToStatus(geoipRequest("geoip-update", newMap("force", force)))
+		result := a.Deps.attachToStatus(a.Deps.geoipRequest("geoip-update", pycompat.NewMap("force", force)))
 		return c.geoipResponse(c.geoipAudited("geoip.update", result, "force: "+pyStr(force)))
 	})
 
 	a.Handle("routes.haproxy_geoip_countries", func(c *Ctx) error {
-		payload, ok := asMap(c.silentJSONMap())
-		if !ok || !sameKeys(keySet(payload), "countries", "revision") {
-			return c.JSON(400, newMap("ok", false, "error", "countries and revision are required"))
+		payload, ok := pycompat.AsMap(c.silentJSONMap())
+		if !ok || !portal.SameKeys(portal.KeySet(payload), "countries", "revision") {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "countries and revision are required"))
 		}
 		countries := payload.Value("countries")
 		summary := ""
@@ -260,29 +264,29 @@ func (a *App) registerGeoIPAudit() {
 			}
 			summary = "countries: " + strings.Join(parts, ", ")
 		}
-		result := configureGeoIPCountries(c.op(), countries, payload.Value("revision"))
+		result := a.Deps.configureGeoIPCountries(c.op(), countries, payload.Value("revision"))
 		return c.geoipResponse(c.geoipAudited("geoip.countries", result, summary))
 	})
 
 	a.Handle("routes.haproxy_geoip_schedule", func(c *Ctx) error {
-		payload, ok := asMap(c.silentJSONMap())
-		if !ok || !sameKeys(keySet(payload), "schedule") {
-			return c.JSON(400, newMap("ok", false, "error", "schedule is required"))
+		payload, ok := pycompat.AsMap(c.silentJSONMap())
+		if !ok || !portal.SameKeys(portal.KeySet(payload), "schedule") {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "schedule is required"))
 		}
 		schedule := payload.Value("schedule")
-		value := strings.ToLower(pyStripSpace(strOrEmpty(schedule)))
-		var result *Map
+		value := strings.ToLower(pycompat.StripSpace(pycompat.StrOrEmpty(schedule)))
+		var result *pycompat.Map
 		if pick(geoipSchedules, value, "") == "" {
 			result = validationError("schedule must be one of: " + strings.Join(geoipSchedules, ", "))
 		} else {
-			result = attachToStatus(geoipRequest("geoip-schedule", newMap("schedule", value)))
+			result = a.Deps.attachToStatus(a.Deps.geoipRequest("geoip-schedule", pycompat.NewMap("schedule", value)))
 		}
-		return c.geoipResponse(c.geoipAudited("geoip.schedule", result, "schedule: "+pyRepr(schedule)))
+		return c.geoipResponse(c.geoipAudited("geoip.schedule", result, "schedule: "+pycompat.Repr(schedule)))
 	})
 
 	// ---- the change log ----
 	clean := func(raw string, allowed []string, limit int) string {
-		text := truncRunes(pyStripSpace(raw), limit)
+		text := pycompat.TruncateRunes(pycompat.StripSpace(raw), limit)
 		if allowed != nil && pick(allowed, text, "") == "" {
 			return ""
 		}
@@ -300,7 +304,7 @@ func (a *App) registerGeoIPAudit() {
 			if !has {
 				return def
 			}
-			n, err := parsePyIntString(raw)
+			n, err := pycompat.ParseInt(raw)
 			if err != nil {
 				return def
 			}
@@ -312,7 +316,7 @@ func (a *App) registerGeoIPAudit() {
 		if window != 0 {
 			since = time.Now().Unix() - window
 		}
-		payload := Audit().Query(AuditQuery{
+		payload := a.Deps.Audit().Query(AuditQuery{
 			Actor: clean(c.QueryStr("actor"), nil, 120), Action: clean(c.QueryStr("action"), nil, 120),
 			ObjectType: clean(c.QueryStr("object_type"), nil, 60), Result: clean(c.QueryStr("result"), auditResultList, 120),
 			Since: since, Limit: max(1, min(limit, 500)), Offset: max(0, offset),
@@ -322,11 +326,11 @@ func (a *App) registerGeoIPAudit() {
 		return c.JSON(200, payload)
 	})
 	a.Handle("routes.api_audit_filters", func(c *Ctx) error {
-		log := Audit()
-		return c.JSON(200, newMap("ok", true, "actors", log.Distinct("actor", 100), "actions", log.Distinct("action", 100),
-			"object_types", log.Distinct("object_type", 100), "results", strList(auditResultList...)))
+		log := a.Deps.Audit()
+		return c.JSON(200, pycompat.NewMap("ok", true, "actors", log.Distinct("actor", 100), "actions", log.Distinct("action", 100),
+			"object_types", log.Distinct("object_type", 100), "results", pycompat.StrList(auditResultList...)))
 	})
 	a.Handle("routes.api_audit_status", func(c *Ctx) error {
-		return c.JSON(200, newMap("ok", true, "audit", Audit().Stats()))
+		return c.JSON(200, pycompat.NewMap("ok", true, "audit", a.Deps.Audit().Stats()))
 	})
 }

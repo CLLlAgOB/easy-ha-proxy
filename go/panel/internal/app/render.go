@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/router"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -67,7 +68,7 @@ func (c *Ctx) urlFor(endpoint string, kw *pyyaml.Map) (string, error) {
 		argNames[n] = true
 	}
 	path := map[string]string{}
-	var query []QueryValue
+	var query []router.QueryValue
 	anchor := ""
 	hasV := false
 	kw.Each(func(k, v any) {
@@ -91,15 +92,15 @@ func (c *Ctx) urlFor(endpoint string, kw *pyyaml.Map) (string, error) {
 		}
 		if items, ok := v.([]any); ok {
 			for _, it := range items {
-				query = append(query, QueryValue{Key: key, Value: jinja.Str(it)})
+				query = append(query, router.QueryValue{Key: key, Value: jinja.Str(it)})
 			}
 			return
 		}
-		query = append(query, QueryValue{Key: key, Value: jinja.Str(v)})
+		query = append(query, router.QueryValue{Key: key, Value: jinja.Str(v)})
 	})
 	if endpoint == "static" && !hasV {
 		if ver := c.App.staticVersion(path["filename"]); ver != "" {
-			query = append(query, QueryValue{Key: "v", Value: ver})
+			query = append(query, router.QueryValue{Key: "v", Value: ver})
 		}
 	}
 	u, ok := c.App.Router.Build(endpoint, path, query)
@@ -107,7 +108,7 @@ func (c *Ctx) urlFor(endpoint string, kw *pyyaml.Map) (string, error) {
 		return "", fmt.Errorf("Could not build url for endpoint %q", endpoint)
 	}
 	if anchor != "" {
-		u += "#" + quotePath(anchor)
+		u += "#" + router.QuotePath(anchor)
 	}
 	return u, nil
 }
@@ -275,7 +276,7 @@ func (c *Ctx) RenderString(name string, vars map[string]any) (string, error) {
 		return c.T(jinja.Str(args[0])), nil
 	})
 	ctx["backend_presets_list"] = jinja.Func(func([]any, *jinja.Map) (any, error) {
-		presets, err := loadPresets()
+		presets, err := c.App.Deps.loadPresets()
 		out := make([]any, len(presets))
 		for i, p := range presets {
 			out[i] = p

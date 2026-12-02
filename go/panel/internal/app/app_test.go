@@ -6,18 +6,54 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"easy-ha-proxy/panel/internal/config"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
+var testDeps = newDeps(&config.Config{})
+
 func testApp(t *testing.T) *App {
 	t.Helper()
 	cfg := &config.Config{SecretKey: "test-secret"}
-	return New(cfg, nil, "../../web/templates")
+	app := New(cfg, nil, "../../web/templates")
+	app.Deps = testDeps
+	return app
+}
+
+func TestAppDependenciesAreIsolated(t *testing.T) {
+	newPanel := func(text string) *App {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "haproxy.cfg")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return New(&config.Config{HAProxyCfg: path, AuditDatabase: filepath.Join(dir, "audit.db")}, nil, "../../web/templates")
+	}
+	first, second := newPanel("first\n"), newPanel("second\n")
+	if got := first.Deps.haproxyService().GetServerCfgText(); got != "first\n" {
+		t.Fatalf("first configuration = %q", got)
+	}
+	if got := second.Deps.haproxyService().GetServerCfgText(); got != "second\n" {
+		t.Fatalf("second configuration = %q", got)
+	}
+	if first.Deps.Audit() == second.Deps.Audit() {
+		t.Fatal("panel instances share an audit store")
+	}
+	first.Deps.RememberBadge(pycompat.NewMap("level", "product"))
+	second.Deps.RememberBadge(pycompat.NewMap("level", "os"))
+	if a, _ := first.freshBadge(); a != "product" {
+		t.Fatalf("first update badge = %v", a)
+	}
+	if b, _ := second.freshBadge(); b != "os" {
+		t.Fatalf("second update badge = %v", b)
+	}
 }
 
 // TestURLForVectors builds every endpoint's URL the way Flask did
@@ -108,7 +144,7 @@ func TestSimplePagesRender(t *testing.T) {
 
 func TestAutomaticOptions(t *testing.T) {
 	a := testApp(t)
-	a.Router = NewRouter([]router.Route{
+	a.Router = router.NewRouter([]router.Route{
 		{Endpoint: "test.write", Path: "/write", Methods: []string{http.MethodPost}},
 		{Endpoint: "test.writeSlash", Path: "/write-slash/", Methods: []string{http.MethodPost}, StrictSlashes: true},
 	})

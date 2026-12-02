@@ -9,6 +9,9 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -27,27 +30,24 @@ import (
 
 const configdMaxResponse = 2 * 1024 * 1024
 
-func autheliaConfigSocket() string {
-	if v, ok := os.LookupEnv("AUTHELIA_CONFIG_SOCKET"); ok {
-		return v
-	}
-	return "/run/easy-ha-proxy/authelia-configd.sock"
+func (deps *Deps) autheliaConfigSocket() string {
+	return deps.autheliaConfigdSocket
 }
 
 // configdSend is _send_request / _configd_request: one JSON line each way.
-func configdSend(payload *Map, connectTimeout, timeout time.Duration, invalidPrefix string) *Map {
-	text, err := PyJSON(payload, JSONOpts{})
+func (deps *Deps) configdSend(payload *pycompat.Map, connectTimeout, timeout time.Duration, invalidPrefix string) *pycompat.Map {
+	text, err := pycompat.PyJSON(payload, pycompat.JSONOpts{})
 	if err != nil {
-		return newMap("ok", false, "error", err.Error())
+		return pycompat.NewMap("ok", false, "error", err.Error())
 	}
-	conn, err := net.DialTimeout("unix", autheliaConfigSocket(), connectTimeout)
+	conn, err := net.DialTimeout("unix", deps.autheliaConfigSocket(), connectTimeout)
 	if err != nil {
-		return newMap("ok", false, "error", "socket error: "+pyOSError(err))
+		return pycompat.NewMap("ok", false, "error", "socket error: "+pyOSError(err))
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte(text + "\n")); err != nil {
-		return newMap("ok", false, "error", "socket error: "+pyOSError(err))
+		return pycompat.NewMap("ok", false, "error", "socket error: "+pyOSError(err))
 	}
 	var buf []byte
 	chunk := make([]byte, 4096)
@@ -55,86 +55,86 @@ func configdSend(payload *Map, connectTimeout, timeout time.Duration, invalidPre
 		n, err := conn.Read(chunk)
 		buf = append(buf, chunk[:n]...)
 		if len(buf) > configdMaxResponse {
-			return newMap("ok", false, "error", "response from authelia-configd is too large")
+			return pycompat.NewMap("ok", false, "error", "response from authelia-configd is too large")
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return newMap("ok", false, "error", "socket error: "+pyOSError(err))
+			return pycompat.NewMap("ok", false, "error", "socket error: "+pyOSError(err))
 		}
 	}
 	if len(buf) == 0 {
-		return newMap("ok", false, "error", "empty response from authelia-configd")
+		return pycompat.NewMap("ok", false, "error", "empty response from authelia-configd")
 	}
 	line, _, _ := bytes.Cut(buf, []byte("\n"))
 	l := strings.TrimSpace(strings.ToValidUTF8(string(line), "�"))
 	if l == "" {
 		if invalidPrefix == "acl" {
-			return newMap("ok", false, "error", "empty JSON line from authelia-configd")
+			return pycompat.NewMap("ok", false, "error", "empty JSON line from authelia-configd")
 		}
-		return newMap("ok", false, "error", "empty JSON from authelia-configd")
+		return pycompat.NewMap("ok", false, "error", "empty JSON from authelia-configd")
 	}
 	v, err := pyyaml.JSONLoads([]byte(l))
 	if err != nil {
 		if invalidPrefix == "acl" {
-			return newMap("ok", false, "error", "invalid json from daemon: Expecting value: line 1 column 1 (char 0)")
+			return pycompat.NewMap("ok", false, "error", "invalid json from daemon: Expecting value: line 1 column 1 (char 0)")
 		}
-		return newMap("ok", false, "error", "invalid json from authelia-configd: Expecting value: line 1 column 1 (char 0)")
+		return pycompat.NewMap("ok", false, "error", "invalid json from authelia-configd: Expecting value: line 1 column 1 (char 0)")
 	}
-	m, ok := asMap(v)
+	m, ok := pycompat.AsMap(v)
 	if !ok {
-		return newMap("ok", false, "error", "invalid response from authelia-configd")
+		return pycompat.NewMap("ok", false, "error", "invalid response from authelia-configd")
 	}
 	return m
 }
 
 // ConfigdRequest is authelia_acl._configd_request.
-func ConfigdRequest(payload *Map) *Map {
+func (deps *Deps) ConfigdRequest(payload *pycompat.Map) *pycompat.Map {
 	timeout := 10 * time.Second
 	if a := payload.Value("action"); a == "rules_set" || a == "restart" {
 		timeout = 90 * time.Second
 	}
-	return configdSend(payload, 2*time.Second, timeout, "acl")
+	return deps.configdSend(payload, 2*time.Second, timeout, "acl")
 }
 
 // ConfigClient is authelia_config_client._send_request.
-func ConfigClient(payload *Map, timeout time.Duration) *Map {
-	return configdSend(payload, timeout, timeout, "client")
+func (deps *Deps) ConfigClient(payload *pycompat.Map, timeout time.Duration) *pycompat.Map {
+	return deps.configdSend(payload, timeout, timeout, "client")
 }
 
 // LoadRulesYAML is load_rules_yaml.
-func LoadRulesYAML() (string, error) {
-	resp := ConfigdRequest(newMap("action", "rules_get"))
+func (deps *Deps) LoadRulesYAML() (string, error) {
+	resp := deps.ConfigdRequest(pycompat.NewMap("action", "rules_get"))
 	if !truthy(resp.Value("ok")) {
-		return "", fmt.Errorf("%s", pyStr(orValue(resp.Value("error"), "authelia-configd rules_get failed")))
+		return "", fmt.Errorf("%s", pyStr(pycompat.OrValue(resp.Value("error"), "authelia-configd rules_get failed")))
 	}
 	if s, ok := resp.Value("rules_yaml").(string); ok {
 		return s, nil
 	}
-	if l, ok := asList(resp.Value("rules")); ok {
+	if l, ok := pycompat.AsList(resp.Value("rules")); ok {
 		return dumpYAML(l)
 	}
 	return "", fmt.Errorf("invalid rules response from authelia-configd")
 }
 
 // SaveRulesFromYAML is save_rules_from_yaml.
-func SaveRulesFromYAML(rulesYAML string, expectedRevision string, haveRevision bool) (bool, string) {
-	payload := newMap("action", "rules_set", "rules_yaml", rulesYAML)
+func (deps *Deps) SaveRulesFromYAML(rulesYAML string, expectedRevision string, haveRevision bool) (bool, string) {
+	payload := pycompat.NewMap("action", "rules_set", "rules_yaml", rulesYAML)
 	if haveRevision {
 		payload.Set("expected_revision", expectedRevision)
 	}
-	resp := ConfigdRequest(payload)
+	resp := deps.ConfigdRequest(payload)
 	if !truthy(resp.Value("ok")) {
-		return false, pyStr(orValue(resp.Value("error"), "Failed to save rules via authelia-configd"))
+		return false, pyStr(pycompat.OrValue(resp.Value("error"), "Failed to save rules via authelia-configd"))
 	}
-	return true, pyStr(orValue(resp.Value("message"), "Authelia rules updated successfully via authelia-configd."))
+	return true, pyStr(pycompat.OrValue(resp.Value("message"), "Authelia rules updated successfully via authelia-configd."))
 }
 
-func init() {
-	autheliaLoadRulesYAML = LoadRulesYAML
-	autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) { return SaveRulesFromYAML(text, "", false) }
-	autheliaConfigdRequest = func(p *Map) (*Map, error) { return ConfigdRequest(p), nil }
+func (deps *Deps) initAutheliaACL() {
+	deps.autheliaLoadRulesYAML = deps.LoadRulesYAML
+	deps.autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) { return deps.SaveRulesFromYAML(text, "", false) }
+	deps.autheliaConfigdRequest = func(p *pycompat.Map) (*pycompat.Map, error) { return deps.ConfigdRequest(p), nil }
 }
 
 func waitForAutheliaHealthy(timeout time.Duration) bool {
@@ -166,8 +166,8 @@ func rulesRevision(rules []any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func loadBackendRules() ([]any, error) {
-	text, err := LoadRulesYAML()
+func (deps *Deps) loadBackendRules() ([]any, error) {
+	text, err := deps.LoadRulesYAML()
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +180,12 @@ func loadBackendRules() ([]any, error) {
 	if v == nil {
 		return []any{}, nil
 	}
-	rules, ok := asList(v)
+	rules, ok := pycompat.AsList(v)
 	if !ok {
 		return nil, fmt.Errorf("Authelia rules YAML is not a list of rules")
 	}
 	for _, r := range rules {
-		if _, ok := asMap(r); !ok {
+		if _, ok := pycompat.AsMap(r); !ok {
 			return nil, fmt.Errorf("Authelia rules YAML is not a list of rules")
 		}
 	}
@@ -211,7 +211,7 @@ func itsSign(secret []byte, salt, value string) string {
 }
 
 func itsDumps(secret []byte, salt string, obj any) string {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(MustJSON(obj, JSONOpts{EnsureASCII: true, Compact: true})))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(pycompat.MustJSON(obj, pycompat.JSONOpts{EnsureASCII: true, Compact: true})))
 	return payload + "." + itsSign(secret, salt, payload)
 }
 
@@ -254,7 +254,7 @@ func tokenURLSafe(n int) string {
 
 const aclSalt = "authelia-acl-snapshot"
 
-func (c *Ctx) aclSnapshotToken(rules []any, uiRules []*Map) string {
+func (c *Ctx) aclSnapshotToken(rules []any, uiRules []*pycompat.Map) string {
 	nonce := c.SessionSetDefault("authelia_acl_nonce", tokenURLSafe(24))
 	sources := make([]any, len(uiRules))
 	for i, u := range uiRules {
@@ -264,7 +264,7 @@ func (c *Ctx) aclSnapshotToken(rules []any, uiRules []*Map) string {
 			sources[i] = ""
 		}
 	}
-	return itsDumps(c.App.secret, aclSalt, newMap("revision", rulesRevision(rules), "nonce", nonce, "user", c.User(), "sources", sources))
+	return itsDumps(c.App.secret, aclSalt, pycompat.NewMap("revision", rulesRevision(rules), "nonce", nonce, "user", c.User(), "sources", sources))
 }
 
 func (c *Ctx) verifyACLSnapshot(token string, rules []any) (bool, error) {
@@ -272,9 +272,9 @@ func (c *Ctx) verifyACLSnapshot(token string, rules []any) (bool, error) {
 	if !ok {
 		return false, Abort(400, "Invalid access rules form. Reload the page.")
 	}
-	snap, isMap := asMap(v)
+	snap, isMap := pycompat.AsMap(v)
 	nonce := c.SessionGet("authelia_acl_nonce")
-	if !isMap || nonce == "" || !pyEqual(snap.Value("nonce"), nonce) || !pyEqual(snap.Value("user"), c.User()) {
+	if !isMap || nonce == "" || !validation.PyEqual(snap.Value("nonce"), nonce) || !validation.PyEqual(snap.Value("user"), c.User()) {
 		return false, Abort(400, "Invalid access rules form. Reload the page.")
 	}
 	ui, err := c.collectUIRules()
@@ -285,13 +285,13 @@ func (c *Ctx) verifyACLSnapshot(token string, rules []any) (bool, error) {
 	for i, u := range ui {
 		sources[i] = u.Value("source_index")
 	}
-	if !pyEqual(snap.Value("sources"), sources) {
+	if !validation.PyEqual(snap.Value("sources"), sources) {
 		return false, Abort(400, "Invalid access rule references. Reload the page.")
 	}
-	return pyEqual(snap.Value("revision"), rulesRevision(rules)), nil
+	return validation.PyEqual(snap.Value("revision"), rulesRevision(rules)), nil
 }
 
-func ruleIsEditable(rule *Map) bool {
+func ruleIsEditable(rule *pycompat.Map) bool {
 	for _, k := range rule.Keys() {
 		switch pyStr(k) {
 		case "domain", "policy", "subject", "resources":
@@ -300,7 +300,7 @@ func ruleIsEditable(rule *Map) bool {
 		}
 	}
 	doms := rule.Value("domain")
-	list, isList := asList(doms)
+	list, isList := pycompat.AsList(doms)
 	if !isList {
 		list = []any{doms}
 	}
@@ -318,7 +318,7 @@ func ruleIsEditable(rule *Map) bool {
 		return false
 	}
 	subj := rule.Value("subject")
-	subjects, isList := asList(subj)
+	subjects, isList := pycompat.AsList(subj)
 	if !isList {
 		subjects = []any{subj}
 	}
@@ -336,7 +336,7 @@ func ruleIsEditable(rule *Map) bool {
 		}
 	}
 	res := rule.Value("resources")
-	resources, isList := asList(res)
+	resources, isList := pycompat.AsList(res)
 	if !isList {
 		resources = []any{res}
 	}
@@ -348,7 +348,7 @@ func ruleIsEditable(rule *Map) bool {
 	return true
 }
 
-func normalizeRuleDomain(rule *Map) string {
+func normalizeRuleDomain(rule *pycompat.Map) string {
 	switch d := rule.Value("domain").(type) {
 	case string:
 		return d
@@ -364,7 +364,7 @@ func normalizeRuleDomain(rule *Map) string {
 	return ""
 }
 
-func subjectPairs(m *Map) []string {
+func subjectPairs(m *pycompat.Map) []string {
 	var tmp []string
 	m.Each(func(k, v any) {
 		ks, vs := pyStr(k), pyStr(v)
@@ -400,13 +400,13 @@ func parseSubjectForUI(subject any) ([]string, []string, bool, bool) {
 					inner = append(inner, pyStr(z))
 				}
 				inter = append(inter, inner)
-			case *Map:
+			case *pycompat.Map:
 				if tmp := subjectPairs(y); len(tmp) > 0 {
 					inter = append(inter, tmp)
 				}
 			}
 		}
-	case *Map:
+	case *pycompat.Map:
 		if tmp := subjectPairs(x); len(tmp) > 0 {
 			inter = append(inter, tmp)
 		}
@@ -448,7 +448,7 @@ func uniqSorted(in []string) []string {
 			set[s] = true
 		}
 	}
-	return sortedKeys(set)
+	return haproxy.SortedKeys(set)
 }
 
 func parseResourcesForUI(res any) string {
@@ -460,19 +460,19 @@ func parseResourcesForUI(res any) string {
 	case []any:
 		var lines []string
 		for _, r := range x {
-			if strip(r) != "" {
-				lines = append(lines, strip(r))
+			if pycompat.Strip(r) != "" {
+				lines = append(lines, pycompat.Strip(r))
 			}
 		}
 		return strings.Join(lines, "\n")
 	}
-	return strip(res)
+	return pycompat.Strip(res)
 }
 
-func backendRuleToUI(rule *Map, sourceIndex int) *Map {
+func backendRuleToUI(rule *pycompat.Map, sourceIndex int) *pycompat.Map {
 	groups, users, auth, anon := parseSubjectForUI(rule.Value("subject"))
 	res := strings.ReplaceAll(strings.ReplaceAll(parseResourcesForUI(rule.Value("resources")), "\r\n", "\n"), "\r", "\n")
-	policy := orStr(rule.Value("policy"))
+	policy := pycompat.OrStr(rule.Value("policy"))
 	if policy == "" {
 		policy = "one_factor"
 	}
@@ -480,14 +480,14 @@ func backendRuleToUI(rule *Map, sourceIndex int) *Map {
 	if sourceIndex >= 0 {
 		src = strconv.Itoa(sourceIndex)
 	}
-	return newMap("domains", strings.TrimSpace(normalizeRuleDomain(rule)), "policy", policy,
+	return pycompat.NewMap("domains", strings.TrimSpace(normalizeRuleDomain(rule)), "policy", policy,
 		"groups", strings.Join(groups, ", "), "users", strings.Join(users, ", "),
 		"flag_authenticated", auth, "flag_anonymous", anon, "resources", res, "source_index", src,
 		"advanced", !ruleIsEditable(rule), "original_yaml", dumpYAMLBestEffort(rule))
 }
 
-func emptyUIRule() *Map {
-	return newMap("domains", "", "policy", "one_factor", "groups", "", "users", "",
+func emptyUIRule() *pycompat.Map {
+	return pycompat.NewMap("domains", "", "policy", "one_factor", "groups", "", "users", "",
 		"flag_authenticated", false, "flag_anonymous", false, "resources", "", "source_index", "")
 }
 
@@ -502,19 +502,19 @@ func parseFormBool(v string, present bool) bool {
 	return false
 }
 
-func (c *Ctx) collectUIRules() ([]*Map, error) {
+func (c *Ctx) collectUIRules() ([]*pycompat.Map, error) {
 	totalText, has := c.Form("total_rules")
 	if !has {
 		totalText = "0"
 	}
-	total, err := parsePyIntString(totalText)
+	total, err := pycompat.ParseInt(totalText)
 	if err != nil {
 		return nil, Abort(400, "Invalid access rules count.")
 	}
 	if total < 0 || total > 500 {
 		return nil, Abort(400, "At most 500 access rules are allowed.")
 	}
-	var out []*Map
+	var out []*pycompat.Map
 	for i := int64(0); i < total; i++ {
 		p := fmt.Sprintf("rule-%d-", i)
 		policy := c.FormStrip(p + "policy")
@@ -528,24 +528,24 @@ func (c *Ctx) collectUIRules() ([]*Map, error) {
 			src = ""
 		}
 		res := strings.ReplaceAll(strings.ReplaceAll(c.FormStrip(p+"resources"), "\r\n", "\n"), "\r", "\n")
-		out = append(out, newMap("domains", c.FormStrip(p+"domains"), "policy", policy, "groups", c.FormStrip(p+"groups"),
+		out = append(out, pycompat.NewMap("domains", c.FormStrip(p+"domains"), "policy", policy, "groups", c.FormStrip(p+"groups"),
 			"users", c.FormStrip(p+"users"), "flag_authenticated", parseFormBool(fa, faOK), "flag_anonymous", parseFormBool(fn, fnOK),
 			"resources", res, "source_index", src))
 	}
 	return out, nil
 }
 
-func originalRuleForUI(ui *Map, rules []any, seen map[int64]bool) (*Map, error) {
+func originalRuleForUI(ui *pycompat.Map, rules []any, seen map[int64]bool) (*pycompat.Map, error) {
 	src := pyStr(ui.Value("source_index"))
 	if src == "" {
 		return nil, nil
 	}
-	idx, err := parsePyIntString(src)
+	idx, err := pycompat.ParseInt(src)
 	if err != nil || idx < 0 || idx >= int64(len(rules)) || seen[idx] {
 		return nil, Abort(400, "Invalid access rule reference. Reload the page.")
 	}
 	seen[idx] = true
-	return rules[idx].(*Map), nil
+	return rules[idx].(*pycompat.Map), nil
 }
 
 func (c *Ctx) translateNumber(msg string, number int) string {
@@ -562,7 +562,7 @@ func splitTrim(s, sep string) []string {
 	return out
 }
 
-func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string, error) {
+func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*pycompat.Map, []string, error) {
 	ui, err := c.collectUIRules()
 	if err != nil {
 		return nil, nil, nil, err
@@ -575,12 +575,12 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		var origUI *Map
+		var origUI *pycompat.Map
 		if orig != nil {
 			origUI = backendRuleToUI(orig, -1)
 			same := true
 			for _, k := range []string{"domains", "policy", "groups", "users", "flag_anonymous", "resources"} {
-				if !pyEqual(u.Value(k), origUI.Value(k)) {
+				if !validation.PyEqual(u.Value(k), origUI.Value(k)) {
 					same = false
 				}
 			}
@@ -614,7 +614,7 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string
 		if len(doms) == 1 {
 			rule.Set("domain", doms[0])
 		} else if len(doms) > 1 {
-			rule.Set("domain", strList(doms...))
+			rule.Set("domain", pycompat.StrList(doms...))
 		}
 		rule.Set("policy", policy)
 		var subj []any
@@ -632,7 +632,7 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string
 		}
 		if resRaw != "" {
 			var lines []any
-			for _, l := range pySplitlines(resRaw) {
+			for _, l := range pycompat.SplitLines(resRaw) {
 				if strings.TrimSpace(l) != "" {
 					lines = append(lines, strings.TrimSpace(l))
 				}
@@ -642,14 +642,14 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string
 			}
 		}
 		if orig != nil {
-			merged := pyyaml.DeepCopy(orig).(*Map)
+			merged := pyyaml.DeepCopy(orig).(*pycompat.Map)
 			for _, fg := range []struct {
 				key    string
 				fields []string
 			}{{"domain", []string{"domains"}}, {"policy", []string{"policy"}}, {"subject", []string{"groups", "users", "flag_anonymous"}}, {"resources", []string{"resources"}}} {
 				changed := false
 				for _, f := range fg.fields {
-					if !pyEqual(u.Value(f), origUI.Value(f)) {
+					if !validation.PyEqual(u.Value(f), origUI.Value(f)) {
 						changed = true
 					}
 				}
@@ -667,7 +667,7 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*Map, []string
 	return backend, ui, errs, nil
 }
 
-func restoreRuleMetadata(ui []*Map, original []any) error {
+func restoreRuleMetadata(ui []*pycompat.Map, original []any) error {
 	seen := map[int64]bool{}
 	for _, u := range ui {
 		orig, err := originalRuleForUI(u, original, seen)
@@ -682,7 +682,7 @@ func restoreRuleMetadata(ui []*Map, original []any) error {
 	return nil
 }
 
-func moveRule(rules []*Map, i int, dir string) {
+func moveRule(rules []*pycompat.Map, i int, dir string) {
 	if dir == "up" && i > 0 {
 		rules[i-1], rules[i] = rules[i], rules[i-1]
 	} else if dir == "down" && i < len(rules)-1 {
@@ -690,9 +690,9 @@ func moveRule(rules []*Map, i int, dir string) {
 	}
 }
 
-func (c *Ctx) renderACL(status int, ui []*Map, activeDomain *string, loadError any, original []any) error {
+func (c *Ctx) renderACL(status int, ui []*pycompat.Map, activeDomain *string, loadError any, original []any) error {
 	if len(ui) == 0 && loadError == nil {
-		ui = []*Map{emptyUIRule()}
+		ui = []*pycompat.Map{emptyUIRule()}
 	}
 	snapshot := ""
 	if original != nil {
@@ -704,17 +704,17 @@ func (c *Ctx) renderACL(status int, ui []*Map, activeDomain *string, loadError a
 	rules := make([]any, len(ui))
 	order := []string{}
 	byDomain := map[string][]any{}
-	cookieDomains, cookiesKnown := AutheliaCookieDomains()
+	cookieDomains, cookiesKnown := c.App.Deps.AutheliaCookieDomains()
 	for i, u := range ui {
 		u.Set("idx", int64(i))
 		u.Delete("uncovered")
 		if cookiesKnown {
-			if unc := UncoveredNames(splitRuleDomains(pyStr(orValue(u.Value("domains"), ""))), cookieDomains); len(unc) > 0 {
+			if unc := UncoveredNames(splitRuleDomains(pyStr(pycompat.OrValue(u.Value("domains"), ""))), cookieDomains); len(unc) > 0 {
 				u.Set("uncovered", strings.Join(unc, ", "))
 			}
 		}
 		rules[i] = u
-		d := pyStr(orValue(u.Value("domains"), ""))
+		d := pyStr(pycompat.OrValue(u.Value("domains"), ""))
 		if _, seen := byDomain[d]; !seen {
 			order = append(order, d)
 		}
@@ -722,13 +722,13 @@ func (c *Ctx) renderACL(status int, ui []*Map, activeDomain *string, loadError a
 	}
 	groups := []any{}
 	for _, d := range order {
-		groups = append(groups, newMap("domain", d, "rules", byDomain[d]))
+		groups = append(groups, pycompat.NewMap("domain", d, "rules", byDomain[d]))
 	}
 	active := ""
 	if activeDomain != nil {
 		active = *activeDomain
 	} else if len(groups) > 0 {
-		active = pyStr(orValue(groups[0].(*Map).Value("domain"), ""))
+		active = pyStr(pycompat.OrValue(groups[0].(*pycompat.Map).Value("domain"), ""))
 	}
 	html, err := c.RenderString("authelia_acl_edit.html", map[string]any{"rules": rules, "groups": groups, "total_rules": int64(len(ui)),
 		"active_group_domain": active, "acl_load_error": loadError, "acl_snapshot": snapshot})
@@ -740,7 +740,7 @@ func (c *Ctx) renderACL(status int, ui []*Map, activeDomain *string, loadError a
 
 func (a *App) registerAutheliaACL() {
 	a.Handle("authelia_acl.edit_rules", func(c *Ctx) error {
-		original, err := loadBackendRules()
+		original, err := a.Deps.loadBackendRules()
 		if err != nil {
 			log.Printf("Failed to load Authelia rules: %v", err)
 			return c.renderACL(200, nil, nil, err.Error(), nil)
@@ -754,11 +754,11 @@ func (a *App) registerAutheliaACL() {
 				return c.renderACL(409, nil, nil, c.T("Access rules changed since this page was loaded. Reload before editing."), nil)
 			}
 		}
-		render := func(ui []*Map, active *string) error { return c.renderACL(200, ui, active, nil, original) }
+		render := func(ui []*pycompat.Map, active *string) error { return c.renderACL(200, ui, active, nil, original) }
 		if c.R.Method == http.MethodGet {
-			ui := make([]*Map, len(original))
+			ui := make([]*pycompat.Map, len(original))
 			for i, r := range original {
-				ui[i] = backendRuleToUI(r.(*Map), i)
+				ui[i] = backendRuleToUI(r.(*pycompat.Map), i)
 			}
 			return render(ui, nil)
 		}
@@ -769,7 +769,7 @@ func (a *App) registerAutheliaACL() {
 			if !has {
 				v = "-1"
 			}
-			n, err := parsePyIntString(v)
+			n, err := pycompat.ParseInt(v)
 			if err != nil {
 				return -1
 			}
@@ -821,7 +821,7 @@ func (a *App) registerAutheliaACL() {
 			if err != nil {
 				return err
 			}
-			ok, msg := SaveRulesFromYAML(dumped, rulesRevision(original), true)
+			ok, msg := a.Deps.SaveRulesFromYAML(dumped, rulesRevision(original), true)
 			cat := "danger"
 			if ok {
 				cat = "success"
@@ -832,9 +832,9 @@ func (a *App) registerAutheliaACL() {
 			}
 			if submit == "apply" {
 				c.Flash("Authelia rules saved successfully. Restarting Authelia...", "success")
-				restart := ConfigdRequest(newMap("action", "restart"))
+				restart := a.Deps.ConfigdRequest(pycompat.NewMap("action", "restart"))
 				if !truthy(restart.Value("ok")) {
-					c.Flash("Rules were saved, but Authelia could not be restarted: "+pyStr(orValue(restart.Value("error"), "unknown error")), "warning")
+					c.Flash("Rules were saved, but Authelia could not be restarted: "+pyStr(pycompat.OrValue(restart.Value("error"), "unknown error")), "warning")
 				} else if !waitForAutheliaHealthy(30 * time.Second) {
 					c.Flash("Authelia was restarted, but did not become ready before the health-check timed out. If the page does not open, refresh it in a few seconds.", "warning")
 				} else {

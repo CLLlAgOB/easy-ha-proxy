@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"encoding/json"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -24,7 +25,7 @@ func (c *Ctx) apiJSON(status int, payload any) error {
 	return c.JSON(status, value)
 }
 
-func apiObject(payload any) (*Map, error) { return asObject(dtoValue(payload)) }
+func apiObject(payload any) (*pycompat.Map, error) { return asObject(dtoValue(payload)) }
 
 func decodeDTO[T any](payload any) (T, error) {
 	var result T

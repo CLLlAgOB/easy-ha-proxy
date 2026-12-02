@@ -2,6 +2,7 @@ package pycompat
 
 import (
 	"strings"
+	"unicode"
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -61,3 +62,8 @@ func SplitLines(s string) []string {
 	}
 	return lines
 }
+
+// IsSpace matches Python's str.isspace, including its four ASCII separators.
+func IsSpace(r rune) bool { return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f) }
+
+func StripSpace(s string) string { return strings.TrimFunc(s, IsSpace) }

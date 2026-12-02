@@ -4,6 +4,8 @@ package app
 // a proxy to the root haproxy-healthd over its Unix socket.
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/router"
 	"fmt"
 	"io"
 	"log"
@@ -18,13 +20,8 @@ import (
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
-func healthdTransport() *UnixHTTP {
-	return &UnixHTTP{
-		Service:     "haproxy-healthd",
-		SocketPath:  strings.TrimSpace(envOr("HEALTHD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-healthd.sock")),
-		TokenHeader: "X-Healthd-Token",
-		Token:       strings.TrimSpace(os.Getenv("HEALTHD_TOKEN")),
-	}
+func (deps *Deps) healthdTransport() *UnixHTTP {
+	return &UnixHTTP{Service: "haproxy-healthd", SocketPath: deps.healthSocket, TokenHeader: "X-Healthd-Token", Token: deps.healthToken}
 }
 
 func envOr(key, def string) string {
@@ -36,8 +33,8 @@ func envOr(key, def string) string {
 
 // healthdCall is _get_json / _post_json: requests' raise_for_status unless the
 // status is accepted, and a non-JSON body as {"ok": False, "error": ...}.
-func healthdCall(method, path string, params []QueryValue, body any, timeout time.Duration, accepted ...int) (any, error) {
-	u := healthdTransport()
+func (deps *Deps) healthdCall(method, path string, params []router.QueryValue, body any, timeout time.Duration, accepted ...int) (any, error) {
+	u := deps.healthdTransport()
 	target := "http://localhost" + path
 	if len(params) > 0 {
 		vals := make([]string, 0, len(params))
@@ -86,20 +83,20 @@ func healthdCall(method, path string, params []QueryValue, body any, timeout tim
 	}
 	v, err := pyyaml.JSONLoads(raw)
 	if err != nil {
-		return newMap("ok", false, "error", "non-json response", "text", truncRunes(strings.ToValidUTF8(string(raw), "�"), 2000)), nil
+		return pycompat.NewMap("ok", false, "error", "non-json response", "text", pycompat.TruncateRunes(strings.ToValidUTF8(string(raw), "�"), 2000)), nil
 	}
 	return v, nil
 }
 
 // noAttr is the AttributeError a view hits calling a dict method on a non-dict.
 func noAttr(v any, attr string) error {
-	return fmt.Errorf("'%s' object has no attribute '%s'", pyTypeName(v), attr)
+	return fmt.Errorf("'%s' object has no attribute '%s'", pycompat.TypeName(v), attr)
 }
 
 // healthJSONError is the broad "except Exception" of each view: 502 with str(e).
 func (c *Ctx) healthJSONError(what string, err error) error {
 	log.Printf("healthd %s error: %v", what, err)
-	return c.JSON(502, newMap("ok", false, "error", err.Error()))
+	return c.JSON(502, pycompat.NewMap("ok", false, "error", err.Error()))
 }
 
 // queryInt is int(request.args.get(name, def)), ok=false on a ValueError.
@@ -108,7 +105,7 @@ func (c *Ctx) queryInt(name, def string) (int64, bool) {
 	if vals, has := c.R.URL.Query()[name]; has && len(vals) > 0 {
 		raw = vals[0]
 	}
-	n, err := parsePyIntString(raw)
+	n, err := pycompat.ParseInt(raw)
 	return n, err == nil
 }
 
@@ -165,7 +162,7 @@ func fnmatchRe(pat string) *regexp.Regexp {
 
 // strField is (payload.get(key) or "") for a value the view then calls
 // .strip() on: a truthy non-string is the AttributeError a 500 came from.
-func strField(payload *Map, key string) (string, error) {
+func strField(payload *pycompat.Map, key string) (string, error) {
 	v := payload.Value(key)
 	if !truthy(v) {
 		return "", nil
@@ -179,15 +176,15 @@ func strField(payload *Map, key string) (string, error) {
 
 func (a *App) registerHealth() {
 	a.Handle("routes.api_control_plane_health", func(c *Ctx) error {
-		return c.JSON(200, newMap("ok", true, "service", "haproxy-admin"))
+		return c.JSON(200, pycompat.NewMap("ok", true, "service", "haproxy-admin"))
 	})
 
 	a.Handle("routes.api_health_status", func(c *Ctx) error {
-		var params []QueryValue
+		var params []router.QueryValue
 		if c.queryDefault("refresh", "0") == "1" {
-			params = []QueryValue{{Key: "refresh", Value: "1"}}
+			params = []router.QueryValue{{Key: "refresh", Value: "1"}}
 		}
-		data, err := healthdCall(http.MethodGet, "/api/v1/health/status", params, nil, 12*time.Second)
+		data, err := a.Deps.healthdCall(http.MethodGet, "/api/v1/health/status", params, nil, 12*time.Second)
 		if err != nil {
 			return c.healthJSONError("status", err)
 		}
@@ -200,7 +197,7 @@ func (a *App) registerHealth() {
 			limit = 50
 		}
 		limit = max(1, min(limit, 500))
-		data, err := healthdCall(http.MethodGet, "/api/v1/health/events", []QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}, nil, 10*time.Second)
+		data, err := a.Deps.healthdCall(http.MethodGet, "/api/v1/health/events", []router.QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}, nil, 10*time.Second)
 		if err != nil {
 			return c.healthJSONError("events", err)
 		}
@@ -209,16 +206,16 @@ func (a *App) registerHealth() {
 
 	logs := func(what, param, path string) HandlerFunc {
 		return func(c *Ctx) error {
-			name := pyStripSpace(c.queryDefault(param, ""))
+			name := pycompat.StripSpace(c.queryDefault(param, ""))
 			if name == "" {
-				return c.JSON(400, newMap("ok", false, "error", param+" is required"))
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", param+" is required"))
 			}
 			tail, ok1 := c.queryInt("tail", "200")
 			since, ok2 := c.queryInt("since", "3600")
 			if !ok1 || !ok2 {
 				tail, since = 200, 3600
 			}
-			data, err := healthdCall(http.MethodGet, path, []QueryValue{{Key: param, Value: name}, {Key: "tail", Value: fmt.Sprint(tail)},
+			data, err := a.Deps.healthdCall(http.MethodGet, path, []router.QueryValue{{Key: param, Value: name}, {Key: "tail", Value: fmt.Sprint(tail)},
 				{Key: "since", Value: fmt.Sprint(since)}}, nil, 20*time.Second)
 			if err != nil {
 				return c.healthJSONError(what, err)
@@ -235,7 +232,7 @@ func (a *App) registerHealth() {
 			limit = 50
 		}
 		limit = max(1, min(limit, 500))
-		params := []QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}
+		params := []router.QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}
 		q := c.R.URL.Query()
 		_, hasUnit := q["unit"]
 		_, hasUnits := q["units"]
@@ -244,7 +241,7 @@ func (a *App) registerHealth() {
 			seen := map[string]bool{}
 			for _, raw := range append(append([]string{}, q["unit"]...), q["units"]...) {
 				for _, part := range strings.Split(raw, ",") {
-					unit := strings.TrimFunc(part, pyIsSpace)
+					unit := strings.TrimFunc(part, pycompat.IsSpace)
 					if unit == "" || seen[unit] {
 						continue
 					}
@@ -254,18 +251,18 @@ func (a *App) registerHealth() {
 			}
 			if len(units) > 0 {
 				for _, unit := range units {
-					params = append(params, QueryValue{Key: "unit", Value: unit})
+					params = append(params, router.QueryValue{Key: "unit", Value: unit})
 				}
 			} else {
 				// Preserve the distinction between omitted and explicitly empty.
-				params = append(params, QueryValue{Key: "units", Value: ""})
+				params = append(params, router.QueryValue{Key: "units", Value: ""})
 			}
 		}
-		data, err := healthdCall(http.MethodGet, "/api/v1/health/recent-systemd", params, nil, 20*time.Second, 400)
+		data, err := a.Deps.healthdCall(http.MethodGet, "/api/v1/health/recent-systemd", params, nil, 20*time.Second, 400)
 		if err != nil {
 			return c.healthJSONError("recent systemd logs", err)
 		}
-		m, isMap := asMap(data)
+		m, isMap := pycompat.AsMap(data)
 		if !isMap {
 			return c.healthJSONError("recent systemd logs", noAttr(data, "get"))
 		}
@@ -277,7 +274,7 @@ func (a *App) registerHealth() {
 	})
 
 	a.Handle("routes.api_health_capabilities", func(c *Ctx) error {
-		data, err := healthdCall(http.MethodGet, "/api/v1/control/capabilities", nil, nil, 10*time.Second)
+		data, err := a.Deps.healthdCall(http.MethodGet, "/api/v1/control/capabilities", nil, nil, 10*time.Second)
 		if err != nil {
 			return c.healthJSONError("capabilities", err)
 		}
@@ -301,9 +298,9 @@ func (a *App) registerHealth() {
 		if err != nil {
 			return err
 		}
-		kind := strings.ToLower(pyStripSpace(kindRaw))
-		name := pyStripSpace(nameRaw)
-		action := strings.ToLower(pyStripSpace(actionRaw))
+		kind := strings.ToLower(pycompat.StripSpace(kindRaw))
+		name := pycompat.StripSpace(nameRaw)
+		action := strings.ToLower(pycompat.StripSpace(actionRaw))
 		summary := "action: " + action
 		if !c.Superadmin() {
 			objectType := kind
@@ -312,36 +309,36 @@ func (a *App) registerHealth() {
 			}
 			c.RecordRequest("service.control", AuditEntry{ObjectType: objectType, ObjectID: name, Result: auditResultDenied,
 				Summary: summary, Detail: "superadmin required"})
-			return c.JSON(403, newMap("ok", false, "error", "forbidden"))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "forbidden"))
 		}
 		if kind != "systemd" && kind != "docker" {
-			return c.JSON(400, newMap("ok", false, "error", "kind must be systemd|docker"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "kind must be systemd|docker"))
 		}
 		if name == "" {
-			return c.JSON(400, newMap("ok", false, "error", "name is required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "name is required"))
 		}
 		switch action {
 		case "start", "stop", "restart", "reload":
 		default:
-			return c.JSON(400, newMap("ok", false, "error", "action must be start|stop|restart|reload"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "action must be start|stop|restart|reload"))
 		}
 
 		// The action must be one healthd offers for this unit or container.
-		capsV, err := healthdCall(http.MethodGet, "/api/v1/control/capabilities", nil, nil, 10*time.Second)
+		capsV, err := a.Deps.healthdCall(http.MethodGet, "/api/v1/control/capabilities", nil, nil, 10*time.Second)
 		if err != nil {
 			return c.healthJSONError("capabilities validate", err)
 		}
-		caps, isMap := asMap(capsV)
+		caps, isMap := pycompat.AsMap(capsV)
 		if !isMap {
 			return c.healthJSONError("capabilities validate", noAttr(capsV, "get"))
 		}
 		if caps.Value("ok") != true {
-			return c.JSON(502, newMap("ok", false, "error", "healthd capabilities not ok"))
+			return c.JSON(502, pycompat.NewMap("ok", false, "error", "healthd capabilities not ok"))
 		}
 		allowedV := caps.Value(kind)
 		allowed := map[string]bool{}
 		if truthy(allowedV) {
-			allowedMap, isMap := asMap(allowedV)
+			allowedMap, isMap := pycompat.AsMap(allowedV)
 			if !isMap {
 				return c.healthJSONError("capabilities validate", noAttr(allowedV, "items"))
 			}
@@ -370,31 +367,31 @@ func (a *App) registerHealth() {
 				names = append(names, k)
 			}
 			sort.Strings(names)
-			return c.JSON(403, newMap("ok", false, "error", "action not allowed", "allowed", strList(names...)))
+			return c.JSON(403, pycompat.NewMap("ok", false, "error", "action not allowed", "allowed", pycompat.StrList(names...)))
 		}
 
 		failed := func(err error) error {
 			log.Printf("healthd control error: %v", err)
 			c.RecordRequest("service.control", AuditEntry{ObjectType: kind, ObjectID: name, Result: auditResultFailure,
-				Summary: summary, Detail: truncRunes(err.Error(), 500)})
-			return c.JSON(502, newMap("ok", false, "error", err.Error()))
+				Summary: summary, Detail: pycompat.TruncateRunes(err.Error(), 500)})
+			return c.JSON(502, pycompat.NewMap("ok", false, "error", err.Error()))
 		}
-		dataV, err := healthdCall(http.MethodPost, "/api/v1/control", nil, newMap("kind", kind, "name", name, "action", action), 30*time.Second)
+		dataV, err := a.Deps.healthdCall(http.MethodPost, "/api/v1/control", nil, pycompat.NewMap("kind", kind, "name", name, "action", action), 30*time.Second)
 		if err != nil {
 			return failed(err)
 		}
-		data, isMap := asMap(dataV)
+		data, isMap := pycompat.AsMap(dataV)
 		if !isMap {
 			return failed(noAttr(dataV, "get"))
 		}
-		if !has(data, "text") {
-			out := pyStr(orValue(data.Value("stdout"), ""))
-			errText := pyStr(orValue(data.Value("stderr"), ""))
+		if !pycompat.Has(data, "text") {
+			out := pyStr(pycompat.OrValue(data.Value("stdout"), ""))
+			errText := pyStr(pycompat.OrValue(data.Value("stderr"), ""))
 			sep := ""
 			if out != "" && errText != "" {
 				sep = "\n"
 			}
-			data.Set("text", pyStripSpace(out+sep+errText))
+			data.Set("text", pycompat.StripSpace(out+sep+errText))
 		}
 		ok := truthy(data.Value("ok")) || truthy(data.Value("scheduled"))
 		if truthy(data.Value("scheduled")) {
@@ -402,7 +399,7 @@ func (a *App) registerHealth() {
 		}
 		detail := ""
 		if !ok {
-			detail = truncRunes(pyStr(orValue(data.Value("error"), data.Value("text"), "")), 500)
+			detail = pycompat.TruncateRunes(pyStr(pycompat.OrValue(data.Value("error"), data.Value("text"), "")), 500)
 		}
 		c.RecordRequest("service.control", AuditEntry{ObjectType: kind, ObjectID: name, Result: recordResult(ok), Summary: summary, Detail: detail})
 		status := 500

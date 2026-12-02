@@ -3,6 +3,7 @@ package app
 // Page views that only render a template (routes.py, routes_*.py).
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
 	"math"
 	"net/http"
@@ -44,13 +45,13 @@ func (c *Ctx) QueryStr(name string) string {
 }
 
 var (
-	monitoringRanges   = strList("1h", "6h", "24h", "7d", "30d", "90d", "1y")
-	auditRanges        = strList("1h", "24h", "7d", "30d", "90d", "all")
-	securityEventTypes = strList("SCANNER_PATH", "SCANNER_PATH_DECISIVE", "QUERY_INJECTION", "SCANNER_MULTI_CATEGORY",
+	monitoringRanges   = pycompat.StrList("1h", "6h", "24h", "7d", "30d", "90d", "1y")
+	auditRanges        = pycompat.StrList("1h", "24h", "7d", "30d", "90d", "all")
+	securityEventTypes = pycompat.StrList("SCANNER_PATH", "SCANNER_PATH_DECISIVE", "QUERY_INJECTION", "SCANNER_MULTI_CATEGORY",
 		"LOW_AND_SLOW_SCANNER", "NOT_FOUND_ENUMERATION", "WIDE_ENUMERATION", "MASS_ENUMERATION", "RECURRING_SCANNER",
 		"INVALID_HOST_ACTIVITY", "NOSNI_PROBING", "RATE_EXCEEDED", "ERROR_RATE_EXCEEDED", "LEGACY_HAPROXY_BAN",
 		"HARD_FLOOR_EPISODE", "SUBNET_CAMPAIGN")
-	dnsProviders = strList("cloudflare", "digitalocean", "route53", "rfc2136")
+	dnsProviders = pycompat.StrList("cloudflare", "digitalocean", "route53", "rfc2136")
 	liveWindows  = intList(30, 60, 300, 900)
 )
 
@@ -154,7 +155,7 @@ func (a *App) registerPages() {
 		if !(0 <= id && id <= limit) || !(0 <= ts && ts <= limit) || !(id != 0 || address != "") {
 			return Abort(400, "Invalid ban reference")
 		}
-		ban := newMap("id", id, "ip", address, "ts", ts)
+		ban := pycompat.NewMap("id", id, "ip", address, "ts", ts)
 		return c.Render("adaptive_ban_detail.html", map[string]any{"ban": ban})
 	})
 	a.Handle("routes.detection_rules_page", staticPage("detection_rules.html", nil))
@@ -226,5 +227,5 @@ func (a *App) registerAll() {
 	a.registerSimpleMode()
 	a.registerSimpleProtection()
 	a.registerSimpleAccess()
-	trashRestorers["udp"] = RestoreUDPForward
+	a.Deps.trashRestorers["udp"] = a.Deps.RestoreUDPForward
 }

@@ -5,6 +5,9 @@ package app
 // services_runtime.py.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -21,13 +24,9 @@ import (
 	"syscall"
 	"time"
 	"unicode"
-
-	"easy-ha-proxy/panel/internal/geoip"
 )
 
 // ---- cache.get_country_code ----
-
-var countryReader = geoip.NewReader(envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb"))
 
 func mustPrefixes(list ...string) []netip.Prefix {
 	out := make([]netip.Prefix, len(list))
@@ -73,8 +72,8 @@ func pyIsGlobal(a netip.Addr) bool {
 }
 
 // getCountryCode is cache.get_country_code: an uppercase ISO code, or "??".
-func getCountryCode(ip string) string {
-	a, ok := pyIPAddress(pyStripSpace(ip))
+func (deps *Deps) getCountryCode(ip string) string {
+	a, ok := validation.PyIPAddress(pycompat.StripSpace(ip))
 	if !ok {
 		return "??"
 	}
@@ -84,14 +83,14 @@ func getCountryCode(ip string) string {
 	if !pyIsGlobal(a) {
 		return "??"
 	}
-	iso, found := countryReader.CountryISO(a.String())
+	iso, found := deps.countryReader.CountryISO(a.String())
 	if !found {
 		return "??"
 	}
 	if iso == nil {
 		return "??"
 	}
-	code := strings.ToUpper(pyStripSpace(pyStr(iso)))
+	code := strings.ToUpper(pycompat.StripSpace(pyStr(iso)))
 	rs := []rune(code)
 	if len(rs) == 2 && unicode.IsLetter(rs[0]) && unicode.IsLetter(rs[1]) {
 		return code
@@ -103,9 +102,9 @@ func getCountryCode(ip string) string {
 
 var (
 	tablesMu      sync.Mutex
-	tableCache    = newMap("ban", nil, "err", nil)
+	tableCache    = pycompat.NewMap("ban", nil, "err", nil)
 	cacheTime     time.Time
-	banTableCache = newMap("ban", nil)
+	banTableCache = pycompat.NewMap("ban", nil)
 	banCacheTime  time.Time
 
 	tableNameRe1 = regexp.MustCompile(`\btable:\s*([^\s,]+)`)
@@ -114,18 +113,18 @@ var (
 
 var adaptiveBanCodes = []string{"40", "41"}
 
-func runtimeCmd(command string) (string, error) {
-	return HAProxyRuntimeCommand(command, SOCKET, 2*time.Second)
+func (deps *Deps) runtimeCmd(command string) (string, error) {
+	return haproxy.HAProxyRuntimeCommand(command, deps.SOCKET, 2*time.Second)
 }
 
-func listAllTables() ([]string, error) {
-	out, err := runtimeCmd("show table")
+func (deps *Deps) listAllTables() ([]string, error) {
+	out, err := deps.runtimeCmd("show table")
 	if err != nil {
 		return nil, err
 	}
 	names := map[string]bool{}
-	for _, ln := range pySplitlines(out) {
-		ln = pyStripSpace(ln)
+	for _, ln := range pycompat.SplitLines(out) {
+		ln = pycompat.StripSpace(ln)
 		if ln == "" || (strings.HasPrefix(ln, "#") && !strings.Contains(ln, "table")) {
 			continue
 		}
@@ -137,11 +136,11 @@ func listAllTables() ([]string, error) {
 			names[m[1]] = true
 		}
 	}
-	return sortedKeys(names), nil
+	return haproxy.SortedKeys(names), nil
 }
 
-func listErrTables() ([]string, error) {
-	all, err := listAllTables()
+func (deps *Deps) listErrTables() ([]string, error) {
+	all, err := deps.listAllTables()
 	if err != nil {
 		return nil, err
 	}
@@ -161,12 +160,12 @@ func listErrTables() ([]string, error) {
 }
 
 func tableRows(t any) []any {
-	l, _ := asList(get(t, "rows"))
+	l, _ := pycompat.AsList(pycompat.Get(t, "rows"))
 	return l
 }
 
 func rowAt(row any, i int) any {
-	l, _ := asList(row)
+	l, _ := pycompat.AsList(row)
 	if i < len(l) {
 		return l[i]
 	}
@@ -174,24 +173,24 @@ func rowAt(row any, i int) any {
 }
 
 func rowLen(row any) int {
-	l, _ := asList(row)
+	l, _ := pycompat.AsList(row)
 	return len(l)
 }
 
 func intStr(v any) int64 {
-	n, err := parsePyIntString(pyStr(v))
+	n, err := pycompat.ParseInt(pyStr(v))
 	if err != nil {
 		return 0
 	}
 	return n
 }
 
-func aggregateErrTables(tables []any) *Map {
+func aggregateErrTables(tables []any) *pycompat.Map {
 	type acc struct{ cnt, exp int64 }
 	var order []string
 	byIP := map[string]*acc{}
 	for _, t := range tables {
-		if !truthy(t) || !truthy(get(t, "rows")) {
+		if !truthy(t) || !truthy(pycompat.Get(t, "rows")) {
 			continue
 		}
 		for _, row := range tableRows(t) {
@@ -214,12 +213,12 @@ func aggregateErrTables(tables []any) *Map {
 	for _, ip := range order {
 		rows = append(rows, []any{ip, byIP[ip].cnt, byIP[ip].exp})
 	}
-	return newMap("headers", strList("IP Address", "Error Count", "Expires"), "rows", rows,
-		"meta", newMap("name", "tbl_err_all", "used", int64(len(rows)), "size", int64(len(rows))))
+	return pycompat.NewMap("headers", pycompat.StrList("IP Address", "Error Count", "Expires"), "rows", rows,
+		"meta", pycompat.NewMap("name", "tbl_err_all", "used", int64(len(rows)), "size", int64(len(rows))))
 }
 
 // applyAdaptiveExpiry is _apply_adaptive_expiry: an adaptive ban's real end.
-func applyAdaptiveExpiry(ban *Map) error {
+func (deps *Deps) applyAdaptiveExpiry(ban *pycompat.Map) error {
 	if ban == nil || !truthy(ban.Value("rows")) {
 		return nil
 	}
@@ -233,15 +232,15 @@ func applyAdaptiveExpiry(ban *Map) error {
 	if !any40 {
 		return nil
 	}
-	schedule, err := daemonClients().GuarddBanSchedule()
+	schedule, err := deps.clients.GuarddBanSchedule()
 	if err != nil {
 		return nil
 	}
 	if !truthy(schedule.Value("enforcing")) {
 		return nil
 	}
-	held := orValue(schedule.Value("bans"), newMap())
-	heldMap, ok := asMap(held)
+	held := pycompat.OrValue(schedule.Value("bans"), pycompat.NewMap())
+	heldMap, ok := pycompat.AsMap(held)
 	if !ok {
 		return noAttr(held, "get")
 	}
@@ -258,17 +257,17 @@ func applyAdaptiveExpiry(ban *Map) error {
 		if !truthy(until) || now == 0 {
 			continue
 		}
-		n, err := pyInt(until)
+		n, err := pycompat.Int(until)
 		if err != nil {
 			return err
 		}
-		l, _ := asList(row)
+		l, _ := pycompat.AsList(row)
 		l[3] = strconv.FormatInt(max(0, n-now), 10)
 		fromSchedule = append(fromSchedule, rowAt(row, 0))
 	}
-	meta, ok := asMap(ban.Value("meta"))
+	meta, ok := pycompat.AsMap(ban.Value("meta"))
 	if !ok {
-		meta = newMap()
+		meta = pycompat.NewMap()
 		ban.Set("meta", meta)
 	}
 	meta.Set("expiry_from_schedule", fromSchedule)
@@ -281,19 +280,19 @@ func invalidateTableCache() {
 	tablesMu.Unlock()
 }
 
-func parseBanTable() (*Map, error) {
-	raw, err := runtimeCmd("show table tbl_ban")
+func (deps *Deps) parseBanTable() (*pycompat.Map, error) {
+	raw, err := deps.runtimeCmd("show table tbl_ban")
 	if err != nil {
 		return nil, err
 	}
-	ban := ParseTableOutput(raw)
-	if err := applyAdaptiveExpiry(ban); err != nil {
+	ban := haproxy.ParseTableOutput(raw)
+	if err := deps.applyAdaptiveExpiry(ban); err != nil {
 		return nil, err
 	}
 	return ban, nil
 }
 
-func mapOrNil(m *Map) any {
+func mapOrNil(m *pycompat.Map) any {
 	if m == nil {
 		return nil
 	}
@@ -301,23 +300,23 @@ func mapOrNil(m *Map) any {
 }
 
 // getTables is get_tables: tbl_ban plus the totals of every tbl_err_*, cached 5 s.
-func getTables(includeErrors bool) *Map {
+func (deps *Deps) getTables(includeErrors bool) *pycompat.Map {
 	tablesMu.Lock()
 	defer tablesMu.Unlock()
 	fresh := func(t time.Time) bool { return !t.IsZero() && time.Since(t) <= 5*time.Second }
 	if !includeErrors {
 		if fresh(cacheTime) {
-			return newMap("ban", tableCache.Value("ban"))
+			return pycompat.NewMap("ban", tableCache.Value("ban"))
 		}
 		if fresh(banCacheTime) {
 			return banTableCache
 		}
-		ban, err := parseBanTable()
+		ban, err := deps.parseBanTable()
 		if err != nil {
 			log.Printf("parse ban table: %v", err)
-			banTableCache = newMap("ban", nil)
+			banTableCache = pycompat.NewMap("ban", nil)
 		} else {
-			banTableCache = newMap("ban", mapOrNil(ban))
+			banTableCache = pycompat.NewMap("ban", mapOrNil(ban))
 		}
 		banCacheTime = time.Now()
 		return banTableCache
@@ -325,31 +324,31 @@ func getTables(includeErrors bool) *Map {
 	if fresh(cacheTime) {
 		return tableCache
 	}
-	build := func() (*Map, error) {
-		ban, err := parseBanTable()
+	build := func() (*pycompat.Map, error) {
+		ban, err := deps.parseBanTable()
 		if err != nil {
 			return nil, err
 		}
-		names, err := listErrTables()
+		names, err := deps.listErrTables()
 		if err != nil {
 			return nil, err
 		}
 		multi := []any{}
 		tables := []any{}
 		for _, name := range names {
-			raw, err := runtimeCmd("show table " + name)
+			raw, err := deps.runtimeCmd("show table " + name)
 			if err != nil {
 				return nil, err
 			}
-			parsed := mapOrNil(ParseTableOutput(raw))
-			multi = append(multi, newMap("name", name, "table", parsed))
+			parsed := mapOrNil(haproxy.ParseTableOutput(raw))
+			multi = append(multi, pycompat.NewMap("name", name, "table", parsed))
 			tables = append(tables, parsed)
 		}
-		return newMap("ban", mapOrNil(ban), "err", aggregateErrTables(tables), "err_multi", multi), nil
+		return pycompat.NewMap("ban", mapOrNil(ban), "err", aggregateErrTables(tables), "err_multi", multi), nil
 	}
 	if t, err := build(); err != nil {
 		log.Printf("parse tables: %v", err)
-		tableCache = newMap("ban", nil, "err", nil, "err_multi", []any{})
+		tableCache = pycompat.NewMap("ban", nil, "err", nil, "err_multi", []any{})
 	} else {
 		tableCache = t
 	}
@@ -357,9 +356,9 @@ func getTables(includeErrors bool) *Map {
 	return tableCache
 }
 
-func getTablesRaw() (*Map, error) {
+func (deps *Deps) getTablesRaw() (*pycompat.Map, error) {
 	safe := func(command string) string {
-		out, err := runtimeCmd(command)
+		out, err := deps.runtimeCmd(command)
 		if err != nil {
 			log.Printf("raw table error: %v", err)
 			return "ERROR: " + err.Error()
@@ -368,53 +367,53 @@ func getTablesRaw() (*Map, error) {
 	}
 	banRaw := safe("show table tbl_ban")
 	ipAuthRaw := safe("show table tbl_ip_auth")
-	names, err := listErrTables()
+	names, err := deps.listErrTables()
 	if err != nil {
 		return nil, err // _list_err_tables raised: so did get_tables_raw
 	}
 	if len(names) == 0 {
-		return newMap("ban_raw", banRaw, "err_raw", safe("show table tbl_err")+"\n\n"+ipAuthRaw), nil
+		return pycompat.NewMap("ban_raw", banRaw, "err_raw", safe("show table tbl_err")+"\n\n"+ipAuthRaw), nil
 	}
-	errRaw := newMap()
+	errRaw := pycompat.NewMap()
 	for _, n := range names {
 		errRaw.Set(n, safe("show table "+n))
 	}
 	errRaw.Set("tbl_ip_auth", ipAuthRaw)
-	return newMap("ban_raw", banRaw, "err_raw", errRaw), nil
+	return pycompat.NewMap("ban_raw", banRaw, "err_raw", errRaw), nil
 }
 
-func ipAuthEmpty(errText string) *Map {
-	return newMap("headers", strList("IP", "Flag (gpc0)", "TTL (sec)"), "rows", []any{},
-		"meta", newMap("name", "tbl_ip_auth", "used", int64(0), "size", int64(0), "error", errText))
+func ipAuthEmpty(errText string) *pycompat.Map {
+	return pycompat.NewMap("headers", pycompat.StrList("IP", "Flag (gpc0)", "TTL (sec)"), "rows", []any{},
+		"meta", pycompat.NewMap("name", "tbl_ip_auth", "used", int64(0), "size", int64(0), "error", errText))
 }
 
 // getIPAuthTable is get_ip_auth_table.
-func getIPAuthTable() (*Map, error) {
-	raw, err := runtimeCmd("show table tbl_ip_auth")
+func (deps *Deps) getIPAuthTable() (*pycompat.Map, error) {
+	raw, err := deps.runtimeCmd("show table tbl_ip_auth")
 	if err != nil {
 		log.Printf("ip_auth table error: %v", err)
 		return ipAuthEmpty("exception: " + err.Error()), nil
 	}
-	rawStrip := pyStripSpace(raw)
+	rawStrip := pycompat.StripSpace(raw)
 	if rawStrip == "" || strings.Contains(rawStrip, "Unknown table") || strings.Contains(rawStrip, "No such table") {
 		return ipAuthEmpty("table_missing"), nil
 	}
 	rows := []any{}
 	var size, used int64
-	for _, line := range pySplitlines(rawStrip) {
-		line = pyStripSpace(line)
+	for _, line := range pycompat.SplitLines(rawStrip) {
+		line = pycompat.StripSpace(line)
 		if line == "" {
 			continue
 		}
 		if strings.HasPrefix(line, "# table:") {
 			for _, p := range strings.Split(line, ",") {
-				p = pyStripSpace(p)
+				p = pycompat.StripSpace(p)
 				if v, ok := strings.CutPrefix(p, "size="); ok {
-					if n, err := parsePyIntString(v); err == nil {
+					if n, err := pycompat.ParseInt(v); err == nil {
 						size = n
 					}
 				} else if v, ok := strings.CutPrefix(p, "used="); ok {
-					if n, err := parsePyIntString(v); err == nil {
+					if n, err := pycompat.ParseInt(v); err == nil {
 						used = n
 					}
 				}
@@ -428,9 +427,9 @@ func getIPAuthTable() (*Map, error) {
 			case strings.HasPrefix(token, "key="):
 				ip = token[4:]
 			case strings.HasPrefix(token, "gpc0="):
-				flag, _ = parsePyIntString(token[5:])
+				flag, _ = pycompat.ParseInt(token[5:])
 			case strings.HasPrefix(token, "exp="):
-				if ms, err := parsePyIntString(token[4:]); err == nil {
+				if ms, err := pycompat.ParseInt(token[4:]); err == nil {
 					ttl = max(0, pyFloorDiv(ms, 1000))
 				} else {
 					ttl = 0
@@ -441,20 +440,20 @@ func getIPAuthTable() (*Map, error) {
 			rows = append(rows, []any{ip, flag, ttl})
 		}
 	}
-	identities := newMap()
-	if id, err := daemonClients().GuarddIdentities(); err != nil {
+	identities := pycompat.NewMap()
+	if id, err := deps.clients.GuarddIdentities(); err != nil {
 		if !isUnavailable(err) {
 			return nil, err
 		}
 	} else {
-		v := orValue(id.Value("users_by_ip"), newMap())
-		m, ok := asMap(v)
+		v := pycompat.OrValue(id.Value("users_by_ip"), pycompat.NewMap())
+		m, ok := pycompat.AsMap(v)
 		if !ok {
 			return nil, noAttr(v, "get")
 		}
 		identities = m
 	}
-	usersByIP := newMap()
+	usersByIP := pycompat.NewMap()
 	for _, row := range rows {
 		r := row.([]any)
 		if r[1].(int64) > 0 {
@@ -471,8 +470,8 @@ func getIPAuthTable() (*Map, error) {
 	if size == 0 {
 		size = int64(len(rows))
 	}
-	return newMap("users_by_ip", usersByIP, "headers", strList("IP", "Flag (gpc0)", "TTL (sec)"), "rows", rows,
-		"meta", newMap("name", "tbl_ip_auth", "used", used, "size", size, "error", nil)), nil
+	return pycompat.NewMap("users_by_ip", usersByIP, "headers", pycompat.StrList("IP", "Flag (gpc0)", "TTL (sec)"), "rows", rows,
+		"meta", pycompat.NewMap("name", "tbl_ip_auth", "used", used, "size", size, "error", nil)), nil
 }
 
 func pyFloorDiv(a, b int64) int64 {
@@ -494,13 +493,13 @@ func readTextUniversal(path string) (string, error) {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), nil
 }
 
-func aclIDFor(filePath string) (string, error) {
-	out, err := runtimeCmd("show acl")
+func (deps *Deps) aclIDFor(filePath string) (string, error) {
+	out, err := deps.runtimeCmd("show acl")
 	if err != nil {
 		return "", err
 	}
-	for _, line := range pySplitlines(out) {
-		parts := strings.Fields(pyStripSpace(line))
+	for _, line := range pycompat.SplitLines(out) {
+		parts := strings.Fields(pycompat.StripSpace(line))
 		if len(parts) < 2 {
 			continue
 		}
@@ -511,25 +510,25 @@ func aclIDFor(filePath string) (string, error) {
 	return "", nil
 }
 
-func aclDumpFor(filePath string) (string, error) {
-	id, err := aclIDFor(filePath)
+func (deps *Deps) aclDumpFor(filePath string) (string, error) {
+	id, err := deps.aclIDFor(filePath)
 	if err != nil {
 		return "", err
 	}
 	if id == "" {
 		return fmt.Sprintf("(ACL for %s was not found in memory)", filePath), nil
 	}
-	body, err := runtimeCmd("show acl " + id)
+	body, err := deps.runtimeCmd("show acl " + id)
 	if err != nil {
 		return "", err
 	}
-	if t := pyStripSpace(body); t != "" {
+	if t := pycompat.StripSpace(body); t != "" {
 		return t, nil
 	}
 	return fmt.Sprintf("(ACL %s is empty)", id), nil
 }
 
-func getWhitelists() *Map {
+func (deps *Deps) getWhitelists() *pycompat.Map {
 	file := func(path string) string {
 		if _, err := os.Stat(path); err != nil {
 			return "(file is missing)"
@@ -541,18 +540,18 @@ func getWhitelists() *Map {
 		return text
 	}
 	runtime := func(path string) string {
-		out, err := aclDumpFor(path)
+		out, err := deps.aclDumpFor(path)
 		if err != nil {
 			return "(runtime ACL read error: " + err.Error() + ")"
 		}
 		return out
 	}
-	return newMap("geo_file_path", WhitelistFile, "geo_file", file(WhitelistFile), "geo_runtime", runtime(WhitelistFile),
-		"global_file_path", WhitelistGlobalFile, "global_file", file(WhitelistGlobalFile),
-		"global_runtime", runtime(WhitelistGlobalFile))
+	return pycompat.NewMap("geo_file_path", deps.WhitelistFile, "geo_file", file(deps.WhitelistFile), "geo_runtime", runtime(deps.WhitelistFile),
+		"global_file_path", deps.WhitelistGlobalFile, "global_file", file(deps.WhitelistGlobalFile),
+		"global_runtime", runtime(deps.WhitelistGlobalFile))
 }
 
-func runtimeOK(response string) bool { return pyStripSpace(response) == "" }
+func runtimeOK(response string) bool { return pycompat.StripSpace(response) == "" }
 
 var reloadOKRe = regexp.MustCompile(`\breload ok\b`)
 
@@ -561,28 +560,28 @@ func reloadOK(result string) bool { return reloadOKRe.MatchString(strings.ToLowe
 var ipv4DottedRe = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
 
 // unbanIP is unban_ip: (text, status).
-func unbanIP(ip string) (string, int, error) {
-	addr, ok := pyIPAddress(ip)
+func (deps *Deps) unbanIP(ip string) (string, int, error) {
+	addr, ok := validation.PyIPAddress(ip)
 	if !ok || addr.Zone() != "" {
 		return "Invalid IP", 400, nil
 	}
 	ip = addr.Unmap().String()
 	engineNote := ""
-	answer, err := daemonClients().GuarddForgetBan(ip)
+	answer, err := deps.clients.GuarddForgetBan(ip)
 	if err != nil {
 		log.Printf("adaptive engine not reachable while unbanning %s: %v", ip, err)
 		engineNote = "Lifted in HAProxy, but the adaptive engine did not answer: a ban it scheduled may come back."
 	}
-	if m, ok := asMap(answer); ok && err == nil {
+	if m, ok := pycompat.AsMap(answer); ok && err == nil {
 		if truthy(m.Value("cleared")) {
 			invalidateTableCache()
 			return "OK", 200, nil
 		}
 		if truthy(m.Value("refused")) {
-			return "HAProxy did not lift the ban: " + truncRunes(pyStr(m.Value("refused")), 200), 502, nil
+			return "HAProxy did not lift the ban: " + pycompat.TruncateRunes(pyStr(m.Value("refused")), 200), 502, nil
 		}
 	}
-	response, err := runtimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 0", ip))
+	response, err := deps.runtimeCmd(fmt.Sprintf("set table tbl_ban key %s data.gpc0 0", ip))
 	if err != nil {
 		var oe *OSError
 		if errors.As(err, &oe) {
@@ -591,7 +590,7 @@ func unbanIP(ip string) (string, int, error) {
 		return "", 0, err
 	}
 	if !runtimeOK(response) {
-		return "HAProxy did not lift the ban: " + truncRunes(pyStripSpace(response), 200), 502, nil
+		return "HAProxy did not lift the ban: " + pycompat.TruncateRunes(pycompat.StripSpace(response), 200), 502, nil
 	}
 	invalidateTableCache()
 	if engineNote != "" {
@@ -607,30 +606,30 @@ func whitelistOutcome(done, cidr, runtime, reload string) (string, int) {
 	if runtimeOK(runtime) {
 		return fmt.Sprintf("%s in the running HAProxy: %s. The reload failed, so it is in the file but the next restart may not have it: %s", done, cidr, reload), 200
 	}
-	rt := pyStripSpace(runtime)
+	rt := pycompat.StripSpace(runtime)
 	if rt == "" {
 		rt = "no answer"
 	}
 	return fmt.Sprintf("Saved to the file, but HAProxy did not take it: %s. Runtime: %s; reload: %s", cidr, rt, reload), 502
 }
 
-func aclRuntime(filePath, verb, cidr string) (string, error) {
-	id, err := aclIDFor(filePath)
+func (deps *Deps) aclRuntime(filePath, verb, cidr string) (string, error) {
+	id, err := deps.aclIDFor(filePath)
 	if err != nil {
 		return "", err
 	}
 	if id == "" {
 		return "ACL-id not found; skipped runtime update", nil
 	}
-	out, err := runtimeCmd(fmt.Sprintf("%s acl %s %s", verb, id, cidr))
+	out, err := deps.runtimeCmd(fmt.Sprintf("%s acl %s %s", verb, id, cidr))
 	if err != nil {
 		return "", err
 	}
-	return pyStripSpace(out), nil
+	return pycompat.StripSpace(out), nil
 }
 
-func safeRuntimeACL(action, filePath, verb, cidr string) string {
-	out, err := aclRuntime(filePath, verb, cidr)
+func (deps *Deps) safeRuntimeACL(action, filePath, verb, cidr string) string {
+	out, err := deps.aclRuntime(filePath, verb, cidr)
 	if err != nil {
 		log.Printf("whitelist runtime ACL %s failed for %s: %v", action, cidr, err)
 		return fmt.Sprintf("runtime ACL %s failed: %s", action, err.Error())
@@ -653,12 +652,12 @@ func canonicalCIDR(value string) (string, bool) {
 // narrow enough to be added. An earlier release may have stored a wider one,
 // and that still has to be removable.
 func parseCIDR(value string) (cidr string, addable, ok bool) {
-	text := pyStripSpace(value)
+	text := pycompat.StripSpace(value)
 	if text == "" {
 		return "", false, false
 	}
 	if strings.Contains(text, "/") {
-		p, ok := pyIPNetwork(text)
+		p, ok := validation.PyIPNetwork(text)
 		if !ok {
 			return "", false, false
 		}
@@ -668,7 +667,7 @@ func parseCIDR(value string) (cidr string, addable, ok bool) {
 		}
 		return p.String(), p.Bits() >= minimum, true
 	}
-	a, ok := pyIPAddress(text)
+	a, ok := validation.PyIPAddress(text)
 	if !ok {
 		return "", false, false
 	}
@@ -691,8 +690,8 @@ func ensureFile(path, header, label string) {
 	_ = os.Chmod(path, 0o644)
 }
 
-func ensureWhitelistGlobalFile() {
-	ensureFile(WhitelistGlobalFile, "# HAProxy global whitelist\n", "ensure_whitelist_global_file")
+func (deps *Deps) ensureWhitelistGlobalFile() {
+	ensureFile(deps.WhitelistGlobalFile, "# HAProxy global whitelist\n", "ensure_whitelist_global_file")
 }
 
 // splitKeepEnds is readlines(): lines with their endings (universal newlines read as "\n").
@@ -748,14 +747,14 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 func toggleCIDRInFile(path, cidr string, addable bool) (removed, added bool, err error) {
 	err = rewriteLocked(path, func(lines []string) ([]string, bool) {
 		for _, l := range lines {
-			if pyStripSpace(l) == cidr {
+			if pycompat.StripSpace(l) == cidr {
 				removed = true
 			}
 		}
 		var kept []string
 		if removed {
 			for _, l := range lines {
-				if pyStripSpace(l) != cidr {
+				if pycompat.StripSpace(l) != cidr {
 					kept = append(kept, l)
 				}
 			}
@@ -774,18 +773,18 @@ func toggleCIDRInFile(path, cidr string, addable bool) (removed, added bool, err
 	return removed, added, err
 }
 
-func toggleWhitelist(ip string, global bool) (string, int) {
+func (deps *Deps) toggleWhitelist(ip string, global bool) (string, int) {
 	cidr, addable, ok := parseCIDR(ip)
 	if !ok {
 		return "Invalid IP/network", 400
 	}
-	path, action := WhitelistFile, ""
+	path, action := deps.WhitelistFile, ""
 	if global {
-		path = WhitelistGlobalFile
-		ensureWhitelistGlobalFile()
+		path = deps.WhitelistGlobalFile
+		deps.ensureWhitelistGlobalFile()
 		action = "-global"
 	} else {
-		EnsureWhitelistFile()
+		deps.EnsureWhitelistFile()
 	}
 	removed, added, err := toggleCIDRInFile(path, cidr, addable)
 	if err != nil {
@@ -798,15 +797,15 @@ func toggleWhitelist(ip string, global bool) (string, int) {
 		return "Invalid IP/network", 400
 	}
 	if removed {
-		rt := safeRuntimeACL("remove"+action, path, "del", cidr)
-		rl := ReloadHAProxy()
+		rt := deps.safeRuntimeACL("remove"+action, path, "del", cidr)
+		rl := deps.ReloadHAProxy()
 		if global {
 			return whitelistOutcome("Removed from global allow list", cidr, rt, rl)
 		}
 		return whitelistOutcome("Removed", cidr, rt, rl)
 	}
-	rt := safeRuntimeACL("add"+action, path, "add", cidr)
-	rl := ReloadHAProxy()
+	rt := deps.safeRuntimeACL("add"+action, path, "add", cidr)
+	rl := deps.ReloadHAProxy()
 	if global {
 		return whitelistOutcome("Added to global allow list", cidr, rt, rl)
 	}
@@ -817,20 +816,20 @@ func toggleWhitelist(ip string, global bool) (string, int) {
 }
 
 // removeHostFromGlobalWhitelist is remove_host_from_global_whitelist.
-func removeHostFromGlobalWhitelist(ip string) (bool, string) {
-	text := pyStripSpace(ip)
-	a, ok := pyIPAddress(text)
+func (deps *Deps) removeHostFromGlobalWhitelist(ip string) (bool, string) {
+	text := pycompat.StripSpace(ip)
+	a, ok := validation.PyIPAddress(text)
 	if !ok {
 		return false, "Invalid IP"
 	}
 	forms := map[string]bool{a.String(): true, fmt.Sprintf("%s/%d", a.String(), a.BitLen()): true}
-	ensureWhitelistGlobalFile()
+	deps.ensureWhitelistGlobalFile()
 	var removedForms []string
-	err := rewriteLocked(WhitelistGlobalFile, func(lines []string) ([]string, bool) {
+	err := rewriteLocked(deps.WhitelistGlobalFile, func(lines []string) ([]string, bool) {
 		var kept []string
 		for _, l := range lines {
-			if forms[pyStripSpace(l)] {
-				removedForms = append(removedForms, pyStripSpace(l))
+			if forms[pycompat.StripSpace(l)] {
+				removedForms = append(removedForms, pycompat.StripSpace(l))
 			} else {
 				if !strings.HasSuffix(l, "\n") {
 					l += "\n"
@@ -845,29 +844,29 @@ func removeHostFromGlobalWhitelist(ip string) (bool, string) {
 		return false, err.Error()
 	}
 	for _, form := range removedForms {
-		safeRuntimeACL("remove-global", WhitelistGlobalFile, "del", form)
+		deps.safeRuntimeACL("remove-global", deps.WhitelistGlobalFile, "del", form)
 	}
 	if len(removedForms) > 0 {
-		ReloadHAProxy()
+		deps.ReloadHAProxy()
 	}
 	return len(removedForms) > 0, ""
 }
 
 // ---- sessions, backends, attackers ----
 
-func allAdminSockets() []string {
-	dir := filepath.Dir(SOCKET)
+func (deps *Deps) allAdminSockets() []string {
+	dir := filepath.Dir(deps.SOCKET)
 	if dir == "" || dir == "." {
 		dir = "/run/haproxy"
 	}
-	base := filepath.Base(SOCKET)
+	base := filepath.Base(deps.SOCKET)
 	if base == "" || base == "." {
 		base = "admin.sock"
 	}
 	re := regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `(\.\d+)?$`)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []string{SOCKET}
+		return []string{deps.SOCKET}
 	}
 	var out []string
 	for _, e := range entries {
@@ -877,25 +876,25 @@ func allAdminSockets() []string {
 	}
 	sort.Strings(out)
 	if len(out) == 0 {
-		return []string{SOCKET}
+		return []string{deps.SOCKET}
 	}
 	return out
 }
 
-func getConnections() (*Map, error) {
-	var all []*Map
-	for _, sock := range allAdminSockets() {
-		raw, err := HAProxyRuntimeCommand("show sess", sock, 2*time.Second)
+func (deps *Deps) getConnections() (*pycompat.Map, error) {
+	var all []*pycompat.Map
+	for _, sock := range deps.allAdminSockets() {
+		raw, err := haproxy.HAProxyRuntimeCommand("show sess", sock, 2*time.Second)
 		if err != nil {
 			return nil, err
 		}
 		if strings.HasPrefix(raw, "Command") {
 			continue
 		}
-		for _, c := range ParseSessions(raw) {
-			m, _ := asMap(c)
+		for _, c := range haproxy.ParseSessions(raw) {
+			m, _ := pycompat.AsMap(c)
 			if m == nil || !truthy(m.Value("src_ip")) || strings.HasPrefix(pyStr(m.Value("src_ip")), "unix:") ||
-				strings.ToUpper(pyStr(orValue(m.Value("fe"), ""))) == "GLOBAL" {
+				strings.ToUpper(pyStr(pycompat.OrValue(m.Value("fe"), ""))) == "GLOBAL" {
 				continue
 			}
 			all = append(all, m)
@@ -918,13 +917,13 @@ func getConnections() (*Map, error) {
 	})
 	items := []any{}
 	for _, ip := range order {
-		items = append(items, newMap("src_ip", ip, "count", counts[ip], "country", getCountryCode(ip)))
+		items = append(items, pycompat.NewMap("src_ip", ip, "count", counts[ip], "country", deps.getCountryCode(ip)))
 	}
-	return newMap("list", items, "total", int64(len(all))), nil
+	return pycompat.NewMap("list", items, "total", int64(len(all))), nil
 }
 
 func showStat(sock string) string {
-	out, err := HAProxyRuntimeCommand("show stat", sock, 2*time.Second)
+	out, err := haproxy.HAProxyRuntimeCommand("show stat", sock, 2*time.Second)
 	if err != nil {
 		log.Printf("show stat failed on %s: %v", sock, err)
 		return ""
@@ -946,16 +945,16 @@ func (r statRow) has(key string) bool { return r[key] != nil }
 
 // parseShowStat is _parse_show_stat (csv.DictReader over the CSV).
 func parseShowStat(text string) []statRow {
-	if pyStripSpace(text) == "" {
+	if pycompat.StripSpace(text) == "" {
 		return nil
 	}
 	var lines []string
-	for _, ln := range pySplitlines(text) {
-		if pyStripSpace(ln) != "" {
+	for _, ln := range pycompat.SplitLines(text) {
+		if pycompat.StripSpace(ln) != "" {
 			lines = append(lines, ln)
 		}
 	}
-	header := pyStripSpace(strings.TrimLeft(lines[0], "# "))
+	header := pycompat.StripSpace(strings.TrimLeft(lines[0], "# "))
 	r := csv.NewReader(strings.NewReader(strings.Join(append([]string{header}, lines[1:]...), "\n")))
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
@@ -1027,8 +1026,8 @@ func siteHosts(display string) []any {
 	hosts := []any{}
 	seen := map[string]bool{}
 	for _, part := range strings.Split(display, ",") {
-		host := strings.TrimRight(strings.ToLower(pyStripSpace(part)), ".")
-		if d := strings.ReplaceAll(host, ".", ""); d != "" && pyIsDigit(d) {
+		host := strings.TrimRight(strings.ToLower(pycompat.StripSpace(part)), ".")
+		if d := strings.ReplaceAll(host, ".", ""); d != "" && pycompat.IsDigit(d) {
 			continue
 		}
 		if len(host) >= 1 && len(host) <= 253 && siteHostRe.MatchString(host) && !seen[host] {
@@ -1039,9 +1038,9 @@ func siteHosts(display string) []any {
 	return hosts
 }
 
-func getBackendsStatus() *Map {
+func (deps *Deps) getBackendsStatus() *pycompat.Map {
 	var rows []statRow
-	for _, sock := range allAdminSockets() {
+	for _, sock := range deps.allAdminSockets() {
 		if txt := showStat(sock); txt != "" {
 			rows = append(rows, parseShowStat(txt)...)
 		}
@@ -1065,7 +1064,7 @@ func getBackendsStatus() *Map {
 		if sv := r.get("svname"); r.has("svname") && (sv == "FRONTEND" || sv == "BACKEND") {
 			continue
 		}
-		be := pyStripSpace(r.get("pxname"))
+		be := pycompat.StripSpace(r.get("pxname"))
 		if be == "" || isServiceBackend(be) {
 			continue
 		}
@@ -1073,7 +1072,7 @@ func getBackendsStatus() *Map {
 	}
 	names := loadDisplayMap()
 	isUp := func(status string) bool {
-		s := strings.ToLower(pyStripSpace(status))
+		s := strings.ToLower(pycompat.StripSpace(status))
 		return strings.HasPrefix(s, "up") || s == "no check" || s == "open" || strings.HasPrefix(s, "ready")
 	}
 	keys := make([]string, 0, len(byBE))
@@ -1113,16 +1112,16 @@ func getBackendsStatus() *Map {
 		if kind == "site" {
 			hosts = siteHosts(names[be])
 		}
-		items = append(items, newMap("backend", be, "site", display, "up", ups, "down", downs, "total", total,
+		items = append(items, pycompat.NewMap("backend", be, "site", display, "up", ups, "down", downs, "total", total,
 			"status", color, "kind", kind, "hosts", hosts))
 	}
-	return newMap("items", items)
+	return pycompat.NewMap("items", items)
 }
 
-func normalizeAttackers(src any) []any {
-	if m, ok := asMap(src); ok {
+func (deps *Deps) normalizeAttackers(src any) []any {
+	if m, ok := pycompat.AsMap(src); ok {
 		var list []any
-		m.Each(func(k, v any) { list = append(list, newMap("ip", k, "count", v)) })
+		m.Each(func(k, v any) { list = append(list, pycompat.NewMap("ip", k, "count", v)) })
 		src = list
 	}
 	list, ok := src.([]any)
@@ -1130,12 +1129,12 @@ func normalizeAttackers(src any) []any {
 		return []any{}
 	}
 	type item struct {
-		m   *Map
+		m   *pycompat.Map
 		cnt int64
 	}
 	var out []item
 	for _, it := range list {
-		m, ok := asMap(it)
+		m, ok := pycompat.AsMap(it)
 		if !ok {
 			continue
 		}
@@ -1143,19 +1142,19 @@ func normalizeAttackers(src any) []any {
 		if !found {
 			ipV = ""
 		}
-		ip := pyStripSpace(pyStr(ipV))
+		ip := pycompat.StripSpace(pyStr(ipV))
 		if ip == "" {
 			continue
 		}
-		cnt, err := pyInt(orValue(m.Value("count"), m.Value("cnt"), m.Value("hits"), int64(0)))
+		cnt, err := pycompat.Int(pycompat.OrValue(m.Value("count"), m.Value("cnt"), m.Value("hits"), int64(0)))
 		if err != nil {
 			cnt = 0
 		}
-		country := orValue(m.Value("country"))
+		country := pycompat.OrValue(m.Value("country"))
 		if !truthy(country) {
-			country = getCountryCode(ip)
+			country = deps.getCountryCode(ip)
 		}
-		out = append(out, item{newMap("ip", ip, "count", cnt, "country", country), cnt})
+		out = append(out, item{pycompat.NewMap("ip", ip, "count", cnt, "country", country), cnt})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].cnt > out[j].cnt })
 	res := []any{}
@@ -1167,19 +1166,19 @@ func normalizeAttackers(src any) []any {
 	return res
 }
 
-func getAttackers() *Map {
-	if counted, err := daemonClients().GuarddAttackers(); err == nil && truthy(counted.Value("ok")) {
-		since, ferr := pyFloatStrict(orValue(counted.Value("since"), int64(0)))
+func (deps *Deps) getAttackers() *pycompat.Map {
+	if counted, err := deps.clients.GuarddAttackers(); err == nil && truthy(counted.Value("ok")) {
+		since, ferr := pyFloatStrict(pycompat.OrValue(counted.Value("since"), int64(0)))
 		if ferr == nil && since <= float64(time.Now().UnixNano())/1e9-3600 {
-			return newMap("code_400", normalizeAttackers(counted.Value("code_400")),
-				"code_451", normalizeAttackers(counted.Value("code_451")),
-				"diagnostic", newMap("source", "guardd", "since", counted.Value("since")))
+			return pycompat.NewMap("code_400", deps.normalizeAttackers(counted.Value("code_400")),
+				"code_451", deps.normalizeAttackers(counted.Value("code_451")),
+				"diagnostic", pycompat.NewMap("source", "guardd", "since", counted.Value("since")))
 		}
 	}
-	data := ControldGetAttackers(10 * time.Second)
+	data := deps.ControldGetAttackers(10 * time.Second)
 	diagFor := func() any {
-		diag := orValue(data.Value("diagnostic"), newMap())
-		if m, ok := asMap(diag); ok {
+		diag := pycompat.OrValue(data.Value("diagnostic"), pycompat.NewMap())
+		if m, ok := pycompat.AsMap(diag); ok {
 			if _, has := m.Get("source"); !has {
 				m.Set("source", "controld")
 			}
@@ -1187,11 +1186,11 @@ func getAttackers() *Map {
 		return diag
 	}
 	if truthy(data.Value("error")) {
-		return newMap("error", data.Value("error"), "diagnostic", diagFor())
+		return pycompat.NewMap("error", data.Value("error"), "diagnostic", diagFor())
 	}
-	raw400 := orValue(data.Value("code_400"), data.Value("a400"), data.Value("400"), []any{})
-	raw451 := orValue(data.Value("code_451"), data.Value("a451"), data.Value("451"), []any{})
-	return newMap("code_400", normalizeAttackers(raw400), "code_451", normalizeAttackers(raw451), "diagnostic", diagFor())
+	raw400 := pycompat.OrValue(data.Value("code_400"), data.Value("a400"), data.Value("400"), []any{})
+	raw451 := pycompat.OrValue(data.Value("code_451"), data.Value("a451"), data.Value("451"), []any{})
+	return pycompat.NewMap("code_400", deps.normalizeAttackers(raw400), "code_451", deps.normalizeAttackers(raw451), "diagnostic", diagFor())
 }
 
 // pyFloatStrict is float(value) for a JSON value, with its errors.
@@ -1207,13 +1206,13 @@ func pyFloatStrict(v any) (float64, error) {
 		}
 		return 0, nil
 	case string:
-		f, err := strconv.ParseFloat(pyStripSpace(x), 64)
+		f, err := strconv.ParseFloat(pycompat.StripSpace(x), 64)
 		if err != nil {
-			return 0, &ValueError{Msg: fmt.Sprintf("could not convert string to float: %s", pyRepr(x))}
+			return 0, &ValueError{Msg: fmt.Sprintf("could not convert string to float: %s", pycompat.Repr(x))}
 		}
 		return f, nil
 	}
-	return 0, &TypeError{Msg: "float() argument must be a string or a real number"}
+	return 0, &pycompat.TypeError{Msg: "float() argument must be a string or a real number"}
 }
 
 // ---- services_runtime ----
@@ -1247,7 +1246,7 @@ func isOperable(px string) bool {
 }
 
 func adminState(status string) string {
-	v := strings.ToUpper(pyStripSpace(status))
+	v := strings.ToUpper(pycompat.StripSpace(status))
 	switch {
 	case strings.HasPrefix(v, "MAINT"):
 		return "maint"
@@ -1258,24 +1257,24 @@ func adminState(status string) string {
 }
 
 func toIntLoose(s string) int64 {
-	n, err := parsePyIntString(s)
+	n, err := pycompat.ParseInt(s)
 	if err != nil {
 		return 0
 	}
 	return n
 }
 
-func listRuntimeBackends() []any {
-	rows := parseShowStat(showStat(SOCKET))
+func (deps *Deps) listRuntimeBackends() []any {
+	rows := parseShowStat(showStat(deps.SOCKET))
 	names := loadDisplayMap()
-	grouped := map[string][]*Map{}
+	grouped := map[string][]*pycompat.Map{}
 	for _, r := range rows {
-		px := pyStripSpace(r.get("pxname"))
-		sv := pyStripSpace(r.get("svname"))
+		px := pycompat.StripSpace(r.get("pxname"))
+		sv := pycompat.StripSpace(r.get("svname"))
 		if sv == "FRONTEND" || sv == "BACKEND" || !isOperable(px) {
 			continue
 		}
-		status := pyStripSpace(r.get("status"))
+		status := pycompat.StripSpace(r.get("status"))
 		weight := "None"
 		if r.has("weight") {
 			weight = r.get("weight")
@@ -1284,9 +1283,9 @@ func listRuntimeBackends() []any {
 		if r.has("scur") {
 			scur = r.get("scur")
 		}
-		grouped[px] = append(grouped[px], newMap("server", sv, "address", pyStripSpace(r.get("addr")), "status", status,
+		grouped[px] = append(grouped[px], pycompat.NewMap("server", sv, "address", pycompat.StripSpace(r.get("addr")), "status", status,
 			"admin_state", adminState(status), "weight", toIntLoose(weight), "sessions", toIntLoose(scur),
-			"check_status", pyStripSpace(r.get("check_status"))))
+			"check_status", pycompat.StripSpace(r.get("check_status"))))
 	}
 	keys := make([]string, 0, len(grouped))
 	for k := range grouped {
@@ -1307,19 +1306,19 @@ func listRuntimeBackends() []any {
 		if display == "" {
 			display = prettyBackend(px)
 		}
-		out = append(out, newMap("backend", px, "label", display, "servers", list))
+		out = append(out, pycompat.NewMap("backend", px, "label", display, "servers", list))
 	}
 	return out
 }
 
-func resolveServer(backend, server any) (string, string, error) {
-	wb, ws := orStr(backend), orStr(server)
-	for _, e := range listRuntimeBackends() {
-		if get(e, "backend") != wb {
+func (deps *Deps) resolveServer(backend, server any) (string, string, error) {
+	wb, ws := pycompat.OrStr(backend), pycompat.OrStr(server)
+	for _, e := range deps.listRuntimeBackends() {
+		if pycompat.Get(e, "backend") != wb {
 			continue
 		}
-		for _, s := range listOf(e.(*Map), "servers") {
-			if get(s, "server") == ws {
+		for _, s := range listOf(e.(*pycompat.Map), "servers") {
+			if pycompat.Get(s, "server") == ws {
 				return wb, ws, nil
 			}
 		}
@@ -1327,48 +1326,48 @@ func resolveServer(backend, server any) (string, string, error) {
 	return "", "", &RuntimeRefusal{"unknown backend or server"}
 }
 
-func runRuntime(command string) error {
-	reply, err := HAProxyRuntimeCommand(command, SOCKET, 5*time.Second)
+func (deps *Deps) runRuntime(command string) error {
+	reply, err := haproxy.HAProxyRuntimeCommand(command, deps.SOCKET, 5*time.Second)
 	if err != nil {
 		return err
 	}
-	if r := pyStripSpace(reply); r != "" {
-		return &RuntimeRefusal{truncRunes(pySplitlines(r)[0], 200)}
+	if r := pycompat.StripSpace(reply); r != "" {
+		return &RuntimeRefusal{pycompat.TruncateRunes(pycompat.SplitLines(r)[0], 200)}
 	}
 	return nil
 }
 
-func setServerState(backend, server, state any) (*Map, error) {
-	wanted := strings.ToLower(orStr(state))
+func (deps *Deps) setServerState(backend, server, state any) (*pycompat.Map, error) {
+	wanted := strings.ToLower(pycompat.OrStr(state))
 	if pick(runtimeStates, wanted, "") == "" {
 		return nil, &RuntimeRefusal{"state must be one of " + strings.Join(runtimeStates, ", ")}
 	}
-	name, srv, err := resolveServer(backend, server)
+	name, srv, err := deps.resolveServer(backend, server)
 	if err != nil {
 		return nil, err
 	}
-	if err := runRuntime(fmt.Sprintf("set server %s/%s state %s", name, srv, wanted)); err != nil {
+	if err := deps.runRuntime(fmt.Sprintf("set server %s/%s state %s", name, srv, wanted)); err != nil {
 		return nil, err
 	}
 	log.Printf("Runtime state of %s/%s set to %s", name, srv, wanted)
-	return newMap("ok", true, "backend", name, "server", srv, "state", wanted), nil
+	return pycompat.NewMap("ok", true, "backend", name, "server", srv, "state", wanted), nil
 }
 
-func setServerWeight(backend, server, weight any) (*Map, error) {
-	value, err := parsePyIntString(pyStr(weight))
+func (deps *Deps) setServerWeight(backend, server, weight any) (*pycompat.Map, error) {
+	value, err := pycompat.ParseInt(pyStr(weight))
 	if err != nil {
 		return nil, &RuntimeRefusal{"weight must be a whole number"}
 	}
 	if value < 0 || value > 256 {
 		return nil, &RuntimeRefusal{"weight must be between 0 and 256"}
 	}
-	name, srv, err := resolveServer(backend, server)
+	name, srv, err := deps.resolveServer(backend, server)
 	if err != nil {
 		return nil, err
 	}
-	if err := runRuntime(fmt.Sprintf("set server %s/%s weight %d", name, srv, value)); err != nil {
+	if err := deps.runRuntime(fmt.Sprintf("set server %s/%s weight %d", name, srv, value)); err != nil {
 		return nil, err
 	}
 	log.Printf("Runtime weight of %s/%s set to %d", name, srv, value)
-	return newMap("ok", true, "backend", name, "server", srv, "weight", value), nil
+	return pycompat.NewMap("ok", true, "backend", name, "server", srv, "weight", value), nil
 }

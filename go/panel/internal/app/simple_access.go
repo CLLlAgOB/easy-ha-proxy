@@ -4,6 +4,8 @@ package app
 // the three things one does with them -- add, new password, remove.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -14,7 +16,7 @@ var simpleUsernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 const simpleMinPassword = 10
 
 func simpleIsAdmin(groups any) bool {
-	list, _ := asList(groups)
+	list, _ := pycompat.AsList(groups)
 	for _, g := range list {
 		if s := pyStr(g); s == "superadmin" || s == "admins" {
 			return true
@@ -28,16 +30,16 @@ func (a *App) registerSimpleAccess() {
 		if err := c.simpleDenied(); err != nil {
 			return err
 		}
-		users, _, errV := GetAutheliaUsers()
+		users, _, errV := a.Deps.GetAutheliaUsers()
 		for _, u := range users {
 			m := asMapOr(u)
 			m.Set("admin", simpleIsAdmin(m.Value("groups")))
-			m.Set("me", strings.EqualFold(orStr(m.Value("username")), c.User()))
+			m.Set("me", strings.EqualFold(pycompat.OrStr(m.Value("username")), c.User()))
 		}
-		cv, _ := loadYAML(ConfigYAML)
+		cv, _ := haproxy.LoadYAML(a.Deps.ConfigYAML)
 		portal := ""
 		if cv != nil {
-			if d := orStr(cv.Value("aut_domain")); d != "" {
+			if d := pycompat.OrStr(cv.Value("aut_domain")); d != "" {
 				portal = "https://" + d + "/settings"
 			}
 		}
@@ -78,26 +80,26 @@ func (a *App) registerSimpleAccess() {
 			if c.FormStr("admin") != "" {
 				groups = []any{"superadmin"}
 			}
-			fields := newMap("displayname", displayname, "email", email, "disabled", false, "groups", groups)
-			if e := usersdWrite("create", username, fields, password, true); e != "" {
+			fields := pycompat.NewMap("displayname", displayname, "email", email, "disabled", false, "groups", groups)
+			if e := a.Deps.usersdWrite("create", username, fields, password, true); e != "" {
 				c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 				return back("The person could not be added: "+e, true)
 			}
-			after := copyMap(fields)
+			after := pycompat.CopyMap(fields)
 			after.Set("password", "set")
-			c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(newMap(), after)})
+			c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(pycompat.NewMap(), after)})
 			return back("The person was added. Tell them the sign-in name and the password.", false)
 		case "password":
 			if utf8.RuneCountInString(password) < simpleMinPassword {
 				return back("The password must be at least 10 characters long.", true)
 			}
-			user, e := GetAutheliaUser(username)
+			user, e := a.Deps.GetAutheliaUser(username)
 			if e != "" {
 				return back("The person was not found: "+e, true)
 			}
-			fields := newMap("displayname", user.Value("displayname"), "email", user.Value("email"),
+			fields := pycompat.NewMap("displayname", user.Value("displayname"), "email", user.Value("email"),
 				"disabled", user.Value("disabled"), "groups", user.Value("groups"))
-			if e := usersdWrite("update", username, fields, password, true); e != "" {
+			if e := a.Deps.usersdWrite("update", username, fields, password, true); e != "" {
 				c.RecordRequest("user.update", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 				return back("The password could not be changed: "+e, true)
 			}
@@ -107,7 +109,7 @@ func (a *App) registerSimpleAccess() {
 			if strings.EqualFold(username, c.User()) {
 				return back("You cannot remove yourself.", true)
 			}
-			if e := deleteAutheliaUser(username); e != "" {
+			if e := a.Deps.deleteAutheliaUser(username); e != "" {
 				c.RecordRequest("user.delete", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
 				return back("The person could not be removed: "+e, true)
 			}
@@ -121,10 +123,10 @@ func (a *App) registerSimpleAccess() {
 		if err := c.simpleDenied(); err != nil {
 			return err
 		}
-		cv, _ := loadYAML(ConfigYAML)
+		cv, _ := haproxy.LoadYAML(a.Deps.ConfigYAML)
 		portal := ""
 		if cv != nil {
-			if d := orStr(cv.Value("aut_domain")); d != "" {
+			if d := pycompat.OrStr(cv.Value("aut_domain")); d != "" {
 				portal = "https://" + d + "/settings"
 			}
 		}

@@ -4,6 +4,8 @@ package app
 // downloads, backup and restore.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"encoding/base64"
 	"fmt"
 	"log"
@@ -39,14 +41,14 @@ var (
 	commaSemiSpaceSpl = regexp.MustCompile(`[,;\s]+`)
 )
 
-func clientTrustSites(res *Map) string {
-	sites, _ := asList(orValue(get(orValue(res.Value("client_trust"), newMap()), "sites"), []any{}))
+func clientTrustSites(res *pycompat.Map) string {
+	sites, _ := pycompat.AsList(pycompat.OrValue(pycompat.Get(pycompat.OrValue(res.Value("client_trust"), pycompat.NewMap()), "sites"), []any{}))
 	if len(sites) == 0 {
 		return ""
 	}
 	parts := make([]string, len(sites))
 	for i, s := range sites {
-		parts[i] = pyRepr(pyStr(s))
+		parts[i] = pycompat.Repr(pyStr(s))
 	}
 	return " Sites that ask for its client certificates: " + strings.Join(parts, ", ") + "."
 }
@@ -61,7 +63,7 @@ func splitNonEmpty(re *regexp.Regexp, text string) []string {
 	return out
 }
 
-func firstText(res *Map, keys ...string) string {
+func firstText(res *pycompat.Map, keys ...string) string {
 	for _, k := range keys {
 		if truthy(res.Value(k)) {
 			return pyStr(res.Value(k))
@@ -77,7 +79,7 @@ func (a *App) registerCertRoutes() {
 		if c.R.Method == http.MethodPost {
 			action := c.FormStrip("action")
 			target := ""
-			okOr := func(res *Map, okMsg string, fail ...string) {
+			okOr := func(res *pycompat.Map, okMsg string, fail ...string) {
 				if truthy(res.Value("ok")) {
 					message = okMsg
 				} else {
@@ -90,15 +92,15 @@ func (a *App) registerCertRoutes() {
 			switch action {
 			case "delete_haproxy":
 				target = c.FormStrip("path")
-				res := daemonClients().CertdDeleteHAProxy(target, actor)
-				okOr(res, pyStr(orValue(res.Value("message"), "HAProxy certificate deleted: "+target)), "message", "error", "Failed to delete the HAProxy certificate")
+				res := a.Deps.clients.CertdDeleteHAProxy(target, actor)
+				okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "HAProxy certificate deleted: "+target)), "message", "error", "Failed to delete the HAProxy certificate")
 			case "delete_le":
 				target = c.FormStrip("lineage")
-				res := daemonClients().CertdDeleteLE(target, actor)
-				okOr(res, pyStr(orValue(res.Value("message"), "Let's Encrypt certificate deleted: "+target)), "message", "error", "Failed to delete the Let's Encrypt certificate")
+				res := a.Deps.clients.CertdDeleteLE(target, actor)
+				okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "Let's Encrypt certificate deleted: "+target)), "message", "error", "Failed to delete the Let's Encrypt certificate")
 			case "create_internal_ca":
-				res := daemonClients().CertdEnsureInternalCA()
-				okOr(res, pyStr(orValue(res.Value("message"), "Internal certificate authority is ready.")), "error", "Failed to create the internal certificate authority")
+				res := a.Deps.clients.CertdEnsureInternalCA()
+				okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "Internal certificate authority is ready.")), "error", "Failed to create the internal certificate authority")
 			case "issue_internal_cert":
 				domain := c.FormStrip("domain")
 				var alts []any
@@ -106,34 +108,34 @@ func (a *App) registerCertRoutes() {
 					alts = append(alts, v)
 				}
 				target = domain
-				res := daemonClients().CertdIssueInternal(domain, alts)
-				okOr(res, pyStr(orValue(res.Value("message"), "Internal certificate issued successfully.")), "error", "Failed to issue the internal certificate")
+				res := a.Deps.clients.CertdIssueInternal(domain, alts)
+				okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "Internal certificate issued successfully.")), "error", "Failed to issue the internal certificate")
 			case "rotate_internal_ca":
-				res := daemonClients().CertdRotateInternalCA(c.FormStr("confirmation"))
+				res := a.Deps.clients.CertdRotateInternalCA(c.FormStr("confirmation"))
 				if truthy(res.Value("ok")) {
-					reissued, _ := asList(orValue(res.Value("reissued"), []any{}))
-					message = pyStr(orValue(res.Value("message"), fmt.Sprintf("Internal certificate authority rotated; certificates reissued: %d.", len(reissued))))
+					reissued, _ := pycompat.AsList(pycompat.OrValue(res.Value("reissued"), []any{}))
+					message = pyStr(pycompat.OrValue(res.Value("message"), fmt.Sprintf("Internal certificate authority rotated; certificates reissued: %d.", len(reissued))))
 				} else {
-					errMsg = pyStr(orValue(res.Value("error"), "Failed to rotate the internal certificate authority")) + clientTrustSites(res)
+					errMsg = pyStr(pycompat.OrValue(res.Value("error"), "Failed to rotate the internal certificate authority")) + clientTrustSites(res)
 				}
 			case "delete_internal_ca":
-				res := daemonClients().CertdDeleteInternalCA(c.FormStr("confirmation"), actor)
+				res := a.Deps.clients.CertdDeleteInternalCA(c.FormStr("confirmation"), actor)
 				if truthy(res.Value("ok")) {
-					message = pyStr(orValue(res.Value("message"), "Internal certificate authority deleted."))
+					message = pyStr(pycompat.OrValue(res.Value("message"), "Internal certificate authority deleted."))
 				} else {
-					errMsg = pyStr(orValue(res.Value("error"), "Failed to delete the internal certificate authority")) + clientTrustSites(res)
-					blockers, _ := asList(orValue(res.Value("blocking_certificates"), []any{}))
+					errMsg = pyStr(pycompat.OrValue(res.Value("error"), "Failed to delete the internal certificate authority")) + clientTrustSites(res)
+					blockers, _ := pycompat.AsList(pycompat.OrValue(res.Value("blocking_certificates"), []any{}))
 					if len(blockers) > 0 {
 						parts := make([]string, len(blockers))
 						for i, b := range blockers {
-							doms, _ := asList(orValue(get(b, "domains"), []any{}))
+							doms, _ := pycompat.AsList(pycompat.OrValue(pycompat.Get(b, "domains"), []any{}))
 							var ds []string
 							for _, d := range doms {
 								ds = append(ds, pyStr(d))
 							}
 							parts[i] = strings.Join(ds, ", ")
 							if parts[i] == "" {
-								parts[i] = strOrEmpty(get(b, "path"))
+								parts[i] = pycompat.StrOrEmpty(pycompat.Get(b, "path"))
 							}
 						}
 						errMsg += ": " + strings.Join(parts, ", ")
@@ -145,8 +147,8 @@ func (a *App) registerCertRoutes() {
 					errMsg = "Select a root or intermediate CA certificate bundle"
 				} else {
 					target = c.FormStrip("ca_name")
-					res := daemonClients().CertdUploadExternalCA(target, raw, filename)
-					okOr(res, pyStr(orValue(res.Value("message"), "External certificate authority imported.")), "error", "Failed to import the certificate authority")
+					res := a.Deps.clients.CertdUploadExternalCA(target, raw, filename)
+					okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "External certificate authority imported.")), "error", "Failed to import the certificate authority")
 				}
 			case "store_standby":
 				domain := c.FormStrip("standby_domain")
@@ -164,17 +166,17 @@ func (a *App) registerCertRoutes() {
 						pieces[i] = strings.TrimSpace(pieces[i])
 					}
 					blob := strings.Join(pieces, "\n") + "\n"
-					var res *Map
+					var res *pycompat.Map
 					var covered []string
 					if domain == "*" {
-						res = daemonClients().CertdStandbyStoreAll(slot, blob)
-						doms, _ := asList(orValue(res.Value("domains"), []any{}))
+						res = a.Deps.clients.CertdStandbyStoreAll(slot, blob)
+						doms, _ := pycompat.AsList(pycompat.OrValue(res.Value("domains"), []any{}))
 						for _, d := range doms {
 							covered = append(covered, pyStr(d))
 						}
 						target = "*/" + slot
 					} else {
-						res = daemonClients().CertdStandbyStore(domain, slot, blob)
+						res = a.Deps.clients.CertdStandbyStore(domain, slot, blob)
 						if truthy(res.Value("ok")) {
 							covered = []string{domain}
 						}
@@ -184,7 +186,7 @@ func (a *App) registerCertRoutes() {
 			case "activate_standby":
 				domain, slot := c.FormStrip("standby_domain"), c.FormStrip("standby_slot")
 				target = domain + "/" + slot
-				res := daemonClients().CertdStandbyActivate(domain, slot)
+				res := a.Deps.clients.CertdStandbyActivate(domain, slot)
 				issuer := ""
 				if v, has := res.Get("issuer"); has {
 					issuer = pyStr(v)
@@ -197,8 +199,8 @@ func (a *App) registerCertRoutes() {
 					slot = "imported"
 				}
 				target = domain + "/" + slot
-				res := daemonClients().CertdStandbyAdopt(domain, slot)
-				doms, _ := asList(orValue(res.Value("domains"), []any{}))
+				res := a.Deps.clients.CertdStandbyAdopt(domain, slot)
+				doms, _ := pycompat.AsList(pycompat.OrValue(res.Value("domains"), []any{}))
 				var ds []string
 				for _, d := range doms {
 					ds = append(ds, pyStr(d))
@@ -207,23 +209,23 @@ func (a *App) registerCertRoutes() {
 			case "release_standby":
 				domain := c.FormStrip("standby_domain")
 				target = domain
-				res := daemonClients().CertdReleaseToLE(domain)
+				res := a.Deps.clients.CertdReleaseToLE(domain)
 				var okMsg string
 				if truthy(res.Value("restored")) {
 					okMsg = domain + " is back on Let's Encrypt"
 				} else {
-					okMsg = pyStr(orValue(res.Value("message"), domain+" released; no Let's Encrypt certificate on disk yet"))
+					okMsg = pyStr(pycompat.OrValue(res.Value("message"), domain+" released; no Let's Encrypt certificate on disk yet"))
 				}
 				okOr(res, okMsg, "reload_error", "error", "Failed to hand the name back to Let's Encrypt")
 			case "delete_standby":
 				domain, slot := c.FormStrip("standby_domain"), c.FormStrip("standby_slot")
 				target = domain + "/" + slot
-				res := daemonClients().CertdStandbyDelete(domain, slot, actor)
+				res := a.Deps.clients.CertdStandbyDelete(domain, slot, actor)
 				okOr(res, "Standby certificate removed for "+domain, "error", "Failed to remove the standby certificate")
 			case "delete_external_ca":
 				target = c.FormStrip("ca_id")
-				res := daemonClients().CertdDeleteExternalCA(target, actor)
-				okOr(res, pyStr(orValue(res.Value("message"), "External certificate authority deleted.")), "error", "Failed to delete the certificate authority")
+				res := a.Deps.clients.CertdDeleteExternalCA(target, actor)
+				okOr(res, pyStr(pycompat.OrValue(res.Value("message"), "External certificate authority deleted.")), "error", "Failed to delete the certificate authority")
 			case "set_client_auth_cas":
 				var ids []any
 				var sorted []string
@@ -238,14 +240,14 @@ func (a *App) registerCertRoutes() {
 				}
 				sort.Strings(sorted)
 				target = strings.Join(sorted, ",")
-				res := daemonClients().CertdSetClientAuthCAs(ids)
+				res := a.Deps.clients.CertdSetClientAuthCAs(ids)
 				if truthy(res.Value("ok")) {
-					message = pyStr(orValue(res.Value("message"), "Client authentication updated."))
+					message = pyStr(pycompat.OrValue(res.Value("message"), "Client authentication updated."))
 					if truthy(res.Value("reload_error")) {
 						errMsg = "The trust list was saved but HAProxy did not reload: " + pyStr(res.Value("reload_error"))
 					}
 				} else {
-					errMsg = pyStr(orValue(res.Value("error"), "Failed to update client authentication"))
+					errMsg = pyStr(pycompat.OrValue(res.Value("error"), "Failed to update client authentication"))
 				}
 			case "set_revoked_client_certs":
 				fps := []any{}
@@ -253,14 +255,14 @@ func (a *App) registerCertRoutes() {
 					fps = append(fps, v)
 				}
 				target = fmt.Sprint(len(fps))
-				res := daemonClients().CertdSetRevoked(fps)
+				res := a.Deps.clients.CertdSetRevoked(fps)
 				if truthy(res.Value("ok")) {
-					message = pyStr(orValue(res.Value("message"), "The revocation list was saved."))
+					message = pyStr(pycompat.OrValue(res.Value("message"), "The revocation list was saved."))
 					if truthy(res.Value("reload_error")) {
 						errMsg = "The list was saved but HAProxy did not reload, so it is not in force yet: " + pyStr(res.Value("reload_error"))
 					}
 				} else {
-					errMsg = pyStr(orValue(res.Value("error"), "Failed to save the revocation list"))
+					errMsg = pyStr(pycompat.OrValue(res.Value("error"), "Failed to save the revocation list"))
 				}
 			default:
 				errMsg = "Unknown action"
@@ -270,7 +272,7 @@ func (a *App) registerCertRoutes() {
 				if errMsg != "" {
 					res = auditResultFailure
 				}
-				c.RecordRequest(aa[0], AuditEntry{ObjectType: aa[1], ObjectID: target, Result: res, Summary: "action: " + action, Detail: truncRunes(errMsg, 500)})
+				c.RecordRequest(aa[0], AuditEntry{ObjectType: aa[1], ObjectID: target, Result: res, Summary: "action: " + action, Detail: pycompat.TruncateRunes(errMsg, 500)})
 			}
 		}
 		if errMsg != "" {
@@ -279,43 +281,43 @@ func (a *App) registerCertRoutes() {
 		if message != "" {
 			message = c.T(message)
 		}
-		standby := daemonClients().CertdStandbyList()
-		data := daemonClients().CertdListAll()
-		auth, _ := asMap(orValue(data.Value("certificate_authorities"), newMap()))
+		standby := a.Deps.clients.CertdStandbyList()
+		data := a.Deps.clients.CertdListAll()
+		auth, _ := pycompat.AsMap(pycompat.OrValue(data.Value("certificate_authorities"), pycompat.NewMap()))
 		if auth == nil {
-			auth = newMap()
+			auth = pycompat.NewMap()
 		}
 		if errMsg == "" && !truthy(data.Value("ok")) {
-			errMsg = pyStr(orValue(data.Value("error"), "Failed to get the certificate list from haproxy-certd"))
+			errMsg = pyStr(pycompat.OrValue(data.Value("error"), "Failed to get the certificate list from haproxy-certd"))
 		}
 		standbyErr := ""
 		if !truthy(standby.Value("ok")) {
-			standbyErr = strOrEmpty(standby.Value("error"))
+			standbyErr = pycompat.StrOrEmpty(standby.Value("error"))
 		}
 		return c.Render("haproxy_certs.html", map[string]any{
-			"haproxy_certs": orValue(data.Value("haproxy"), []any{}), "le_certs": orValue(data.Value("letsencrypt"), []any{}),
-			"internal_ca": auth.Value("internal"), "external_cas": orValue(auth.Value("external"), []any{}),
-			"revoked_client_certs": orValue(auth.Value("revoked_client_certificates"), []any{}),
-			"standby_domains":      orValue(standby.Value("domains"), []any{}), "standby_error": standbyErr,
-			"message": noneIfEmpty(message), "error": noneIfEmpty(errMsg),
+			"haproxy_certs": pycompat.OrValue(data.Value("haproxy"), []any{}), "le_certs": pycompat.OrValue(data.Value("letsencrypt"), []any{}),
+			"internal_ca": auth.Value("internal"), "external_cas": pycompat.OrValue(auth.Value("external"), []any{}),
+			"revoked_client_certs": pycompat.OrValue(auth.Value("revoked_client_certificates"), []any{}),
+			"standby_domains":      pycompat.OrValue(standby.Value("domains"), []any{}), "standby_error": standbyErr,
+			"message": pycompat.NoneIfEmpty(message), "error": pycompat.NoneIfEmpty(errMsg),
 		})
 	})
 	material := func(action string) HandlerFunc {
 		return func(c *Ctx) error {
 			filename, raw, ok, _ := c.File("file")
 			if !ok || filename == "" {
-				return c.JSON(400, newMap("ok", false, "error", "Select a file"))
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", "Select a file"))
 			}
 			if len(raw) > maxCertUploadBytes {
-				return c.JSON(413, newMap("ok", false, "error", "The file is too large"))
+				return c.JSON(413, pycompat.NewMap("ok", false, "error", "The file is too large"))
 			}
 			password, name, domain := c.FormStr("password"), c.FormStrip("name"), c.FormStrip("domain")
 			if action == "inspect" {
-				return c.JSON(200, daemonClients().CertdMaterial("inspect", raw, filename, password, name, domain, false))
+				return c.JSON(200, a.Deps.clients.CertdMaterial("inspect", raw, filename, password, name, domain, false))
 			}
 			replace := strings.ToLower(c.FormStr("replace"))
-			res := daemonClients().CertdMaterial("import", raw, filename, password, name, domain, replace == "1" || replace == "true" || replace == "on")
-			done, _ := asList(orValue(res.Value("completed"), []any{}))
+			res := a.Deps.clients.CertdMaterial("import", raw, filename, password, name, domain, replace == "1" || replace == "true" || replace == "on")
+			done, _ := pycompat.AsList(pycompat.OrValue(res.Value("completed"), []any{}))
 			var parts []string
 			for _, d := range done {
 				parts = append(parts, pyStr(d))
@@ -332,7 +334,7 @@ func (a *App) registerCertRoutes() {
 				obj = filename
 			}
 			okRes := truthy(res.Value("ok"))
-			c.RecordRequest("certificate.import", AuditEntry{ObjectType: "certificate", ObjectID: obj, Result: recordResult(okRes), Summary: summary, Detail: truncRunes(strOrEmpty(res.Value("error")), 500)})
+			c.RecordRequest("certificate.import", AuditEntry{ObjectType: "certificate", ObjectID: obj, Result: recordResult(okRes), Summary: summary, Detail: pycompat.TruncateRunes(pycompat.StrOrEmpty(res.Value("error")), 500)})
 			return c.JSON(200, res)
 		}
 	}
@@ -340,22 +342,22 @@ func (a *App) registerCertRoutes() {
 	a.Handle("routes.haproxy_certs_import", material("import"))
 	a.Handle("routes.haproxy_ca_download", func(c *Ctx) error {
 		caID := c.Args["ca_id"]
-		res := daemonClients().CertdExportCA(caID)
+		res := a.Deps.clients.CertdExportCA(caID)
 		if !truthy(res.Value("ok")) {
 			return Abort(404, "")
 		}
-		content, err := pyB64DecodeStrict(strOrEmpty(res.Value("certificate_b64")))
+		content, err := haproxy.PyB64DecodeStrict(pycompat.StrOrEmpty(res.Value("certificate_b64")))
 		if err != nil {
 			return Abort(502, "")
 		}
-		name := strOrEmpty(res.Value("filename"))
+		name := pycompat.StrOrEmpty(res.Value("filename"))
 		if name == "" {
 			name = caID + ".pem"
 		}
 		return c.sendBytes(content, "application/x-pem-file", name)
 	})
 	a.Handle("routes.haproxy_certs_backup", func(c *Ctx) error {
-		res := daemonClients().CertdBackup()
+		res := a.Deps.clients.CertdBackup()
 		if !truthy(res.Value("ok")) {
 			msg := firstText(res, "message", "error")
 			if msg == "" {
@@ -365,11 +367,11 @@ func (a *App) registerCertRoutes() {
 			return c.Text(500, "text/plain; charset=utf-8", "Certificate backup error:\n"+msg)
 		}
 		c.RecordRequest("certificate.export", AuditEntry{ObjectType: "certificate", ObjectID: "all"})
-		archive := strOrEmpty(res.Value("archive_b64"))
+		archive := pycompat.StrOrEmpty(res.Value("archive_b64"))
 		if archive == "" {
 			return c.Text(500, "text/plain; charset=utf-8", "The backup service did not return an archive (archive_b64 is empty).")
 		}
-		binary, err := pyB64Decode(archive)
+		binary, err := haproxy.PyB64Decode(archive)
 		if err != nil {
 			return c.Text(500, "text/plain; charset=utf-8", "Failed to decode the archive (base64 error).")
 		}
@@ -381,12 +383,12 @@ func (a *App) registerCertRoutes() {
 		if !ok || filename == "" || len(raw) == 0 {
 			return c.Redirect(c.URLFor("routes.haproxy_certs_page"), 302)
 		}
-		res := daemonClients().CertdRestore(raw)
+		res := a.Deps.clients.CertdRestore(raw)
 		okRes := truthy(res.Value("ok"))
 		detail := ""
 		if !okRes {
-			detail = truncRunes(firstText(res, "message", "error"), 500)
-			log.Printf("haproxy_certs_restore: restore failed: %s", truncRunes(strings.TrimSpace(firstText(res, "message", "error")), 300))
+			detail = pycompat.TruncateRunes(firstText(res, "message", "error"), 500)
+			log.Printf("haproxy_certs_restore: restore failed: %s", pycompat.TruncateRunes(strings.TrimSpace(firstText(res, "message", "error")), 300))
 		}
 		c.RecordRequest("certificate.restore", AuditEntry{ObjectType: "certificate", ObjectID: "all", Result: recordResult(okRes), Summary: fmt.Sprintf("bytes: %d", len(raw)), Detail: detail})
 		return c.Redirect(c.URLFor("routes.haproxy_certs_page"), 302)

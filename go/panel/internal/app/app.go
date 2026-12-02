@@ -30,8 +30,9 @@ type HandlerFunc func(c *Ctx) error
 // App is the ported Flask application.
 type App struct {
 	Cfg     *config.Config
+	Deps    *Deps
 	Catalog *i18n.Catalog
-	Router  *Router
+	Router  *router.Router
 	Env     *jinja.Environment
 
 	handlers map[string]HandlerFunc
@@ -45,8 +46,9 @@ type App struct {
 func New(cfg *config.Config, cat *i18n.Catalog, templatesDir string) *App {
 	a := &App{
 		Cfg:            cfg,
+		Deps:           newDeps(cfg),
 		Catalog:        cat,
-		Router:         NewRouter(router.Routes()),
+		Router:         router.NewRouter(router.Routes()),
 		handlers:       map[string]HandlerFunc{},
 		secret:         []byte(cfg.SecretKey),
 		staticVersions: map[string]string{},
@@ -171,7 +173,7 @@ type flashMessage struct {
 	Message  string
 }
 
-func (a *App) newCtx(w http.ResponseWriter, r *http.Request, m MatchResult) *Ctx {
+func (a *App) newCtx(w http.ResponseWriter, r *http.Request, m router.MatchResult) *Ctx {
 	c := &Ctx{App: a, W: w, R: r, Args: m.Args, Endpoint: m.Endpoint, ID: security.FromContext(r.Context())}
 	if c.ID == nil {
 		c.ID = &security.Identity{Groups: map[string]struct{}{}}
@@ -464,19 +466,19 @@ func (c *Ctx) abortPage(code int, description string) {
 }
 
 // EnsureWhitelistFile is utils.ensure_whitelist_file, run at start-up.
-func EnsureWhitelistFile() {
-	dir := filepath.Dir(WhitelistFile)
+func (deps *Deps) EnsureWhitelistFile() {
+	dir := filepath.Dir(deps.WhitelistFile)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		log.Printf("ensure_whitelist_file: cannot create dir %q: %v", dir, err)
 		return
 	}
-	if _, err := os.Stat(WhitelistFile); err == nil {
+	if _, err := os.Stat(deps.WhitelistFile); err == nil {
 		return
 	}
-	if err := os.WriteFile(WhitelistFile, []byte("# HAProxy whitelist\n"), 0o644); err != nil {
-		log.Printf("ensure_whitelist_file: cannot create file %q: %v", WhitelistFile, err)
+	if err := os.WriteFile(deps.WhitelistFile, []byte("# HAProxy whitelist\n"), 0o644); err != nil {
+		log.Printf("ensure_whitelist_file: cannot create file %q: %v", deps.WhitelistFile, err)
 		return
 	}
-	_ = os.Chmod(WhitelistFile, 0o644)
-	log.Printf("Created whitelist file %s", WhitelistFile)
+	_ = os.Chmod(deps.WhitelistFile, 0o644)
+	log.Printf("Created whitelist file %s", deps.WhitelistFile)
 }

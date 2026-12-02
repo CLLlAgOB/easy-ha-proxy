@@ -4,6 +4,8 @@ package app
 // the Let's Encrypt account email.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"fmt"
 	"log"
 	"net/http"
@@ -28,12 +30,12 @@ func (a *App) registerSitesPage() {
 		var errMsg, message any
 		op := c.op()
 		if c.R.Method == http.MethodPost {
-			action := strings.TrimSpace(orStr(orValue(c.FormStr("action"), "add")))
+			action := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("action"), "add")))
 			if pa, isPause := pauseActions[action]; isPause {
 				name := c.FormStrip("name")
 				ok, msg := false, "Site name is required"
 				if name != "" {
-					ok, msg = SetSitePause(op, name, pa.key, pa.paused, action == "pause_with_certificate")
+					ok, msg = a.Deps.SetSitePause(op, name, pa.key, pa.paused, action == "pause_with_certificate")
 				}
 				c.RecordRequest("site."+action, AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 				switch {
@@ -48,13 +50,13 @@ func (a *App) registerSitesPage() {
 						message = "Publication resumed. Apply the configuration to serve the site again."
 					}
 				default:
-					synced := SyncRenewalPauses()
+					synced := a.Deps.SyncRenewalPauses()
 					m := "Certificate renewal resumed."
 					if pa.paused {
 						m = "Certificate renewal paused."
 					}
 					if !truthy(synced.Value("ok")) {
-						m += " The certificate service could not be told yet: " + pyStr(orValue(synced.Value("error"), "unknown error")) + ". It will be told on the next apply."
+						m += " The certificate service could not be told yet: " + pyStr(pycompat.OrValue(synced.Value("error"), "unknown error")) + ". It will be told on the next apply."
 					} else if pa.paused && truthy(synced.Value("without_lineage")) {
 						m += " No certificate of its own was found for it here, so there is nothing for certbot to skip."
 					}
@@ -65,7 +67,7 @@ func (a *App) registerSitesPage() {
 				if name == "" {
 					errMsg = "Site name is required for deletion"
 				} else {
-					ok, msg := DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
+					ok, msg := a.Deps.DeleteSiteByName(op, name, c.FormStr("disable_certificate") == "true")
 					c.RecordRequest("site.delete", AuditEntry{ObjectType: "site", ObjectID: name, Result: recordResult(ok), Detail: detailIfFailed(ok, msg)})
 					if ok {
 						message = msg
@@ -75,14 +77,14 @@ func (a *App) registerSitesPage() {
 				}
 			} else {
 				domain := c.FormStrip("domain")
-				siteType := strings.TrimSpace(orStr(orValue(c.FormStr("site_type"), "normal")))
+				siteType := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("site_type"), "normal")))
 				backendIP := c.FormStrip("backend_ip")
 				portStr := c.FormStrip("backend_port")
 				setName := c.FormStrip("servers_preset")
-				var setExtra *Map
+				var setExtra *pycompat.Map
 				if setName != "" && siteType != "gate" {
-					setExtra = newMap(presetField, setName, portField, portStr)
-					presets, err := loadPresets()
+					setExtra = pycompat.NewMap(presetField, setName, portField, portStr)
+					presets, err := a.Deps.loadPresets()
 					if err != nil {
 						return err
 					}
@@ -90,7 +92,7 @@ func (a *App) registerSitesPage() {
 						errMsg = err.Error()
 					} else {
 						servers := setExtra.Value("servers").([]any)
-						backendIP = pyStr(servers[0].(*Map).Value("host"))
+						backendIP = pyStr(servers[0].(*pycompat.Map).Value("host"))
 					}
 				}
 				isGate := siteType == "gate"
@@ -105,14 +107,14 @@ func (a *App) registerSitesPage() {
 				case backendIP == "" || portStr == "":
 					errMsg = "Backend IP and port are required for a proxy site. Use Service sites for a login page."
 				default:
-					if p, err := parsePyIntString(portStr); err != nil {
+					if p, err := pycompat.ParseInt(portStr); err != nil {
 						errMsg = "Port must be a number"
 					} else if p < 1 || p > 65535 {
 						errMsg = "Port must be between 1 and 65535"
 					}
 				}
 				if errMsg == nil {
-					ok, msg := AddSiteMinimal(op, domain, domain, backendIP, portStr, setExtra)
+					ok, msg := a.Deps.AddSiteMinimal(op, domain, domain, backendIP, portStr, setExtra)
 					summary := fmt.Sprintf("backend: %s:%s", backendIP, portStr)
 					if isGate {
 						summary = "access gate"
@@ -125,21 +127,21 @@ func (a *App) registerSitesPage() {
 				}
 			}
 		}
-		cv, err := loadYAML(ConfigYAML)
+		cv, err := haproxy.LoadYAML(a.Deps.ConfigYAML)
 		if err != nil {
 			return err
 		}
-		defaults, sites, err := SitesAndDefaultsForUI()
+		defaults, sites, err := a.Deps.SitesAndDefaultsForUI()
 		if err != nil {
 			return err
 		}
 		shown := []any{}
 		for _, s := range sites {
-			if get(s.(*Map).Value("effective"), "access_gate") != true {
+			if pycompat.Get(s.(*pycompat.Map).Value("effective"), "access_gate") != true {
 				shown = append(shown, s)
 			}
 		}
-		annotateSiteLoginIssues(shown)
+		a.Deps.annotateSiteLoginIssues(shown)
 		for _, flash := range c.popFlashes() {
 			if message == nil && flash.Category == "message" {
 				message = flash.Message
@@ -149,31 +151,31 @@ func (a *App) registerSitesPage() {
 	})
 	a.Handle("routes.mail_settings_page", staticPage("mail_settings.html", nil))
 	a.Handle("routes.acme_email_view", func(c *Ctx) error {
-		res, err := GetACMEEmail()
+		res, err := a.Deps.GetACMEEmail()
 		if err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
-			return c.JSON(500, newMap("ok", false, "error", err.Error()))
+			return c.JSON(500, pycompat.NewMap("ok", false, "error", err.Error()))
 		}
 		return c.JSON(200, res)
 	})
 	a.Handle("routes.acme_email_save", func(c *Ctx) error {
-		payload, ok := asMap(c.SilentJSON())
-		valid := ok && payload.Len() == 2 && has(payload, "email") && has(payload, "revision")
+		payload, ok := pycompat.AsMap(c.SilentJSON())
+		valid := ok && payload.Len() == 2 && pycompat.Has(payload, "email") && pycompat.Has(payload, "revision")
 		if !valid {
-			return c.JSON(400, newMap("ok", false, "validation_error", true, "error", "email and revision are required"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "validation_error", true, "error", "email and revision are required"))
 		}
-		res, err := SaveACMEEmail(c.op(), payload.Value("email"), payload.Value("revision"))
+		res, err := a.Deps.SaveACMEEmail(c.op(), payload.Value("email"), payload.Value("revision"))
 		if err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
-			c.RecordRequest("acme_email.update", AuditEntry{ObjectType: "haproxy", ObjectID: "acme_email", Result: auditResultFailure, Detail: truncRunes(err.Error(), 500)})
-			return c.JSON(500, newMap("ok", false, "error", err.Error()))
+			c.RecordRequest("acme_email.update", AuditEntry{ObjectType: "haproxy", ObjectID: "acme_email", Result: auditResultFailure, Detail: pycompat.TruncateRunes(err.Error(), 500)})
+			return c.JSON(500, pycompat.NewMap("ok", false, "error", err.Error()))
 		}
 		okRes := truthy(res.Value("ok"))
 		summary := ""
 		if okRes {
 			summary = "address: changed"
 		}
-		c.RecordRequest("acme_email.update", AuditEntry{ObjectType: "haproxy", ObjectID: "acme_email", Result: recordResult(okRes), Summary: summary, Detail: detailIfFailed(okRes, strOrEmpty(res.Value("error")))})
+		c.RecordRequest("acme_email.update", AuditEntry{ObjectType: "haproxy", ObjectID: "acme_email", Result: recordResult(okRes), Summary: summary, Detail: detailIfFailed(okRes, pycompat.StrOrEmpty(res.Value("error")))})
 		status := 500
 		switch {
 		case okRes:

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ func TestFooterComparesThePanelWithTheHostsGoTree(t *testing.T) {
 	t.Setenv("EHP_BUILD_REVISION", strings.Repeat("1", 40))
 	t.Setenv("EHP_BUILD_DATE", "2026-11-24T10:00:00+00:00")
 	t.Setenv("EHP_SOURCE_TREE", goTree)
-	defer ForgetBadge()
+	defer testDeps.ForgetBadge()
 
 	remember := func(fields ...any) {
 		build := pyyaml.NewMap()
@@ -27,7 +28,7 @@ func TestFooterComparesThePanelWithTheHostsGoTree(t *testing.T) {
 		}
 		summary := pyyaml.NewMap()
 		summary.Set("build", build)
-		RememberBadge(summary)
+		testDeps.RememberBadge(summary)
 	}
 
 	remember("go_web_tree", goTree)
@@ -45,72 +46,72 @@ func TestFooterComparesThePanelWithTheHostsGoTree(t *testing.T) {
 }
 
 func TestSyncHAProxyVersionFromStatusInvalidatesStaleCache(t *testing.T) {
-	defer ForgetHAProxyVersion()
+	defer testDeps.ForgetHAProxyVersion()
 
 	seed := func(full string) {
 		m := pyyaml.NewMap()
 		m.Set("short", "2.8.30")
 		m.Set("full", full)
-		ForgetHAProxyVersion()
-		buildInfoCache.HAProxyVersion(func() any { return m })
+		testDeps.ForgetHAProxyVersion()
+		testDeps.buildInfoCache.HAProxyVersion(func() any { return m })
 	}
 
 	// Steady-state status with matching version keeps the cache warm.
 	seed("2.8.30-0ubuntu0.24.04.2")
-	steady := newMap(
+	steady := pycompat.NewMap(
 		"ok", true,
-		"haproxy_operation", newMap("phase", "committed", "target_runtime_version", "2.8.30-0ubuntu0.24.04.2"),
-		"plan", newMap("components", []any{
-			newMap("id", "haproxy", "details", newMap("running_version", "2.8.30-0ubuntu0.24.04.2")),
+		"haproxy_operation", pycompat.NewMap("phase", "committed", "target_runtime_version", "2.8.30-0ubuntu0.24.04.2"),
+		"plan", pycompat.NewMap("components", []any{
+			pycompat.NewMap("id", "haproxy", "details", pycompat.NewMap("running_version", "2.8.30-0ubuntu0.24.04.2")),
 		}),
 	)
-	SyncHAProxyVersionFromStatus(steady)
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
+	testDeps.SyncHAProxyVersionFromStatus(steady)
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
 		t.Fatalf("matching status must keep cached version, got %q", got)
 	}
 
 	// A committed migration/patch to a new version drops the stale cache immediately.
-	committed := newMap(
+	committed := pycompat.NewMap(
 		"ok", true,
-		"haproxy_operation", newMap("phase", "committed", "target_runtime_version", "3.4.8-0+ha34+ubuntu24.04u1"),
+		"haproxy_operation", pycompat.NewMap("phase", "committed", "target_runtime_version", "3.4.8-0+ha34+ubuntu24.04u1"),
 	)
-	SyncHAProxyVersionFromStatus(committed)
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
+	testDeps.SyncHAProxyVersionFromStatus(committed)
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("committed version change must clear cache, got %q", got)
 	}
 
 	// A rollback to a different version clears the cache too.
 	seed("3.4.8-0+ha34+ubuntu24.04u1")
-	rolledBack := newMap(
+	rolledBack := pycompat.NewMap(
 		"ok", true,
-		"haproxy_operation", newMap("phase", "rolled_back", "old_version", "2.8.30-0ubuntu0.24.04.2"),
+		"haproxy_operation", pycompat.NewMap("phase", "rolled_back", "old_version", "2.8.30-0ubuntu0.24.04.2"),
 	)
-	SyncHAProxyVersionFromStatus(rolledBack)
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
+	testDeps.SyncHAProxyVersionFromStatus(rolledBack)
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("rollback version change must clear cache, got %q", got)
 	}
 
 	// An out-of-band upgrade detected in a refreshed plan clears the cache.
 	seed("2.8.30-0ubuntu0.24.04.2")
-	planDiff := newMap(
+	planDiff := pycompat.NewMap(
 		"ok", true,
-		"plan", newMap("components", []any{
-			newMap("id", "haproxy", "details", newMap("running_version", "3.4.8-0+ha34+ubuntu24.04u1")),
+		"plan", pycompat.NewMap("components", []any{
+			pycompat.NewMap("id", "haproxy", "details", pycompat.NewMap("running_version", "3.4.8-0+ha34+ubuntu24.04u1")),
 		}),
 	)
-	SyncHAProxyVersionFromStatus(planDiff)
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
+	testDeps.SyncHAProxyVersionFromStatus(planDiff)
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("plan running_version mismatch must clear cache, got %q", got)
 	}
 
 	// An active HAProxy job clears the cache; an unrelated OS job does not.
 	seed("2.8.30-0ubuntu0.24.04.2")
-	SyncHAProxyVersionFromStatus(newMap("ok", true, "active_job", newMap("operation", "apply", "components", []any{"os"})))
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
+	testDeps.SyncHAProxyVersionFromStatus(pycompat.NewMap("ok", true, "active_job", pycompat.NewMap("operation", "apply", "components", []any{"os"})))
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "2.8.30-0ubuntu0.24.04.2" {
 		t.Fatalf("unrelated active job must not clear cache, got %q", got)
 	}
-	SyncHAProxyVersionFromStatus(newMap("ok", true, "active_job", newMap("operation", "haproxy-transition", "components", []any{"haproxy"})))
-	if got := buildInfoCache.CachedHAProxyVersionFull(); got != "" {
+	testDeps.SyncHAProxyVersionFromStatus(pycompat.NewMap("ok", true, "active_job", pycompat.NewMap("operation", "haproxy-transition", "components", []any{"haproxy"})))
+	if got := testDeps.buildInfoCache.CachedHAProxyVersionFull(); got != "" {
 		t.Fatalf("active haproxy-transition must clear cache, got %q", got)
 	}
 }

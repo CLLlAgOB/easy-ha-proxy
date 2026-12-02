@@ -3,6 +3,7 @@ package app
 // Port of routes_haproxy_udp.py.
 
 import (
+	"easy-ha-proxy/panel/internal/pycompat"
 	"io"
 	"log"
 	"net/http"
@@ -54,18 +55,18 @@ func (c *Ctx) JSONBody() (any, error) {
 }
 
 func (c *Ctx) op() *Op {
-	op := NewOp()
+	op := c.App.Deps.NewOp()
 	op.Actor = c.User()
 	return op
 }
 
-func storedUDP(name string) any {
+func (deps *Deps) storedUDP(name string) any {
 	if name == "" {
 		return pyyaml.NewMap()
 	}
-	list, _ := GetUDPForwardsList()
+	list, _ := deps.GetUDPForwardsList()
 	for _, f := range list {
-		if m, ok := asMap(f); ok && strOrEmpty(m.Value("name")) == name {
+		if m, ok := pycompat.AsMap(f); ok && pycompat.StrOrEmpty(m.Value("name")) == name {
 			return m
 		}
 	}
@@ -74,7 +75,7 @@ func storedUDP(name string) any {
 
 func (c *Ctx) recordUDPDelete(name string, ok bool, message string) {
 	res := auditResultFailure
-	detail := truncRunes(message, 500)
+	detail := pycompat.TruncateRunes(message, 500)
 	if ok {
 		res, detail = auditResultSuccess, ""
 	}
@@ -93,13 +94,13 @@ func (a *App) registerUDPRoutes() {
 		var errMsg, editForward, originalName, revision any
 		op := c.op()
 		if c.R.Method == http.MethodPost {
-			action := strings.TrimSpace(orStr(orValue(c.FormStr("action"), "save")))
+			action := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("action"), "save")))
 			if action == "delete" {
 				name := c.FormStrip("name")
 				if name == "" {
 					errMsg = "A UDP forward name is required for deletion"
 				} else {
-					ok, msg := DeleteUDPForward(op, name)
+					ok, msg := a.Deps.DeleteUDPForward(op, name)
 					c.recordUDPDelete(name, ok, msg)
 					if ok {
 						c.Flash(msg, "success")
@@ -109,15 +110,15 @@ func (a *App) registerUDPRoutes() {
 				}
 			} else {
 				orig := c.FormStrip("original_name")
-				originalName = noneIfEmpty(orig)
-				healthCheck := strings.TrimSpace(orStr(orValue(c.FormStr("health_check"), "ping")))
-				udpObj := newMap("name", c.FormStrip("name"), "listen_port", c.FormStrip("listen_port"),
+				originalName = pycompat.NoneIfEmpty(orig)
+				healthCheck := strings.TrimSpace(pycompat.OrStr(pycompat.OrValue(c.FormStr("health_check"), "ping")))
+				udpObj := pycompat.NewMap("name", c.FormStrip("name"), "listen_port", c.FormStrip("listen_port"),
 					"backend_host", c.FormStrip("backend_host"), "backend_port", c.FormStrip("backend_port"),
 					"ban_check", c.FormBool("ban_check"), "zero_trust", c.FormBool("zero_trust"), "enabled", c.FormBool("enabled"),
 					"backup_host", c.FormStrip("backup_host"), "backup_port", c.FormStrip("backup_port"),
 					"health_check", healthCheck, "health_port", c.FormStrip("health_port"),
 					"servers_preset", c.FormStrip("servers_preset"))
-				before := storedUDP(orig)
+				before := a.Deps.storedUDP(orig)
 				ok, msg := func() (ok bool, msg string) {
 					defer func() {
 						if r := recover(); r != nil {
@@ -125,9 +126,9 @@ func (a *App) registerUDPRoutes() {
 							ok, msg = false, "Internal error while saving the UDP forward"
 						}
 					}()
-					return SaveUDPFromJSON(op, udpObj, orig, c.FormStrip("revision"))
+					return a.Deps.SaveUDPFromJSON(op, udpObj, orig, c.FormStrip("revision"))
 				}()
-				res, summary, detail := auditResultFailure, "", truncRunes(msg, 500)
+				res, summary, detail := auditResultFailure, "", pycompat.TruncateRunes(msg, 500)
 				if ok {
 					res, summary, detail = auditResultSuccess, AuditSummarize(before, udpObj), ""
 				}
@@ -142,72 +143,72 @@ func (a *App) registerUDPRoutes() {
 				}
 				errMsg = msg
 				editForward = udpObj
-				revision = noneIfEmpty(c.FormStrip("revision"))
+				revision = pycompat.NoneIfEmpty(c.FormStrip("revision"))
 			}
 		}
 		if c.R.Method == http.MethodGet {
 			orig := strings.TrimSpace(c.QueryStr("edit"))
-			originalName = noneIfEmpty(orig)
+			originalName = pycompat.NoneIfEmpty(orig)
 			if orig != "" {
-				list, err := GetUDPForwardsList()
+				list, err := a.Deps.GetUDPForwardsList()
 				if err != nil {
 					return err
 				}
 				for _, it := range list {
-					if strOrEmpty(get(it, "name")) == orig {
+					if pycompat.StrOrEmpty(pycompat.Get(it, "name")) == orig {
 						editForward = it
 						break
 					}
 				}
 				if editForward == nil {
-					errMsg = "UDP forward with name=" + pyRepr(orig) + " not found"
+					errMsg = "UDP forward with name=" + pycompat.Repr(orig) + " not found"
 				} else {
 					revision = UDPRevision(editForward)
 				}
 			}
 		}
-		list, err := GetUDPForwardsList()
+		list, err := a.Deps.GetUDPForwardsList()
 		if err != nil {
 			return err
 		}
 		return c.Render("haproxy_udp.html", map[string]any{
-			"udp_forwards": list, "udp_status": GetUDPRuntimeStatus(), "error": errMsg,
+			"udp_forwards": list, "udp_status": a.Deps.haproxyService().GetUDPRuntimeStatus(), "error": errMsg,
 			"edit_forward": editForward, "original_name": originalName, "revision": revision,
-			"udp_follow_error": FollowUDPError(),
+			"udp_follow_error": a.Deps.FollowUDPError(),
 		})
 	})
 	a.Handle("routes.haproxy_udp_save", func(c *Ctx) error {
 		payloadV, err := c.JSONBody()
 		if err != nil {
-			return c.JSON(400, newMap("ok", false, "error", "Invalid JSON: "+err.Error()))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid JSON: "+err.Error()))
 		}
-		payload, ok := asMap(payloadV)
+		payload, ok := pycompat.AsMap(payloadV)
 		if !ok {
-			return c.JSON(400, newMap("ok", false, "error", "Expected a JSON object"))
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Expected a JSON object"))
 		}
 		udp := payload.Value("udp")
-		orig := orStr(payload.Value("original_name"))
-		if _, ok := asMap(udp); !ok {
-			return c.JSON(400, newMap("ok", false, "error", "The 'udp' field must be an object"))
+		orig := pycompat.OrStr(payload.Value("original_name"))
+		if _, ok := pycompat.AsMap(udp); !ok {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "The 'udp' field must be an object"))
 		}
-		name := orStr(orValue(get(udp, "name"), noneIfEmpty(orig)))
-		before := storedUDP(orig)
+		name := pycompat.OrStr(pycompat.OrValue(pycompat.Get(udp, "name"), pycompat.NoneIfEmpty(orig)))
+		before := a.Deps.storedUDP(orig)
 		act := "udp_forward.create"
 		if truthy(before) {
 			act = "udp_forward.update"
 		}
-		okSave, msg := SaveUDPFromJSON(c.op(), udp, orig, orStr(payload.Value("revision")))
-		res, summary, detail := auditResultFailure, "", truncRunes(msg, 500)
+		okSave, msg := a.Deps.SaveUDPFromJSON(c.op(), udp, orig, pycompat.OrStr(payload.Value("revision")))
+		res, summary, detail := auditResultFailure, "", pycompat.TruncateRunes(msg, 500)
 		if okSave {
 			res, summary, detail = auditResultSuccess, AuditSummarize(before, udp), ""
 		}
 		c.RecordRequest(act, AuditEntry{ObjectType: "udp_forward", ObjectID: name, Result: res, Summary: summary, Detail: detail})
-		return c.JSON(200, newMap("ok", okSave, okKey(okSave), msg))
+		return c.JSON(200, pycompat.NewMap("ok", okSave, okKey(okSave), msg))
 	})
 	a.Handle("routes.haproxy_udp_delete", func(c *Ctx) error {
 		name := c.Args["name"]
-		ok, msg := DeleteUDPForward(c.op(), name)
+		ok, msg := a.Deps.DeleteUDPForward(c.op(), name)
 		c.recordUDPDelete(name, ok, msg)
-		return c.JSON(200, newMap("ok", ok, okKey(ok), msg))
+		return c.JSON(200, pycompat.NewMap("ok", ok, okKey(ok), msg))
 	})
 }

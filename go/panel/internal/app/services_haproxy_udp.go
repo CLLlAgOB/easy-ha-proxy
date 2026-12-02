@@ -3,6 +3,9 @@ package app
 // Port of services_haproxy_udp.py: kernel-NAT UDP forwarding.
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,8 +24,8 @@ const (
 var portRangeRe = regexp.MustCompile(`^([0-9]{1,5})(?:-([0-9]{1,5}))?$`)
 
 // GetUDPForwardsList is get_udp_forwards_list.
-func GetUDPForwardsList() ([]any, error) {
-	data, err := loadYAML(UDPYAML)
+func (deps *Deps) GetUDPForwardsList() ([]any, error) {
+	data, err := haproxy.LoadYAML(deps.UDPYAML)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +33,7 @@ func GetUDPForwardsList() ([]any, error) {
 	if f == nil {
 		f = data.Value("udp")
 	}
-	list, ok := asList(f)
+	list, ok := pycompat.AsList(f)
 	if !ok {
 		return []any{}, nil
 	}
@@ -40,11 +43,11 @@ func GetUDPForwardsList() ([]any, error) {
 func parsePortRange(value any, label string) (int64, int64, any, error) {
 	text := ""
 	if value != nil {
-		text = strip(value)
+		text = pycompat.Strip(value)
 	}
 	m := portRangeRe.FindStringSubmatch(text)
 	if m == nil {
-		return 0, 0, nil, valueErr("%s must be a port or inclusive range such as 51820-51830", label)
+		return 0, 0, nil, validation.ValueErr("%s must be a port or inclusive range such as 51820-51830", label)
 	}
 	start, _ := strconv.ParseInt(m[1], 10, 64)
 	end := start
@@ -52,13 +55,13 @@ func parsePortRange(value any, label string) (int64, int64, any, error) {
 		end, _ = strconv.ParseInt(m[2], 10, 64)
 	}
 	if start < 1 || start > 65535 || end < 1 || end > 65535 {
-		return 0, 0, nil, valueErr("%s must be between 1 and 65535", label)
+		return 0, 0, nil, validation.ValueErr("%s must be between 1 and 65535", label)
 	}
 	if end < start {
-		return 0, 0, nil, valueErr("%s range end must not be lower than its start", label)
+		return 0, 0, nil, validation.ValueErr("%s range end must not be lower than its start", label)
 	}
 	if end-start+1 > maxPortsPerForward {
-		return 0, 0, nil, valueErr("%s range may contain at most %d ports", label, maxPortsPerForward)
+		return 0, 0, nil, validation.ValueErr("%s range may contain at most %d ports", label, maxPortsPerForward)
 	}
 	var canonical any = start
 	if start != end {
@@ -67,33 +70,33 @@ func parsePortRange(value any, label string) (int64, int64, any, error) {
 	return start, end, canonical, nil
 }
 
-func boolField(raw *Map, field string, def bool) (bool, error) {
+func boolField(raw *pycompat.Map, field string, def bool) (bool, error) {
 	v, has := raw.Get(field)
 	if !has {
 		return def, nil
 	}
 	b, ok := v.(bool)
 	if !ok {
-		return false, valueErr("%s must be true or false", field)
+		return false, validation.ValueErr("%s must be true or false", field)
 	}
 	return b, nil
 }
 
 func isLoopbackLiteral(host string) bool {
-	a, ok := pyIPAddress(host)
+	a, ok := validation.PyIPAddress(host)
 	return ok && a.IsLoopback()
 }
 
 // normalizeUDPEntry is _normalize_udp_entry (presets given when havePresets).
-func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string, *Map) {
-	in, ok := asMap(rawV)
+func (deps *Deps) normalizeUDPEntry(rawV any, presets []*pycompat.Map, havePresets bool) (bool, string, *pycompat.Map) {
+	in, ok := pycompat.AsMap(rawV)
 	if !ok {
 		return false, "Invalid UDP forward format (expected a JSON object)", nil
 	}
-	raw := copyMap(in)
+	raw := pycompat.CopyMap(in)
 	if !havePresets {
 		var err error
-		if presets, err = loadPresets(); err != nil {
+		if presets, err = deps.loadPresets(); err != nil {
 			return false, err.Error(), nil
 		}
 	}
@@ -102,7 +105,7 @@ func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string
 	}
 	out := pyyaml.NewMap()
 	err := func() error {
-		name, err := validateIdentifier(raw.Value("name"), "name")
+		name, err := validation.ValidateIdentifier(raw.Value("name"), "name")
 		if err != nil {
 			return err
 		}
@@ -112,7 +115,7 @@ func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string
 			return err
 		}
 		out.Set("listen_port", lv)
-		host, err := validateHost(raw.Value("backend_host"), "backend_host")
+		host, err := validation.ValidateHost(raw.Value("backend_host"), "backend_host")
 		if err != nil {
 			return err
 		}
@@ -152,18 +155,18 @@ func normalizeUDPEntry(rawV any, presets []*Map, havePresets bool) (bool, string
 	return true, "", out
 }
 
-func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
-	host := orStr(raw.Value("backup_host"))
+func normalizeBackup(raw, out *pycompat.Map, backendStart, backendEnd int64) error {
+	host := pycompat.OrStr(raw.Value("backup_host"))
 	if host == "" {
 		for _, f := range []string{"backup_port", "health_check", "health_port"} {
-			v := orStr(raw.Value(f))
+			v := pycompat.OrStr(raw.Value(f))
 			if v != "" && v != "ping" {
-				return valueErr("%s needs a backup_host", f)
+				return validation.ValueErr("%s needs a backup_host", f)
 			}
 		}
 		return nil
 	}
-	bh, err := validateHost(host, "backup_host")
+	bh, err := validation.ValidateHost(host, "backup_host")
 	if err != nil {
 		return err
 	}
@@ -174,7 +177,7 @@ func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
 	if strings.ToLower(bh) == strings.ToLower(pyStr(out.Value("backend_host"))) {
 		return &ValueError{Msg: "backup_host must be different from backend_host"}
 	}
-	if port := orStr(raw.Value("backup_port")); port != "" {
+	if port := pycompat.OrStr(raw.Value("backup_port")); port != "" {
 		s, e, v, err := parsePortRange(port, "backup_port")
 		if err != nil {
 			return err
@@ -184,15 +187,15 @@ func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
 		}
 		out.Set("backup_port", v)
 	}
-	check := strings.ToLower(orStr(orValue(raw.Value("health_check"), "ping")))
+	check := strings.ToLower(pycompat.OrStr(pycompat.OrValue(raw.Value("health_check"), "ping")))
 	if check != "ping" && check != "tcp" {
 		return &ValueError{Msg: "health_check must be ping or tcp"}
 	}
 	out.Set("health_check", check)
 	if check == "tcp" {
-		text := orStr(raw.Value("health_port"))
+		text := pycompat.OrStr(raw.Value("health_port"))
 		n, err := strconv.ParseInt(text, 10, 64)
-		if !pyIsDigit(text) || err != nil || n < 1 || n > 65535 {
+		if !pycompat.IsDigit(text) || err != nil || n < 1 || n > 65535 {
 			return &ValueError{Msg: "health_port must be a TCP port (1-65535) for the tcp check"}
 		}
 		out.Set("health_port", n)
@@ -202,39 +205,39 @@ func normalizeBackup(raw, out *Map, backendStart, backendEnd int64) error {
 
 func overlappingForward(forwards []any, start, end int64, skip int) string {
 	for i, cur := range forwards {
-		if i == skip || get(cur, "enabled") == false {
+		if i == skip || pycompat.Get(cur, "enabled") == false {
 			continue
 		}
-		cs, ce, _, err := parsePortRange(get(cur, "listen_port"), "existing listen_port")
+		cs, ce, _, err := parsePortRange(pycompat.Get(cur, "listen_port"), "existing listen_port")
 		if err != nil {
 			return "Existing UDP configuration is invalid: " + err.Error()
 		}
 		if start <= ce && cs <= end {
 			name := any("another forward")
-			if m, ok := asMap(cur); ok {
+			if m, ok := pycompat.AsMap(cur); ok {
 				if v, has := m.Get("name"); has {
 					name = v
 				}
 			}
-			return fmt.Sprintf("UDP listen range %d-%d overlaps %s (%d-%d)", start, end, pyRepr(name), cs, ce)
+			return fmt.Sprintf("UDP listen range %d-%d overlaps %s (%d-%d)", start, end, pycompat.Repr(name), cs, ce)
 		}
 	}
 	return ""
 }
 
 func pyIntOr0(v any) int64 {
-	n, _ := pyInt(v)
+	n, _ := pycompat.Int(v)
 	return n
 }
 
-func udpSuccessMessage(state *Map) string {
+func udpSuccessMessage(state *pycompat.Map) string {
 	return fmt.Sprintf("UDP forwarding applied immediately. Active forwards: %d; forwarded ports: %d; applied at: %s.",
-		pyIntOr0(orValue(state.Value("forwards"), int64(0))), pyIntOr0(orValue(state.Value("ports"), int64(0))),
-		pyStr(orValue(state.Value("applied_at"), "unknown")))
+		pyIntOr0(pycompat.OrValue(state.Value("forwards"), int64(0))), pyIntOr0(pycompat.OrValue(state.Value("ports"), int64(0))),
+		pyStr(pycompat.OrValue(state.Value("applied_at"), "unknown")))
 }
 
 // writeAndApplyUDP is _write_and_apply.
-func writeAndApplyUDP(data *Map) (bool, string) {
+func (deps *Deps) writeAndApplyUDP(data *pycompat.Map) (bool, string) {
 	content, err := dumpYAML(data)
 	if err != nil {
 		return false, "Failed to serialize YAML: " + err.Error()
@@ -244,25 +247,25 @@ func writeAndApplyUDP(data *Map) (bool, string) {
 	}
 	previous := []byte("udp_forwards: []\n")
 	mode := os.FileMode(0o640)
-	if info, err := os.Stat(UDPYAML); err == nil {
-		raw, err := os.ReadFile(UDPYAML)
+	if info, err := os.Stat(deps.UDPYAML); err == nil {
+		raw, err := os.ReadFile(deps.UDPYAML)
 		if err != nil {
-			return false, fmt.Sprintf("Failed to read the previous %s: %s", filepath.Base(UDPYAML), pyFileError(err, UDPYAML))
+			return false, fmt.Sprintf("Failed to read the previous %s: %s", filepath.Base(deps.UDPYAML), pyFileError(err, deps.UDPYAML))
 		}
 		previous = raw
 		mode = info.Mode().Perm()
 	}
-	if err := atomicWriteSnapshot(UDPYAML, []byte(content), mode); err != nil {
-		return false, fmt.Sprintf("Failed to write %s: %s", filepath.Base(UDPYAML), pyOSError(err))
+	if err := haproxy.AtomicWriteSnapshot(deps.UDPYAML, []byte(content), mode); err != nil {
+		return false, fmt.Sprintf("Failed to write %s: %s", filepath.Base(deps.UDPYAML), pyOSError(err))
 	}
-	ok, state, errText := ApplyUDPForwards()
+	ok, state, errText := deps.haproxyService().ApplyUDPForwards()
 	if ok {
 		return true, udpSuccessMessage(state)
 	}
-	if err := atomicWriteSnapshot(UDPYAML, previous, mode); err != nil {
+	if err := haproxy.AtomicWriteSnapshot(deps.UDPYAML, previous, mode); err != nil {
 		return false, fmt.Sprintf("Applying the UDP rules failed and restoring udp.yml also failed: %s; restore error: %s", errText, pyOSError(err))
 	}
-	rok, _, rerr := ApplyUDPForwards()
+	rok, _, rerr := deps.haproxyService().ApplyUDPForwards()
 	if rok {
 		return false, "Applying the UDP rules failed. The previous configuration and rules were restored automatically: " + errText
 	}
@@ -270,16 +273,16 @@ func writeAndApplyUDP(data *Map) (bool, string) {
 }
 
 // UDPRevision is udp_revision.
-func UDPRevision(forward any) string { return EntryRevision(forward) }
+func UDPRevision(forward any) string { return haproxy.EntryRevision(forward) }
 
 // SaveUDPFromJSON is save_udp_from_json.
-func SaveUDPFromJSON(op *Op, udp any, originalName, revision string) (bool, string) {
+func (deps *Deps) SaveUDPFromJSON(op *Op, udp any, originalName, revision string) (bool, string) {
 	release, err := op.Lock("udp")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	ok, msg, err := saveUDP(udp, originalName, revision)
+	ok, msg, err := deps.saveUDP(udp, originalName, revision)
 	if err != nil {
 		if se, isStale := err.(*StaleEntry); isStale {
 			return false, se.Msg
@@ -289,25 +292,25 @@ func SaveUDPFromJSON(op *Op, udp any, originalName, revision string) (bool, stri
 	return ok, msg
 }
 
-func udpForwardsOf(data *Map) []any {
+func udpForwardsOf(data *pycompat.Map) []any {
 	f := data.Value("udp_forwards")
 	if f == nil {
 		f = data.Value("udp")
 	}
-	list, ok := asList(f)
+	list, ok := pycompat.AsList(f)
 	if !ok {
 		return []any{}
 	}
 	return list
 }
 
-func saveUDP(udp any, originalName, revision string) (bool, string, error) {
-	ok, msg, entry := normalizeUDPEntry(udp, nil, false)
+func (deps *Deps) saveUDP(udp any, originalName, revision string) (bool, string, error) {
+	ok, msg, entry := deps.normalizeUDPEntry(udp, nil, false)
 	if !ok || entry == nil {
 		return false, msg, nil
 	}
 	name := pyStr(entry.Value("name"))
-	data, err := loadYAML(UDPYAML)
+	data, err := haproxy.LoadYAML(deps.UDPYAML)
 	if err != nil {
 		return false, "", err
 	}
@@ -318,7 +321,7 @@ func saveUDP(udp any, originalName, revision string) (bool, string, error) {
 	}
 	nameTaken := func() bool {
 		for _, f := range forwards {
-			if pyEqual(get(f, "name"), name) {
+			if validation.PyEqual(pycompat.Get(f, "name"), name) {
 				return true
 			}
 		}
@@ -327,38 +330,38 @@ func saveUDP(udp any, originalName, revision string) (bool, string, error) {
 	if originalName != "" {
 		idx := -1
 		for i, f := range forwards {
-			if pyEqual(get(f, "name"), originalName) {
+			if validation.PyEqual(pycompat.Get(f, "name"), originalName) {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 {
-			return false, fmt.Sprintf("UDP forward with name=%s not found", pyRepr(originalName)), nil
+			return false, fmt.Sprintf("UDP forward with name=%s not found", pycompat.Repr(originalName)), nil
 		}
-		if err := CheckEntryRevision(forwards[idx], revision, "UDP forward "+pyRepr(originalName)); err != nil {
+		if err := haproxy.CheckEntryRevision(forwards[idx], revision, "UDP forward "+pycompat.Repr(originalName)); err != nil {
 			return false, "", err
 		}
 		if name != originalName && nameTaken() {
-			return false, fmt.Sprintf("UDP forward with name=%s already exists", pyRepr(name)), nil
+			return false, fmt.Sprintf("UDP forward with name=%s already exists", pycompat.Repr(name)), nil
 		}
 		if o := overlappingForward(forwards, ls, le, idx); o != "" {
 			return false, o, nil
 		}
 		if entry.Value("enabled") == true {
-			if c := UDPListenPortConflict(ls, le); c != "" {
+			if c := deps.haproxyService().UDPListenPortConflict(ls, le); c != "" {
 				return false, c, nil
 			}
 		}
 		forwards[idx] = entry
 	} else {
 		if nameTaken() {
-			return false, fmt.Sprintf("UDP forward with name=%s already exists", pyRepr(name)), nil
+			return false, fmt.Sprintf("UDP forward with name=%s already exists", pycompat.Repr(name)), nil
 		}
 		if o := overlappingForward(forwards, ls, le, -1); o != "" {
 			return false, o, nil
 		}
 		if entry.Value("enabled") == true {
-			if c := UDPListenPortConflict(ls, le); c != "" {
+			if c := deps.haproxyService().UDPListenPortConflict(ls, le); c != "" {
 				return false, c, nil
 			}
 		}
@@ -366,18 +369,18 @@ func saveUDP(udp any, originalName, revision string) (bool, string, error) {
 	}
 	data.Delete("udp")
 	data.Set("udp_forwards", forwards)
-	ok, msg = writeAndApplyUDP(data)
+	ok, msg = deps.writeAndApplyUDP(data)
 	return ok, msg, nil
 }
 
 // DeleteUDPForward is delete_udp_forward.
-func DeleteUDPForward(op *Op, name string) (bool, string) {
+func (deps *Deps) DeleteUDPForward(op *Op, name string) (bool, string) {
 	release, err := op.Lock("udp")
 	if err != nil {
 		return false, err.Error()
 	}
 	defer release()
-	data, err := loadYAML(UDPYAML)
+	data, err := haproxy.LoadYAML(deps.UDPYAML)
 	if err != nil {
 		return false, err.Error()
 	}
@@ -385,14 +388,14 @@ func DeleteUDPForward(op *Op, name string) (bool, string) {
 	if f == nil {
 		f = data.Value("udp")
 	}
-	forwards, ok := asList(f)
+	forwards, ok := pycompat.AsList(f)
 	if !ok {
 		return false, "Invalid udp.yml structure (expected a udp_forwards list)"
 	}
 	var removed any
 	var kept []any
 	for _, fw := range forwards {
-		if pyEqual(get(fw, "name"), name) {
+		if validation.PyEqual(pycompat.Get(fw, "name"), name) {
 			if removed == nil {
 				removed = fw
 			}
@@ -401,30 +404,30 @@ func DeleteUDPForward(op *Op, name string) (bool, string) {
 		kept = append(kept, fw)
 	}
 	if removed == nil {
-		return false, fmt.Sprintf("UDP forward with name=%s not found", pyRepr(name))
+		return false, fmt.Sprintf("UDP forward with name=%s not found", pycompat.Repr(name))
 	}
 	if kept == nil {
 		kept = []any{}
 	}
-	itemID, err := TrashKeep(op, "udp", name, removed, nil)
+	itemID, err := deps.TrashKeep(op, "udp", name, removed, nil)
 	if err != nil {
 		return false, "The entry could not be kept in the trash, so nothing was deleted: " + err.Error()
 	}
 	data.Delete("udp")
 	data.Set("udp_forwards", kept)
-	ok, msg := writeAndApplyUDP(data)
+	ok, msg := deps.writeAndApplyUDP(data)
 	if !ok {
-		if TrashSettle(itemID, udpInSource(name)) {
+		if deps.trashStore().TrashSettle(itemID, deps.udpInSource(name)) {
 			return false, msg + " The UDP forward is gone from udp.yml all the same; it was kept in the trash."
 		}
 		return ok, msg
 	}
-	TrashCommit(itemID)
+	deps.trashStore().TrashCommit(itemID)
 	return ok, msg + " The UDP forward was moved to the trash and can be restored there."
 }
 
-func udpInSource(name string) bool {
-	data, err := loadYAML(UDPYAML)
+func (deps *Deps) udpInSource(name string) bool {
+	data, err := haproxy.LoadYAML(deps.UDPYAML)
 	if err != nil {
 		return false
 	}
@@ -432,12 +435,12 @@ func udpInSource(name string) bool {
 	if f == nil {
 		f = data.Value("udp")
 	}
-	list, ok := asList(f)
+	list, ok := pycompat.AsList(f)
 	if !ok {
 		return false
 	}
 	for _, fw := range list {
-		if m, ok := asMap(fw); ok && pyEqual(m.Value("name"), name) {
+		if m, ok := pycompat.AsMap(fw); ok && validation.PyEqual(m.Value("name"), name) {
 			return true
 		}
 	}
@@ -445,13 +448,13 @@ func udpInSource(name string) bool {
 }
 
 // RestoreUDPForward is restore_udp_forward.
-func RestoreUDPForward(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
+func (deps *Deps) RestoreUDPForward(op *Op, entry *pycompat.Map, _ *pycompat.Map) (bool, string, *pycompat.Map) {
 	release, err := op.Lock("udp")
 	if err != nil {
 		return false, err.Error(), pyyaml.NewMap()
 	}
 	defer release()
-	data, err := loadYAML(UDPYAML)
+	data, err := haproxy.LoadYAML(deps.UDPYAML)
 	if err != nil {
 		return false, err.Error(), pyyaml.NewMap()
 	}
@@ -462,14 +465,14 @@ func RestoreUDPForward(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
 	if f == nil {
 		f = []any{}
 	}
-	forwards, ok := asList(f)
+	forwards, ok := pycompat.AsList(f)
 	if !ok {
 		return false, "Invalid udp.yml structure (expected a udp_forwards list)", pyyaml.NewMap()
 	}
-	name := strOrEmpty(entry.Value("name"))
+	name := pycompat.StrOrEmpty(entry.Value("name"))
 	for _, fw := range forwards {
-		if pyEqual(get(fw, "name"), name) {
-			return false, fmt.Sprintf("UDP forward with name=%s already exists", pyRepr(name)), pyyaml.NewMap()
+		if validation.PyEqual(pycompat.Get(fw, "name"), name) {
+			return false, fmt.Sprintf("UDP forward with name=%s already exists", pycompat.Repr(name)), pyyaml.NewMap()
 		}
 	}
 	s, e, _, err := parsePortRange(entry.Value("listen_port"), "listen_port")
@@ -484,13 +487,13 @@ func RestoreUDPForward(op *Op, entry *Map, _ *Map) (bool, string, *Map) {
 		enabled = true
 	}
 	if truthy(enabled) {
-		if c := UDPListenPortConflict(s, e); c != "" {
+		if c := deps.haproxyService().UDPListenPortConflict(s, e); c != "" {
 			return false, c, pyyaml.NewMap()
 		}
 	}
 	forwards = append(forwards, entry)
 	data.Delete("udp")
 	data.Set("udp_forwards", forwards)
-	ok, msg := writeAndApplyUDP(data)
+	ok, msg := deps.writeAndApplyUDP(data)
 	return ok, msg, pyyaml.NewMap()
 }

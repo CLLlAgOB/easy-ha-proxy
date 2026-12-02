@@ -11,6 +11,9 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"errors"
 	"fmt"
 	"net"
@@ -20,7 +23,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -31,25 +33,13 @@ const (
 	uiModeAdvanced = "advanced"
 )
 
-// uiPrefsPath holds each administrator's chosen mode. It lives with the
-// panel's other state (the trash, the access pages), not in the gateway
-// configuration: a mode is a person's preference, not a setting of the site.
-var uiPrefsPath = func() string {
-	if v := os.Getenv("HAPROXY_ADMIN_UI_PREFS"); v != "" {
-		return v
-	}
-	return "/var/lib/haproxy-admin/ui-preferences.json"
-}
-
-var uiPrefsMu sync.Mutex
-
 func validUIMode(mode string) bool { return mode == uiModeSimple || mode == uiModeAdvanced }
 
 // defaultUIMode is the mode of an administrator who has not chosen one. A new
 // installation writes panel_default_ui_mode: simple; a gateway installed
 // earlier has no such key and keeps the advanced pages it already knows.
-func defaultUIMode() string {
-	raw, err := readVarsBytes()
+func (deps *Deps) defaultUIMode() string {
+	raw, err := deps.readVarsBytes()
 	if err != nil {
 		return uiModeAdvanced
 	}
@@ -57,15 +47,15 @@ func defaultUIMode() string {
 	if err != nil {
 		return uiModeAdvanced
 	}
-	if mode := strings.ToLower(orStr(data.Value("panel_default_ui_mode"))); validUIMode(mode) {
+	if mode := strings.ToLower(pycompat.OrStr(data.Value("panel_default_ui_mode"))); validUIMode(mode) {
 		return mode
 	}
 	return uiModeAdvanced
 }
 
-func loadUIPrefs() map[string]string {
+func (deps *Deps) loadUIPrefs() map[string]string {
 	out := map[string]string{}
-	raw, err := os.ReadFile(uiPrefsPath())
+	raw, err := os.ReadFile(deps.uiPrefsPath)
 	if err != nil {
 		return out
 	}
@@ -73,7 +63,7 @@ func loadUIPrefs() map[string]string {
 	if err != nil {
 		return out
 	}
-	users, _ := asMap(get(v, "users"))
+	users, _ := pycompat.AsMap(pycompat.Get(v, "users"))
 	if users == nil {
 		return out
 	}
@@ -85,28 +75,28 @@ func loadUIPrefs() map[string]string {
 	return out
 }
 
-func saveUserUIMode(user, mode string) error {
+func (deps *Deps) saveUserUIMode(user, mode string) error {
 	if user == "" || !validUIMode(mode) {
 		return &ValueError{Msg: "Unsupported interface mode"}
 	}
-	uiPrefsMu.Lock()
-	defer uiPrefsMu.Unlock()
-	prefs := loadUIPrefs()
+	deps.uiPrefsMu.Lock()
+	defer deps.uiPrefsMu.Unlock()
+	prefs := deps.loadUIPrefs()
 	prefs[user] = mode
 	names := make([]string, 0, len(prefs))
 	for name := range prefs {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	users := newMap()
+	users := pycompat.NewMap()
 	for _, name := range names {
 		users.Set(name, prefs[name])
 	}
-	text, err := PyJSON(newMap("users", users), JSONOpts{})
+	text, err := pycompat.PyJSON(pycompat.NewMap("users", users), pycompat.JSONOpts{})
 	if err != nil {
 		return err
 	}
-	path := uiPrefsPath()
+	path := deps.uiPrefsPath
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -139,10 +129,10 @@ func (c *Ctx) UIMode() string {
 	}
 	mode := uiModeAdvanced
 	if c.ID != nil && c.ID.IsSuperadmin {
-		if chosen, ok := loadUIPrefs()[c.ID.User]; ok {
+		if chosen, ok := c.App.Deps.loadUIPrefs()[c.ID.User]; ok {
 			mode = chosen
 		} else {
-			mode = defaultUIMode()
+			mode = c.App.Deps.defaultUIMode()
 		}
 	}
 	c.uiMode = mode
@@ -201,23 +191,23 @@ const (
 
 // simpleServer returns the single server of a site and whether the simple
 // pages can edit it: a site with several servers or a backend set is not.
-func simpleServer(raw *Map) (host string, port int64, editable bool) {
+func simpleServer(raw *pycompat.Map) (host string, port int64, editable bool) {
 	if truthy(raw.Value("servers_preset")) {
 		return "", 0, false
 	}
-	if list, ok := asList(raw.Value("servers")); ok && len(list) > 0 {
+	if list, ok := pycompat.AsList(raw.Value("servers")); ok && len(list) > 0 {
 		if len(list) != 1 {
 			return "", 0, false
 		}
-		srv, ok := asMap(list[0])
+		srv, ok := pycompat.AsMap(list[0])
 		if !ok {
 			return "", 0, false
 		}
-		p, _ := pyInt(srv.Value("port"))
-		return orStr(srv.Value("host")), p, true
+		p, _ := pycompat.Int(srv.Value("port"))
+		return pycompat.OrStr(srv.Value("host")), p, true
 	}
-	p, _ := pyInt(raw.Value("backend_port"))
-	return orStr(raw.Value("backend_ip")), p, true
+	p, _ := pycompat.Int(raw.Value("backend_port"))
+	return pycompat.OrStr(raw.Value("backend_ip")), p, true
 }
 
 type simpleBackendState struct {
@@ -225,28 +215,28 @@ type simpleBackendState struct {
 	byDomain map[string]string // domain -> green, yellow, red
 }
 
-func readSimpleBackendState() simpleBackendState {
+func (deps *Deps) readSimpleBackendState() simpleBackendState {
 	st := simpleBackendState{byDomain: map[string]string{}}
-	items, ok := asList(getBackendsStatus().Value("items"))
+	items, ok := pycompat.AsList(deps.getBackendsStatus().Value("items"))
 	if !ok {
 		return st
 	}
 	for _, it := range items {
-		m, ok := asMap(it)
-		if !ok || orStr(m.Value("kind")) != "site" {
+		m, ok := pycompat.AsMap(it)
+		if !ok || pycompat.OrStr(m.Value("kind")) != "site" {
 			continue
 		}
 		st.known = true
-		hosts, _ := asList(m.Value("hosts"))
+		hosts, _ := pycompat.AsList(m.Value("hosts"))
 		for _, h := range hosts {
-			st.byDomain[strings.ToLower(pyStr(h))] = orStr(m.Value("status"))
+			st.byDomain[strings.ToLower(pyStr(h))] = pycompat.OrStr(m.Value("status"))
 		}
 	}
 	return st
 }
 
-func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, login *siteLogin) *Map {
-	domain := strings.ToLower(orStr(orValue(eff.Value("domain"), eff.Value("name"))))
+func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *pycompat.Map, login *siteLogin) *pycompat.Map {
+	domain := strings.ToLower(pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name"))))
 	host, port, serverEditable := simpleServer(raw)
 	var reasons []any
 	if truthy(eff.Value("tcp_passthrough")) {
@@ -259,7 +249,7 @@ func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, logi
 		reasons = append(reasons, handClientCerts)
 	}
 	accessEditable := true
-	if allow, ok := asList(eff.Value("allow_ips")); ok && len(allow) > 0 {
+	if allow, ok := pycompat.AsList(eff.Value("allow_ips")); ok && len(allow) > 0 {
 		reasons = append(reasons, handAllowIPs)
 		accessEditable = false
 	}
@@ -281,10 +271,10 @@ func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, logi
 		}
 	}
 	status := simpleStatusOK
-	cert, _ := asMap(certs.Value(domain))
+	cert, _ := pycompat.AsMap(certs.Value(domain))
 	certState := ""
 	if cert != nil {
-		certState = orStr(cert.Value("state"))
+		certState = pycompat.OrStr(cert.Value("state"))
 	}
 	switch {
 	case truthy(eff.Value("paused")):
@@ -318,49 +308,49 @@ func simpleSiteView(raw, eff *Map, backends simpleBackendState, certs *Map, logi
 	if reasons == nil {
 		reasons = []any{}
 	}
-	return newMap(
-		"name", orStr(raw.Value("name")), "domain", domain, "url", "https://"+domain,
+	return pycompat.NewMap(
+		"name", pycompat.OrStr(raw.Value("name")), "domain", domain, "url", "https://"+domain,
 		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
 		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
 		"access", access, "two_factor", twoFactor, "access_editable", accessEditable,
 		"access_text", simpleAccessText(access, twoFactor),
 		"paused", truthy(eff.Value("paused")), "status", status, "status_text", simpleStatusText[status],
 		"certificate", certState,
-		"hand_configured", len(reasons) > 0, "hand_reasons", reasons, "revision", EntryRevision(raw),
+		"hand_configured", len(reasons) > 0, "hand_reasons", reasons, "revision", haproxy.EntryRevision(raw),
 	)
 }
 
 // simpleSites lists the ordinary sites (service sites stay in the advanced
 // pages) as the simple pages show them.
-func simpleSites(withLogin bool) ([]any, error) {
-	_, sites, err := SitesAndDefaultsForUI()
+func (deps *Deps) simpleSites(withLogin bool) ([]any, error) {
+	_, sites, err := deps.SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}
-	backends := readSimpleBackendState()
+	backends := deps.readSimpleBackendState()
 	var domains []string
 	for _, s := range sites {
-		eff, _ := asMap(get(s, "effective"))
-		if eff != nil && get(eff, "access_gate") != true {
-			domains = append(domains, orStr(orValue(eff.Value("domain"), eff.Value("name"))))
+		eff, _ := pycompat.AsMap(pycompat.Get(s, "effective"))
+		if eff != nil && pycompat.Get(eff, "access_gate") != true {
+			domains = append(domains, pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name"))))
 		}
 	}
-	certs := daemonClients().CertdStatusForDomains(domains)
+	certs := deps.clients.CertdStatusForDomains(domains)
 	// The access rules are read once for the whole list, not once per site.
 	var rules []any
 	rulesOK := false
 	out := []any{}
 	for _, s := range sites {
-		raw, _ := asMap(get(s, "raw"))
-		eff, _ := asMap(get(s, "effective"))
-		if raw == nil || eff == nil || get(eff, "access_gate") == true {
+		raw, _ := pycompat.AsMap(pycompat.Get(s, "raw"))
+		eff, _ := pycompat.AsMap(pycompat.Get(s, "effective"))
+		if raw == nil || eff == nil || pycompat.Get(eff, "access_gate") == true {
 			continue
 		}
 		var login *siteLogin
 		if withLogin && siteLoginApplies(eff) {
 			if rules == nil {
 				var err error
-				rules, err = loadAutheliaRuleList()
+				rules, err = deps.loadAutheliaRuleList()
 				rulesOK = err == nil
 				if rules == nil {
 					rules = []any{}
@@ -377,21 +367,21 @@ func simpleSites(withLogin bool) ([]any, error) {
 	return out, nil
 }
 
-func simpleSiteByName(name string) (*Map, error) {
-	_, raw, eff, err := SiteRawAndEffective(name)
+func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
+	_, raw, eff, err := deps.SiteRawAndEffective(name)
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	if get(eff, "access_gate") == true {
+	if pycompat.Get(eff, "access_gate") == true {
 		return nil, nil
 	}
-	domain := orStr(orValue(eff.Value("domain"), eff.Value("name")))
+	domain := pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name")))
 	var login *siteLogin
 	if siteLoginApplies(eff) {
-		l := LoadSiteLogin(eff)
+		l := deps.LoadSiteLogin(eff)
 		login = &l
 	}
-	return simpleSiteView(raw, eff, readSimpleBackendState(), daemonClients().CertdStatusForDomains([]string{domain}), login), nil
+	return simpleSiteView(raw, eff, deps.readSimpleBackendState(), deps.clients.CertdStatusForDomains([]string{domain}), login), nil
 }
 
 // ---- checks before publishing ----
@@ -418,15 +408,15 @@ func lookupSorted(host string) ([]string, bool, error) {
 // gatewayAddresses are the public addresses of this gateway as DNS knows
 // them: the administration and main domains point here by construction. No
 // outside service is asked.
-func gatewayAddresses() []string {
-	cv, err := loadYAML(ConfigYAML)
+func (deps *Deps) gatewayAddresses() []string {
+	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []string
 	for _, key := range []string{"admin_domain", "aut_domain", "root_domain"} {
-		name := orStr(cv.Value(key))
+		name := pycompat.OrStr(cv.Value(key))
 		if name == "" {
 			continue
 		}
@@ -445,18 +435,18 @@ func gatewayAddresses() []string {
 	return out
 }
 
-func siteCertificateSource() string {
-	cv, err := loadYAML(ConfigYAML)
+func (deps *Deps) siteCertificateSource() string {
+	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return "letsencrypt"
 	}
-	sd, _ := asMap(cv.Value("site_defaults"))
+	sd, _ := pycompat.AsMap(cv.Value("site_defaults"))
 	if sd != nil {
-		if src := orStr(sd.Value("certificate_source")); validCertificateSource(src) {
+		if src := pycompat.OrStr(sd.Value("certificate_source")); validCertificateSource(src) {
 			return src
 		}
 	}
-	if src := orStr(cv.Value("easy_ha_proxy_certificate_source")); validCertificateSource(src) {
+	if src := pycompat.OrStr(cv.Value("easy_ha_proxy_certificate_source")); validCertificateSource(src) {
 		return src
 	}
 	return "letsencrypt"
@@ -465,9 +455,9 @@ func siteCertificateSource() string {
 // simpleDNSCheck says whether a domain already points at this gateway. Only
 // Let's Encrypt needs that before a certificate can be issued; an internal
 // certificate is issued either way.
-func simpleDNSCheck(domain string) *Map {
-	gateway := gatewayAddresses()
-	needs := siteCertificateSource() == "letsencrypt"
+func (deps *Deps) simpleDNSCheck(domain string) *pycompat.Map {
+	gateway := deps.gatewayAddresses()
+	needs := deps.siteCertificateSource() == "letsencrypt"
 	addrs, missing, err := lookupSorted(domain)
 	status := "unknown"
 	switch {
@@ -503,8 +493,8 @@ func simpleDNSCheck(domain string) *Map {
 	if addrs == nil {
 		addrs = []string{}
 	}
-	return newMap("ok", true, "domain", domain, "status", status, "addresses", strList(addrs...),
-		"gateway_addresses", strList(gateway...), "suggested_address", suggested, "dns_required", needs)
+	return pycompat.NewMap("ok", true, "domain", domain, "status", status, "addresses", pycompat.StrList(addrs...),
+		"gateway_addresses", pycompat.StrList(gateway...), "suggested_address", suggested, "dns_required", needs)
 }
 
 var simpleDial = func(ctx context.Context, address string) (net.Conn, error) {
@@ -529,8 +519,8 @@ func simpleIsPrivate(host string) bool {
 
 // simpleBackendProbe connects to a site's server and finds out whether it
 // speaks HTTPS, and whether its certificate is one HAProxy can verify.
-func simpleBackendProbe(host string, port int64) *Map {
-	out := newMap("ok", true, "host", host, "port", port, "reachable", false, "tls", false,
+func simpleBackendProbe(host string, port int64) *pycompat.Map {
+	out := pycompat.NewMap("ok", true, "host", host, "port", port, "reachable", false, "tls", false,
 		"trusted", false, "checked", true, "private", simpleIsPrivate(host), "error", "")
 	if simpleIsLoopback(host) {
 		out.Set("checked", false)
@@ -585,7 +575,7 @@ func simpleBool(v any) bool { b, _ := v.(bool); return b }
 
 func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRequest, string) {
 	req := &simpleSiteRequest{TLS: simpleBool(p.TLS), Verify: simpleBool(p.Verify),
-		Access: orStr(p.Access)}
+		Access: pycompat.OrStr(p.Access)}
 	if v := p.TwoFactor; v != nil {
 		b, ok := v.(bool)
 		if !ok {
@@ -602,7 +592,7 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 		return nil, "Choose who may open the site."
 	}
 	if needDomain {
-		d, err := validateDomain(p.Domain, "Site address", false)
+		d, err := validation.ValidateDomain(p.Domain, "Site address", false)
 		if err != nil {
 			return nil, "Enter the site address, for example blog.example.com."
 		}
@@ -611,15 +601,15 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 	if !needDomain && p.Host == nil {
 		return req, ""
 	}
-	host, err := validateHost(p.Host, "Server address")
+	host, err := validation.ValidateHost(p.Host, "Server address")
 	if err != nil {
 		return nil, "Enter the address of the server the site runs on: an IP address or a host name."
 	}
 	req.Host = host
-	port, err := pyInt(p.Port)
+	port, err := pycompat.Int(p.Port)
 	if err != nil {
 		if s, isStr := p.Port.(string); isStr {
-			port, err = parsePyIntString(strings.TrimSpace(s))
+			port, err = pycompat.ParseInt(strings.TrimSpace(s))
 		}
 	}
 	if err != nil || port < 1 || port > 65535 {
@@ -632,7 +622,7 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 	return req, ""
 }
 
-func simpleSiteInput(p *Map) api.SimpleSiteInput {
+func simpleSiteInput(p *pycompat.Map) api.SimpleSiteInput {
 	return api.SimpleSiteInput{
 		Domain: p.Value("domain"), Host: p.Value("host"), Port: p.Value("port"),
 		TLS: p.Value("tls"), Verify: p.Value("verify"), Access: p.Value("access"),
@@ -661,20 +651,20 @@ const simpleLoginUnread = "The site's sign-in rule could not be read, so it was 
 
 // simpleSyncLogin brings the access rule in line with a saved site. The rule
 // is read again here: rewriting one that cannot be read would drop its groups.
-func simpleSyncLogin(op *Op, before, saved *Map, req *simpleSiteRequest) string {
+func (deps *Deps) simpleSyncLogin(op *Op, before, saved *pycompat.Map, req *simpleSiteRequest) string {
 	if !siteLoginApplies(saved) {
-		return SyncSiteLoginAfterSave(op, before, saved, nil)
+		return deps.SyncSiteLoginAfterSave(op, before, saved, nil)
 	}
-	current := LoadSiteLogin(saved)
+	current := deps.LoadSiteLogin(saved)
 	if current.State == loginStateUnavailable {
 		return simpleLoginUnread
 	}
-	return SyncSiteLoginAfterSave(op, before, saved, req.login(current))
+	return deps.SyncSiteLoginAfterSave(op, before, saved, req.login(current))
 }
 
 // simpleAutheliaReady refuses "only after sign-in" where there is no sign-in.
-func simpleAutheliaReady() string {
-	cv, err := loadYAML(ConfigYAML)
+func (deps *Deps) simpleAutheliaReady() string {
+	cv, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err == nil {
 		if v, has := cv.Get("authelia_enabled"); has && v == false {
 			return "Sign-in is switched off on this gateway, so a site cannot ask for it."
@@ -683,30 +673,30 @@ func simpleAutheliaReady() string {
 	return ""
 }
 
-func simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string, string) {
+func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string, string) {
 	if req.Access == "signin" {
-		if msg := simpleAutheliaReady(); msg != "" {
+		if msg := deps.simpleAutheliaReady(); msg != "" {
 			return false, msg, ""
 		}
 	}
-	extra := newMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
+	extra := pycompat.NewMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
 	if req.Access == "signin" {
 		extra.Set("authelia_enabled", true)
-		probe := newMap("name", req.Domain, "domain", req.Domain, "authelia_enabled", true)
-		if eff, err := EffectiveSiteSettings(probe); err == nil {
-			if refusal := loginRefusal(nil, eff); refusal != "" {
+		probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain, "authelia_enabled", true)
+		if eff, err := deps.EffectiveSiteSettings(probe); err == nil {
+			if refusal := deps.loginRefusal(nil, eff); refusal != "" {
 				return false, refusal, ""
 			}
 		}
 	}
-	ok, msg := AddSiteMinimal(op, req.Domain, req.Domain, req.Host, req.Port, extra)
+	ok, msg := deps.AddSiteMinimal(op, req.Domain, req.Domain, req.Host, req.Port, extra)
 	if !ok {
 		return false, msg, ""
 	}
 	note := ""
 	if req.Access == "signin" {
-		if _, _, eff, err := SiteRawAndEffective(req.Domain); err == nil && eff != nil {
-			note = simpleSyncLogin(op, nil, eff, req)
+		if _, _, eff, err := deps.SiteRawAndEffective(req.Domain); err == nil && eff != nil {
+			note = deps.simpleSyncLogin(op, nil, eff, req)
 		}
 	}
 	return true, msg, note
@@ -717,39 +707,39 @@ func simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string, string) {
 // is touched only when the request changes the access or its level, and never
 // when it is not the simple pages' to change. What was ignored is cleared
 // from req, so the audit record names only what the save could change.
-func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any) (bool, string, string, *Map, error) {
+func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any) (bool, string, string, *pycompat.Map, error) {
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", "", nil, err
 	}
-	var before, raw *Map
+	var before, raw *pycompat.Map
 	var ok, syncLogin bool
 	var msg string
 	err = func() error {
 		defer release()
 		var e error
-		_, raw, before, e = SiteRawAndEffective(name)
+		_, raw, before, e = deps.SiteRawAndEffective(name)
 		if e != nil {
 			return e
 		}
-		if raw == nil || get(before, "access_gate") == true {
+		if raw == nil || pycompat.Get(before, "access_gate") == true {
 			msg = "The site was not found. It may have been deleted in another session."
 			return nil
 		}
-		if serr := CheckEntryRevision(raw, revision, "This site"); serr != nil {
+		if serr := haproxy.CheckEntryRevision(raw, revision, "This site"); serr != nil {
 			msg = serr.Error()
 			return nil
 		}
 		var login *siteLogin
 		if siteLoginApplies(before) {
-			l := LoadSiteLogin(before)
+			l := deps.LoadSiteLogin(before)
 			login = &l
 		}
-		view := simpleSiteView(raw, before, simpleBackendState{known: true}, newMap(), login)
-		site := copyMap(raw)
+		view := simpleSiteView(raw, before, simpleBackendState{known: true}, pycompat.NewMap(), login)
+		site := pycompat.CopyMap(raw)
 		if truthy(view.Value("server_editable")) && req.Host != "" {
-			if list, isList := asList(raw.Value("servers")); isList && len(list) == 1 {
-				srv := copyMap(asMapOr(list[0]))
+			if list, isList := pycompat.AsList(raw.Value("servers")); isList && len(list) == 1 {
+				srv := pycompat.CopyMap(asMapOr(list[0]))
 				srv.Set("host", req.Host)
 				srv.Set("port", req.Port)
 				site.Set("servers", []any{srv})
@@ -763,7 +753,7 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 		if !truthy(view.Value("access_editable")) {
 			req.Access, req.TwoFactor = "", nil
 		}
-		current := orStr(view.Value("access"))
+		current := pycompat.OrStr(view.Value("access"))
 		wanted := req.Access
 		if wanted == "" {
 			wanted = current
@@ -778,7 +768,7 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 		missing := req.Access == "signin" && login != nil && login.State == loginStateNone
 		syncLogin = changed || levelChanged || missing
 		if syncLogin && wanted == "signin" {
-			if m := simpleAutheliaReady(); m != "" {
+			if m := deps.simpleAutheliaReady(); m != "" {
 				msg = m
 				return nil
 			}
@@ -786,15 +776,15 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 		if changed {
 			site.Set("authelia_enabled", wanted == "signin")
 		}
-		after, e := EffectiveSiteSettings(site)
+		after, e := deps.EffectiveSiteSettings(site)
 		if e != nil {
 			return e
 		}
-		if refusal := loginRefusal(before, after); refusal != "" {
+		if refusal := deps.loginRefusal(before, after); refusal != "" {
 			msg = refusal
 			return nil
 		}
-		ok, msg = saveSiteRaw(op, name, site)
+		ok, msg = deps.saveSiteRaw(op, name, site)
 		return nil
 	}()
 	if err != nil || !ok {
@@ -802,8 +792,8 @@ func simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any)
 	}
 	note := ""
 	if syncLogin {
-		if _, _, saved, e := SiteRawAndEffective(name); e == nil && saved != nil {
-			note = simpleSyncLogin(op, before, saved, req)
+		if _, _, saved, e := deps.SiteRawAndEffective(name); e == nil && saved != nil {
+			note = deps.simpleSyncLogin(op, before, saved, req)
 		}
 	}
 	return true, msg, note, raw, nil

@@ -1,6 +1,9 @@
 package app
 
 import (
+	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,13 +38,13 @@ func newSignInFixture(t *testing.T, vars, sites string) *signInFixture {
 	write("vars.yml", vars)
 	write("websites.yml", sites)
 	f := &signInFixture{loginFixture: newLoginFixture(t, adminRules), dir: dir}
-	f.cookies = []any{newMap("domain", "example.test", "authelia_url", "https://aut.example.test",
+	f.cookies = []any{pycompat.NewMap("domain", "example.test", "authelia_url", "https://aut.example.test",
 		"default_redirection_url", "https://aut.example.test/access_granted")}
-	base, cfg, web := BaseDir, ConfigYAML, WebsitesYAML
-	pending, setCookies, issue, profile := signInPending, autheliaSetCookies, issueSignInPortalCert, signInDNSProfileKnown
-	BaseDir, ConfigYAML, WebsitesYAML = dir, filepath.Join(dir, "vars.yml"), filepath.Join(dir, "websites.yml")
-	signInPending = func(*Op) (bool, string) { return false, "" }
-	autheliaSetCookies = func(cookies []*Map) (bool, string) {
+	base, cfg, web := testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML
+	pending, setCookies, issue, profile := testDeps.signInPending, testDeps.autheliaSetCookies, testDeps.issueSignInPortalCert, testDeps.signInDNSProfileKnown
+	testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML = dir, filepath.Join(dir, "vars.yml"), filepath.Join(dir, "websites.yml")
+	testDeps.signInPending = func(*Op) (bool, string) { return false, "" }
+	testDeps.autheliaSetCookies = func(cookies []*pycompat.Map) (bool, string) {
 		if f.setFail != "" {
 			return false, f.setFail
 		}
@@ -51,21 +54,21 @@ func newSignInFixture(t *testing.T, vars, sites string) *signInFixture {
 		}
 		return true, ""
 	}
-	issueSignInPortalCert = func(d signInDomain, _ *Map, _ bool) *Map {
+	testDeps.issueSignInPortalCert = func(d signInDomain, _ *pycompat.Map, _ bool) *pycompat.Map {
 		f.issued = append(f.issued, d.Portal)
-		return newMap("ok", true)
+		return pycompat.NewMap("ok", true)
 	}
-	signInDNSProfileKnown = func(name string) bool { return name == "hetzner" }
+	testDeps.signInDNSProfileKnown = func(name string) bool { return name == "hetzner" }
 	t.Cleanup(func() {
-		BaseDir, ConfigYAML, WebsitesYAML = base, cfg, web
-		signInPending, autheliaSetCookies, issueSignInPortalCert, signInDNSProfileKnown = pending, setCookies, issue, profile
+		testDeps.BaseDir, testDeps.ConfigYAML, testDeps.WebsitesYAML = base, cfg, web
+		testDeps.signInPending, testDeps.autheliaSetCookies, testDeps.issueSignInPortalCert, testDeps.signInDNSProfileKnown = pending, setCookies, issue, profile
 	})
 	return f
 }
 
-func (f *signInFixture) vars(t *testing.T) *Map {
+func (f *signInFixture) vars(t *testing.T) *pycompat.Map {
 	t.Helper()
-	m, err := loadYAML(ConfigYAML)
+	m, err := haproxy.LoadYAML(testDeps.ConfigYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,14 +78,14 @@ func (f *signInFixture) vars(t *testing.T) *Map {
 func (f *signInFixture) cookieDomains() []string {
 	var out []string
 	for _, c := range f.cookies {
-		out = append(out, strOrEmpty(get(c, "domain"))+"="+strOrEmpty(get(c, "authelia_url")))
+		out = append(out, pycompat.StrOrEmpty(pycompat.Get(c, "domain"))+"="+pycompat.StrOrEmpty(pycompat.Get(c, "authelia_url")))
 	}
 	return out
 }
 
 func TestAddingASignInDomainWritesAutheliaTheListAndThePortalRule(t *testing.T) {
 	f := newSignInFixture(t, signInVars, "sites: []\n")
-	ok, msg, notes := AddSignInDomain(NewOp(), signInRequest{Domain: "Other.Test"})
+	ok, msg, notes := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "Other.Test"})
 	if !ok || msg != signInMsgAdded {
 		t.Fatalf("ok %v msg %q notes %v", ok, msg, notes)
 	}
@@ -94,7 +97,7 @@ func TestAddingASignInDomainWritesAutheliaTheListAndThePortalRule(t *testing.T) 
 		t.Fatalf("vars: %+v", extras)
 	}
 	rules := f.ruleList(t)
-	last, _ := asMap(rules[len(rules)-1])
+	last, _ := pycompat.AsMap(rules[len(rules)-1])
 	if !isPortalRule(last, "aut.other.test") || f.restarts != 1 {
 		t.Fatalf("rules:\n%s\nrestarts %d", f.rules, f.restarts)
 	}
@@ -102,7 +105,7 @@ func TestAddingASignInDomainWritesAutheliaTheListAndThePortalRule(t *testing.T) 
 		t.Fatalf("internal certificate: issued %v notes %v", f.issued, notes)
 	}
 	// The site editor's coverage follows the live cookies at once.
-	cookies, _ := AutheliaCookieDomains()
+	cookies, _ := testDeps.AutheliaCookieDomains()
 	if len(UncoveredNames([]string{"app.other.test"}, cookies)) != 0 {
 		t.Fatalf("app.other.test is still uncovered: %v", cookies)
 	}
@@ -110,7 +113,7 @@ func TestAddingASignInDomainWritesAutheliaTheListAndThePortalRule(t *testing.T) 
 
 func TestTheAddFormsChoicesAreKeptAndChecked(t *testing.T) {
 	f := newSignInFixture(t, signInVars, "sites: []\n")
-	ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test", Prefix: "login", CertificateSource: "letsencrypt", DNSProfile: "hetzner"})
+	ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test", Prefix: "login", CertificateSource: "letsencrypt", DNSProfile: "hetzner"})
 	if !ok {
 		t.Fatal(msg)
 	}
@@ -127,7 +130,7 @@ func TestTheAddFormsChoicesAreKeptAndChecked(t *testing.T) {
 		{Domain: "third.test", CertificateSource: "letsencrypt", DNSProfile: "nope"},
 		{Domain: "localhost"},
 	} {
-		if ok, msg, _ := AddSignInDomain(NewOp(), req); ok {
+		if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), req); ok {
 			t.Errorf("%+v was accepted: %s", req, msg)
 		}
 	}
@@ -135,11 +138,11 @@ func TestTheAddFormsChoicesAreKeptAndChecked(t *testing.T) {
 
 func TestOneSignInDomainCannotContainAnother(t *testing.T) {
 	f := newSignInFixture(t, signInVars, "sites: []\n")
-	if ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"}); !ok {
+	if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"}); !ok {
 		t.Fatal(msg)
 	}
 	for _, d := range []string{"app.example.test", "app.other.test", "test"} {
-		if ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: d}); ok {
+		if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: d}); ok {
 			t.Errorf("%s was accepted", d)
 		} else if d != "test" && msg != signInErrOverlap {
 			t.Errorf("%s: %q", d, msg)
@@ -152,7 +155,7 @@ func TestOneSignInDomainCannotContainAnother(t *testing.T) {
 
 func TestAPortalNameASiteUsesIsRefused(t *testing.T) {
 	f := newSignInFixture(t, signInVars, "sites:\n- {name: shop, domain: aut.other.test, backend_ip: 10.0.0.1}\n")
-	ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"})
+	ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"})
 	if ok || msg != signInErrPortalUsed || len(f.cookies) != 1 {
 		t.Fatalf("ok %v msg %q cookies %v", ok, msg, f.cookieDomains())
 	}
@@ -161,7 +164,7 @@ func TestAPortalNameASiteUsesIsRefused(t *testing.T) {
 func TestAutheliaRefusingTheCookieSavesNothing(t *testing.T) {
 	f := newSignInFixture(t, signInVars, "sites: []\n")
 	f.setFail = "Authelia configuration validation failed (rc=1)"
-	ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"})
+	ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"})
 	if ok || !strings.HasPrefix(msg, signInErrAuthelia) {
 		t.Fatalf("ok %v msg %q", ok, msg)
 	}
@@ -172,7 +175,7 @@ func TestAutheliaRefusingTheCookieSavesNothing(t *testing.T) {
 
 func TestNothingIsAddedWhileAutheliaIsOff(t *testing.T) {
 	newSignInFixture(t, strings.Replace(signInVars, "authelia_enabled: true", "authelia_enabled: false", 1), "sites: []\n")
-	if ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"}); ok || msg != signInErrDisabled {
+	if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"}); ok || msg != signInErrDisabled {
 		t.Fatalf("ok %v msg %q", ok, msg)
 	}
 }
@@ -185,7 +188,7 @@ const signInVarsWithOther = signInVars + `authelia_extra_domains:
 func TestADomainMissingFromAutheliaIsWrittenBack(t *testing.T) {
 	// A configuration-scope restore brings vars.yml back but not Authelia.
 	f := newSignInFixture(t, signInVarsWithOther, "sites: []\n")
-	ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"})
+	ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"})
 	if !ok || msg != signInMsgRepaired || len(f.cookies) != 2 || f.restarts != 1 {
 		t.Fatalf("ok %v msg %q cookies %v restarts %d", ok, msg, f.cookieDomains(), f.restarts)
 	}
@@ -193,11 +196,11 @@ func TestADomainMissingFromAutheliaIsWrittenBack(t *testing.T) {
 		t.Fatalf("%d entries", n)
 	}
 	// Everything in place: nothing changes, nothing restarts.
-	ok, msg, _ = AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"})
+	ok, msg, _ = testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"})
 	if !ok || msg != signInMsgUnchanged || f.restarts != 1 {
 		t.Fatalf("ok %v msg %q restarts %d", ok, msg, f.restarts)
 	}
-	if ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test", Prefix: "login"}); ok || msg != signInErrOtherPortal {
+	if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test", Prefix: "login"}); ok || msg != signInErrOtherPortal {
 		t.Fatalf("another portal: ok %v msg %q", ok, msg)
 	}
 }
@@ -205,10 +208,10 @@ func TestADomainMissingFromAutheliaIsWrittenBack(t *testing.T) {
 func TestADomainWithProtectedSitesIsNotRemoved(t *testing.T) {
 	f := newSignInFixture(t, signInVarsWithOther,
 		"sites:\n- {name: app, domain: app.other.test, backend_ip: 10.0.0.1, authelia_enabled: true}\n")
-	if _, _, _ = AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"}); len(f.cookies) != 2 {
+	if _, _, _ = testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"}); len(f.cookies) != 2 {
 		t.Fatal("setup")
 	}
-	ok, msg, _ := RemoveSignInDomain(NewOp(), "other.test")
+	ok, msg, _ := testDeps.RemoveSignInDomain(testDeps.NewOp(), "other.test")
 	if ok || !strings.HasPrefix(msg, signInErrInUse) || !strings.Contains(msg, "app.other.test") || len(f.cookies) != 2 {
 		t.Fatalf("ok %v msg %q", ok, msg)
 	}
@@ -217,11 +220,11 @@ func TestADomainWithProtectedSitesIsNotRemoved(t *testing.T) {
 func TestRemovingASignInDomainTakesItsCookieEntryAndRuleAway(t *testing.T) {
 	f := newSignInFixture(t, signInVarsWithOther,
 		"sites:\n- {name: app, domain: app.other.test, backend_ip: 10.0.0.1, authelia_enabled: false}\n")
-	if ok, msg, _ := AddSignInDomain(NewOp(), signInRequest{Domain: "other.test"}); !ok {
+	if ok, msg, _ := testDeps.AddSignInDomain(testDeps.NewOp(), signInRequest{Domain: "other.test"}); !ok {
 		t.Fatal(msg)
 	}
 	before := f.restarts
-	ok, msg, _ := RemoveSignInDomain(NewOp(), "other.test")
+	ok, msg, _ := testDeps.RemoveSignInDomain(testDeps.NewOp(), "other.test")
 	if !ok || msg != signInMsgRemoved {
 		t.Fatalf("ok %v msg %q", ok, msg)
 	}
@@ -229,24 +232,24 @@ func TestRemovingASignInDomainTakesItsCookieEntryAndRuleAway(t *testing.T) {
 		t.Fatalf("cookies %v vars %v restarts %d", f.cookieDomains(), f.vars(t).Value("authelia_extra_domains"), f.restarts)
 	}
 	for _, r := range f.ruleList(t) {
-		if m, _ := asMap(r); ruleNamesHost(m, "aut.other.test") {
+		if m, _ := pycompat.AsMap(r); ruleNamesHost(m, "aut.other.test") {
 			t.Fatalf("the portal rule stayed:\n%s", f.rules)
 		}
 	}
-	if ok, msg, _ := RemoveSignInDomain(NewOp(), "other.test"); ok || msg != signInErrNotFound {
+	if ok, msg, _ := testDeps.RemoveSignInDomain(testDeps.NewOp(), "other.test"); ok || msg != signInErrNotFound {
 		t.Fatalf("second removal: ok %v msg %q", ok, msg)
 	}
 }
 
 func TestARuleEditedByHandIsNotAPortalRule(t *testing.T) {
-	portal := newMap("domain", "aut.other.test", "policy", "one_factor", "resources", []any{signInPortalResource})
+	portal := pycompat.NewMap("domain", "aut.other.test", "policy", "one_factor", "resources", []any{signInPortalResource})
 	if !isPortalRule(portal, "aut.other.test") {
 		t.Fatal("the page's own rule")
 	}
-	for _, r := range []*Map{
-		newMap("domain", "aut.other.test", "policy", "two_factor", "resources", []any{signInPortalResource}),
-		newMap("domain", []any{"aut.other.test", "x.other.test"}, "policy", "one_factor", "resources", []any{signInPortalResource}),
-		newMap("domain", "aut.other.test", "policy", "one_factor", "resources", []any{signInPortalResource}, "subject", []any{"group:a"}),
+	for _, r := range []*pycompat.Map{
+		pycompat.NewMap("domain", "aut.other.test", "policy", "two_factor", "resources", []any{signInPortalResource}),
+		pycompat.NewMap("domain", []any{"aut.other.test", "x.other.test"}, "policy", "one_factor", "resources", []any{signInPortalResource}),
+		pycompat.NewMap("domain", "aut.other.test", "policy", "one_factor", "resources", []any{signInPortalResource}, "subject", []any{"group:a"}),
 	} {
 		if isPortalRule(r, "aut.other.test") {
 			t.Errorf("%v counted as the page's own rule", r)
@@ -256,12 +259,12 @@ func TestARuleEditedByHandIsNotAPortalRule(t *testing.T) {
 
 func TestNoSiteMayTakeASignInPortal(t *testing.T) {
 	newSignInFixture(t, signInVarsWithOther, "sites: []\n")
-	site := newMap("name", "portal", "domain", "x.other.test", "alt_names", []any{"aut.other.test"})
-	if got := SiteIdentityConflict(site, nil); got != signInPortalTaken {
+	site := pycompat.NewMap("name", "portal", "domain", "x.other.test", "alt_names", []any{"aut.other.test"})
+	if got := testDeps.SiteIdentityConflict(site, nil); got != signInPortalTaken {
 		t.Fatalf("%q", got)
 	}
 	site.Set("paused", true)
-	if got := SiteIdentityConflict(site, nil); got != "" {
+	if got := testDeps.SiteIdentityConflict(site, nil); got != "" {
 		t.Fatalf("a paused site serves nothing: %q", got)
 	}
 }
@@ -284,7 +287,7 @@ func TestTheGatewayDefaultDecidesThePortalCertificate(t *testing.T) {
 	}
 }
 
-func loadYAMLText(text string) (*Map, error) {
+func loadYAMLText(text string) (*pycompat.Map, error) {
 	dir, err := os.MkdirTemp("", "vars")
 	if err != nil {
 		return nil, err
@@ -294,7 +297,7 @@ func loadYAMLText(text string) (*Map, error) {
 	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
 		return nil, err
 	}
-	return loadYAML(p)
+	return haproxy.LoadYAML(p)
 }
 
 // Adding a portal must not look like a change of the protected Authelia
@@ -302,10 +305,10 @@ func loadYAMLText(text string) (*Map, error) {
 func TestAnExtraPortalIsNotAChangeOfTheProtectedDomain(t *testing.T) {
 	before := "    acl host_admin hdr(host) -i ha.example.test\n    acl host_authelia hdr(host) -i aut.example.test\n"
 	after := before + "    acl host_authelia_extra hdr(host) -i aut.other.test\n"
-	if err := ValidateControlPlaneTransition(before, after); err != nil {
+	if err := validation.ValidateControlPlaneTransition(before, after); err != nil {
 		t.Fatal(err)
 	}
-	if checks, err := criticalControlPlaneChecks(after); err != nil || len(checks) != 2 {
+	if checks, err := haproxy.CriticalControlPlaneChecks(after); err != nil || len(checks) != 2 {
 		t.Fatalf("%v %v", checks, err)
 	}
 }
