@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"easy-ha-proxy/panel/internal/config"
+	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -63,25 +64,25 @@ func TestURLForVectors(t *testing.T) {
 func TestRouterMatchesEveryRule(t *testing.T) {
 	a := testApp(t)
 	c := &Ctx{App: a}
-	for _, r := range flaskRules {
-		if r.endpoint == "static" || strings.HasSuffix(r.endpoint, ".static") {
+	for _, r := range router.Routes() {
+		if r.Endpoint == "static" || strings.HasSuffix(r.Endpoint, ".static") {
 			continue
 		}
 		kw := pyyaml.NewMap()
-		for _, n := range a.Router.ArgNames(r.endpoint) {
+		for _, n := range a.Router.ArgNames(r.Endpoint) {
 			kw.Set(n, "sample")
 		}
-		u, err := c.urlFor(r.endpoint, kw)
+		u, err := c.urlFor(r.Endpoint, kw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := a.Router.Match(r.methods[0], u)
-		if m.Rule == nil || m.Rule.endpoint != r.endpoint {
+		m := a.Router.Match(r.Methods[0], u)
+		if m.Endpoint != r.Endpoint {
 			got := "<none>"
-			if m.Rule != nil {
-				got = m.Rule.endpoint
+			if m.Endpoint != "" {
+				got = m.Endpoint
 			}
-			t.Errorf("%s %s matched %s", r.methods[0], u, got)
+			t.Errorf("%s %s matched %s", r.Methods[0], u, got)
 		}
 	}
 	if m := a.Router.Match("GET", "/system/backups"); m.Redirect != "/system/backups/" {
@@ -107,9 +108,9 @@ func TestSimplePagesRender(t *testing.T) {
 
 func TestAutomaticOptions(t *testing.T) {
 	a := testApp(t)
-	a.Router = NewRouter([]flaskRule{
-		{endpoint: "test.write", rule: "/write", methods: []string{http.MethodPost}},
-		{endpoint: "test.writeSlash", rule: "/write-slash/", methods: []string{http.MethodPost}, strictSlashes: true},
+	a.Router = NewRouter([]router.Route{
+		{Endpoint: "test.write", Path: "/write", Methods: []string{http.MethodPost}},
+		{Endpoint: "test.writeSlash", Path: "/write-slash/", Methods: []string{http.MethodPost}, StrictSlashes: true},
 	})
 	unexpectedHandler := func(*Ctx) error {
 		t.Fatal("automatic OPTIONS called the route handler")

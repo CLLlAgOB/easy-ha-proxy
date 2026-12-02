@@ -125,7 +125,7 @@ func joinStrings(v any, sep string) (string, error) {
 
 func (a *App) registerAlerts() {
 	a.Handle("routes.api_alerts_state", func(c *Ctx) error {
-		data, err := alertdGet("/api/v1/alerts/state", []QueryValue{{"limit", fmt.Sprint(c.alertsLimit())}}, 15*time.Second)
+		data, err := alertdGet("/api/v1/alerts/state", []QueryValue{{Key: "limit", Value: fmt.Sprint(c.alertsLimit())}}, 15*time.Second)
 		if err != nil {
 			return c.alertsUnavailable(err)
 		}
@@ -142,11 +142,11 @@ func (a *App) registerAlerts() {
 
 	a.Handle("routes.api_alerts_history", func(c *Ctx) error {
 		// A page offset starts at 0; the limit's floor of 1 hid the newest entry.
-		params := []QueryValue{{"limit", fmt.Sprint(c.alertsLimit())}, {"offset", fmt.Sprint(c.alertsOffset())}}
+		params := []QueryValue{{Key: "limit", Value: fmt.Sprint(c.alertsLimit())}, {Key: "offset", Value: fmt.Sprint(c.alertsOffset())}}
 		for _, key := range []string{"rule", "severity"} {
 			raw, _ := c.queryOpt(key)
 			if v := pyStripSpace(raw); v != "" {
-				params = append(params, QueryValue{key, v})
+				params = append(params, QueryValue{Key: key, Value: v})
 			}
 		}
 		data, err := alertdGet("/api/v1/alerts/history", params, 15*time.Second)

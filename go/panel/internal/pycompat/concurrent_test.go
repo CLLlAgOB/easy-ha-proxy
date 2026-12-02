@@ -1,4 +1,4 @@
-package app
+package pycompat
 
 import (
 	"testing"
@@ -8,7 +8,7 @@ import (
 func TestConcurrentlyRunsTogetherAndReraisesPanics(t *testing.T) {
 	start := time.Now()
 	var a, b int
-	concurrently(func() { time.Sleep(150 * time.Millisecond); a = 1 },
+	Concurrently(func() { time.Sleep(150 * time.Millisecond); a = 1 },
 		func() { time.Sleep(150 * time.Millisecond); b = 2 })
 	if a != 1 || b != 2 {
 		t.Fatalf("results lost: %d %d", a, b)
@@ -22,6 +22,6 @@ func TestConcurrentlyRunsTogetherAndReraisesPanics(t *testing.T) {
 			t.Fatalf("panic not raised in the caller: %v", r)
 		}
 	}()
-	concurrently(func() {}, func() { panic("boom") })
+	Concurrently(func() {}, func() { panic("boom") })
 	t.Fatal("unreachable")
 }

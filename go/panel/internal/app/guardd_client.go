@@ -50,7 +50,7 @@ func guarddIdentities() (*Map, error) {
 }
 
 func guarddDecisions(address string) (*Map, error) {
-	return guarddGet("/api/v1/guard/decisions", []QueryValue{{"ip", address}, {"limit", "20"}}, 3*time.Second)
+	return guarddGet("/api/v1/guard/decisions", []QueryValue{{Key: "ip", Value: address}, {Key: "limit", Value: "20"}}, 3*time.Second)
 }
 
 func guarddDecisionFeed(params []QueryValue) (*Map, error) {
@@ -75,7 +75,7 @@ func guarddManualBan(ip string) (*Map, error) {
 		HTTPOptions{Timeout: 15 * time.Second, WithToken: true, NoCheckStatus: true, RequireObject: true}))
 }
 
-func intParam(key string, n int64) QueryValue { return QueryValue{key, fmt.Sprint(n)} }
+func intParam(key string, n int64) QueryValue { return QueryValue{Key: key, Value: fmt.Sprint(n)} }
 
 // guarddGetAny is _get_json for callers that hand the answer on as it is.
 func guarddGetAny(path string, params []QueryValue, timeout time.Duration) (any, error) {

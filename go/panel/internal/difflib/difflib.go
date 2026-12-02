@@ -1,4 +1,4 @@
-package app
+package difflib
 
 // Port of the parts of CPython 3.12 difflib that HtmlDiff.make_table uses
 // (SequenceMatcher, Differ's fancy replace, _mdiff and HtmlDiff), so the

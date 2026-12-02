@@ -1,9 +1,5 @@
-// Package app is the web administration panel. It began as a port of the
-// former Flask application (removed after the Go panel replaced it): the
-// endpoints keep their Flask endpoint names, the Jinja templates in
-// go/panel/web are rendered by shared/jinja, and the file comments still
-// name the Python module each part came from.
-package app
+// Package router matches panel routes and builds URLs with Flask semantics.
+package router
 
 import (
 	"regexp"
@@ -12,11 +8,12 @@ import (
 	"strings"
 )
 
-type flaskRule struct {
-	endpoint      string
-	rule          string
-	methods       []string
-	strictSlashes bool
+// Route declares an endpoint and its URL pattern.
+type Route struct {
+	Endpoint      string
+	Path          string
+	Methods       []string
+	StrictSlashes bool
 }
 
 type ruleArg struct {
@@ -25,7 +22,7 @@ type ruleArg struct {
 }
 
 type compiledRule struct {
-	flaskRule
+	Route
 	re      *regexp.Regexp
 	args    []ruleArg
 	parts   []string // literal parts between args, len(args)+1
@@ -35,9 +32,9 @@ type compiledRule struct {
 
 var ruleArgRe = regexp.MustCompile(`<(?:([a-z]+):)?([a-z_][a-z0-9_]*)>`)
 
-func compileRule(r flaskRule) *compiledRule {
-	c := &compiledRule{flaskRule: r, methods: map[string]bool{}}
-	for _, m := range r.methods {
+func compileRule(r Route) *compiledRule {
+	c := &compiledRule{Route: r, methods: map[string]bool{}}
+	for _, m := range r.Methods {
 		c.methods[m] = true
 	}
 	if c.methods["GET"] {
@@ -48,16 +45,16 @@ func compileRule(r flaskRule) *compiledRule {
 	pattern.WriteString("^")
 	last := 0
 	staticChars := 0
-	for _, m := range ruleArgRe.FindAllStringSubmatchIndex(r.rule, -1) {
-		lit := r.rule[last:m[0]]
+	for _, m := range ruleArgRe.FindAllStringSubmatchIndex(r.Path, -1) {
+		lit := r.Path[last:m[0]]
 		c.parts = append(c.parts, lit)
 		staticChars += len(lit)
 		pattern.WriteString(regexp.QuoteMeta(lit))
 		conv := "default"
 		if m[2] >= 0 {
-			conv = r.rule[m[2]:m[3]]
+			conv = r.Path[m[2]:m[3]]
 		}
-		name := r.rule[m[4]:m[5]]
+		name := r.Path[m[4]:m[5]]
 		c.args = append(c.args, ruleArg{name: name, converter: conv})
 		if conv == "path" {
 			pattern.WriteString(`(?P<` + name + `>[^/].*?)`)
@@ -66,7 +63,7 @@ func compileRule(r flaskRule) *compiledRule {
 		}
 		last = m[1]
 	}
-	tail := r.rule[last:]
+	tail := r.Path[last:]
 	c.parts = append(c.parts, tail)
 	staticChars += len(tail)
 	pattern.WriteString(regexp.QuoteMeta(tail))
@@ -86,16 +83,16 @@ func compileRule(r flaskRule) *compiledRule {
 
 // Router matches request paths to Flask endpoints like werkzeug's MapAdapter.
 type Router struct {
-	rules         []*compiledRule
-	static        map[string][]*compiledRule
-	staticSlash   map[string][]*compiledRule
-	dynamic       []*compiledRule
-	dynamicSlash  []*compiledRule
-	byEndpoint    map[string]*compiledRule
+	rules        []*compiledRule
+	static       map[string][]*compiledRule
+	staticSlash  map[string][]*compiledRule
+	dynamic      []*compiledRule
+	dynamicSlash []*compiledRule
+	byEndpoint   map[string]*compiledRule
 }
 
 // NewRouter compiles rules and indexes static paths for O(1) dispatch.
-func NewRouter(rules []flaskRule) *Router {
+func NewRouter(rules []Route) *Router {
 	rt := &Router{
 		static:      map[string][]*compiledRule{},
 		staticSlash: map[string][]*compiledRule{},
@@ -104,8 +101,8 @@ func NewRouter(rules []flaskRule) *Router {
 	for _, r := range rules {
 		c := compileRule(r)
 		rt.rules = append(rt.rules, c)
-		if _, ok := rt.byEndpoint[r.endpoint]; !ok {
-			rt.byEndpoint[r.endpoint] = c
+		if _, ok := rt.byEndpoint[r.Endpoint]; !ok {
+			rt.byEndpoint[r.Endpoint] = c
 		}
 	}
 	sort.SliceStable(rt.rules, func(i, j int) bool {
@@ -117,14 +114,14 @@ func NewRouter(rules []flaskRule) *Router {
 	})
 	for _, c := range rt.rules {
 		if len(c.args) == 0 {
-			rt.static[c.rule] = append(rt.static[c.rule], c)
-			if c.strictSlashes && strings.HasSuffix(c.rule, "/") && c.rule != "/" {
-				trimmed := strings.TrimSuffix(c.rule, "/")
+			rt.static[c.Path] = append(rt.static[c.Path], c)
+			if c.StrictSlashes && strings.HasSuffix(c.Path, "/") && c.Path != "/" {
+				trimmed := strings.TrimSuffix(c.Path, "/")
 				rt.staticSlash[trimmed] = append(rt.staticSlash[trimmed], c)
 			}
 		} else {
 			rt.dynamic = append(rt.dynamic, c)
-			if c.strictSlashes && strings.HasSuffix(c.rule, "/") {
+			if c.StrictSlashes && strings.HasSuffix(c.Path, "/") {
 				rt.dynamicSlash = append(rt.dynamicSlash, c)
 			}
 		}
@@ -132,9 +129,15 @@ func NewRouter(rules []flaskRule) *Router {
 	return rt
 }
 
+// HasEndpoint reports whether the route table declares an endpoint.
+func (rt *Router) HasEndpoint(endpoint string) bool {
+	_, ok := rt.byEndpoint[endpoint]
+	return ok
+}
+
 // MatchResult is the outcome of matching a request.
 type MatchResult struct {
-	Rule     *compiledRule
+	Endpoint string
 	Args     map[string]string
 	Redirect string   // strict-slashes redirect target (308)
 	Allowed  []string // methods for an automatic OPTIONS response or a 405
@@ -151,7 +154,7 @@ func (rt *Router) Match(method, path string) MatchResult {
 			}
 			continue
 		}
-		return MatchResult{Rule: c, Args: map[string]string{}}
+		return MatchResult{Endpoint: c.Endpoint, Args: map[string]string{}}
 	}
 	for _, c := range rt.dynamic {
 		m := c.re.FindStringSubmatch(path)
@@ -170,19 +173,19 @@ func (rt *Router) Match(method, path string) MatchResult {
 				args[name] = m[i]
 			}
 		}
-		return MatchResult{Rule: c, Args: args}
+		return MatchResult{Endpoint: c.Endpoint, Args: args}
 	}
 	if len(allowed) == 0 && !strings.HasSuffix(path, "/") {
 		// A rule ending in a slash matches the path without it via a redirect.
 		for _, c := range rt.staticSlash[path] {
 			if c.methods[method] {
-				return MatchResult{Rule: c, Redirect: path + "/"}
+				return MatchResult{Endpoint: c.Endpoint, Redirect: path + "/"}
 			}
 		}
 		withSlash := path + "/"
 		for _, c := range rt.dynamicSlash {
 			if c.re.MatchString(withSlash) && c.methods[method] {
-				return MatchResult{Rule: c, Redirect: withSlash}
+				return MatchResult{Endpoint: c.Endpoint, Redirect: withSlash}
 			}
 		}
 	}
@@ -200,7 +203,8 @@ func (rt *Router) Match(method, path string) MatchResult {
 // urlQuoteSafe is werkzeug's safe set for URL path segments.
 const urlQuoteSafe = "!$&'()*+,/:;=@-._~"
 
-func quotePath(s string) string {
+// QuotePath quotes a path or fragment with Werkzeug-compatible safe characters.
+func QuotePath(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.IndexByte(urlQuoteSafe, c) >= 0 {
@@ -231,7 +235,7 @@ func (rt *Router) Build(endpoint string, path map[string]string, query []QueryVa
 		if !ok {
 			return "", false
 		}
-		b.WriteString(quotePath(v))
+		b.WriteString(QuotePath(v))
 	}
 	b.WriteString(c.parts[len(c.parts)-1])
 	if len(query) > 0 {

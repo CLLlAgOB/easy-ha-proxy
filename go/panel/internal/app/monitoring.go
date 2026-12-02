@@ -105,12 +105,12 @@ func (c *Ctx) monitoringRange() string {
 
 // windowParams is _window_params.
 func windowParams(rangeKey, site string, w *monitoringWindow) []QueryValue {
-	params := []QueryValue{{"range", rangeKey}}
+	params := []QueryValue{{Key: "range", Value: rangeKey}}
 	if site != "" {
-		params = append(params, QueryValue{"site", site})
+		params = append(params, QueryValue{Key: "site", Value: site})
 	}
 	if w != nil {
-		params = append(params, QueryValue{"since", fmt.Sprint(w.since)}, QueryValue{"until", fmt.Sprint(w.until)})
+		params = append(params, QueryValue{Key: "since", Value: fmt.Sprint(w.since)}, QueryValue{Key: "until", Value: fmt.Sprint(w.until)})
 	}
 	return params
 }
@@ -641,7 +641,7 @@ func ruleTitles(catalogue []any, needName bool) map[string]string {
 }
 
 func alertdStateMap(limit int) (*Map, error) {
-	v, err := alertdGet("/api/v1/alerts/state", []QueryValue{{"limit", fmt.Sprint(limit)}}, 15*time.Second)
+	v, err := alertdGet("/api/v1/alerts/state", []QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}, 15*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -696,7 +696,7 @@ func monitoringEvents(rangeKey string, w *monitoringWindow) (*Map, error) {
 	}
 	available := true
 	var history *Map
-	hv, err := alertdGet("/api/v1/alerts/history", []QueryValue{{"since", fmt.Sprint(since)}, {"until", fmt.Sprint(until)}, {"limit", "500"}}, 15*time.Second)
+	hv, err := alertdGet("/api/v1/alerts/history", []QueryValue{{Key: "since", Value: fmt.Sprint(since)}, {Key: "until", Value: fmt.Sprint(until)}, {Key: "limit", Value: "500"}}, 15*time.Second)
 	if err != nil {
 		if !isUnavailable(err) {
 			return nil, err
@@ -989,7 +989,7 @@ func (a *App) registerMonitoring() {
 				if components == "0" || components == "false" || components == "no" {
 					on = "0"
 				}
-				params = append(params, QueryValue{"chart", chartName}, QueryValue{"components", on})
+				params = append(params, QueryValue{Key: "chart", Value: chartName}, QueryValue{Key: "components", Value: on})
 			}
 			payload, err := metricsdGet(path, params, 15*time.Second)
 			if err != nil {

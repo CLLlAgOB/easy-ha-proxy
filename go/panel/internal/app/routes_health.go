@@ -185,7 +185,7 @@ func (a *App) registerHealth() {
 	a.Handle("routes.api_health_status", func(c *Ctx) error {
 		var params []QueryValue
 		if c.queryDefault("refresh", "0") == "1" {
-			params = []QueryValue{{"refresh", "1"}}
+			params = []QueryValue{{Key: "refresh", Value: "1"}}
 		}
 		data, err := healthdCall(http.MethodGet, "/api/v1/health/status", params, nil, 12*time.Second)
 		if err != nil {
@@ -200,7 +200,7 @@ func (a *App) registerHealth() {
 			limit = 50
 		}
 		limit = max(1, min(limit, 500))
-		data, err := healthdCall(http.MethodGet, "/api/v1/health/events", []QueryValue{{"limit", fmt.Sprint(limit)}}, nil, 10*time.Second)
+		data, err := healthdCall(http.MethodGet, "/api/v1/health/events", []QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}, nil, 10*time.Second)
 		if err != nil {
 			return c.healthJSONError("events", err)
 		}
@@ -218,8 +218,8 @@ func (a *App) registerHealth() {
 			if !ok1 || !ok2 {
 				tail, since = 200, 3600
 			}
-			data, err := healthdCall(http.MethodGet, path, []QueryValue{{param, name}, {"tail", fmt.Sprint(tail)},
-				{"since", fmt.Sprint(since)}}, nil, 20*time.Second)
+			data, err := healthdCall(http.MethodGet, path, []QueryValue{{Key: param, Value: name}, {Key: "tail", Value: fmt.Sprint(tail)},
+				{Key: "since", Value: fmt.Sprint(since)}}, nil, 20*time.Second)
 			if err != nil {
 				return c.healthJSONError(what, err)
 			}
@@ -235,7 +235,7 @@ func (a *App) registerHealth() {
 			limit = 50
 		}
 		limit = max(1, min(limit, 500))
-		params := []QueryValue{{"limit", fmt.Sprint(limit)}}
+		params := []QueryValue{{Key: "limit", Value: fmt.Sprint(limit)}}
 		q := c.R.URL.Query()
 		_, hasUnit := q["unit"]
 		_, hasUnits := q["units"]
@@ -254,11 +254,11 @@ func (a *App) registerHealth() {
 			}
 			if len(units) > 0 {
 				for _, unit := range units {
-					params = append(params, QueryValue{"unit", unit})
+					params = append(params, QueryValue{Key: "unit", Value: unit})
 				}
 			} else {
 				// Preserve the distinction between omitted and explicitly empty.
-				params = append(params, QueryValue{"units", ""})
+				params = append(params, QueryValue{Key: "units", Value: ""})
 			}
 		}
 		data, err := healthdCall(http.MethodGet, "/api/v1/health/recent-systemd", params, nil, 20*time.Second, 400)

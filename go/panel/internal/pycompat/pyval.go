@@ -1,10 +1,11 @@
-package app
+package pycompat
 
 // Python value semantics the ported services lean on: int(), str(), repr(),
 // isinstance checks on decoded YAML/JSON values.
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -17,13 +18,13 @@ import (
 // Map is a Python dict.
 type Map = pyyaml.Map
 
-func pyRepr(v any) string { return jinja.Repr(v) }
+func Repr(v any) string { return jinja.Repr(v) }
 
 var errNotInt = errors.New("invalid literal for int()")
 
-// pyInt is int(v): bools are 0/1, floats truncate, strings parse in base 10
+// Int is int(v): bools are 0/1, floats truncate, strings parse in base 10
 // with surrounding whitespace, a sign and digit-separating underscores.
-func pyInt(v any) (int64, error) {
+func Int(v any) (int64, error) {
 	switch x := v.(type) {
 	case bool:
 		if x {
@@ -40,12 +41,12 @@ func pyInt(v any) (int64, error) {
 		}
 		return int64(x), nil
 	case string:
-		return parsePyIntString(x)
+		return ParseInt(x)
 	}
 	return 0, errNotInt
 }
 
-func parsePyIntString(s string) (int64, error) {
+func ParseInt(s string) (int64, error) {
 	t := strings.TrimFunc(s, unicode.IsSpace)
 	if t == "" {
 		return 0, errNotInt
@@ -88,39 +89,39 @@ func digitValue(r rune) int {
 	return 0
 }
 
-func asMap(v any) (*Map, bool) {
+func AsMap(v any) (*Map, bool) {
 	m, ok := v.(*Map)
 	return m, ok && m != nil
 }
 
-func asList(v any) ([]any, bool) {
+func AsList(v any) ([]any, bool) {
 	l, ok := v.([]any)
 	return l, ok
 }
 
-// get is d.get(key) on a dict-like value (nil when absent or not a dict).
-func get(v any, key string) any {
-	if m, ok := asMap(v); ok {
+// Get is d.get(key) on a dict-like value (nil when absent or not a dict).
+func Get(v any, key string) any {
+	if m, ok := AsMap(v); ok {
 		return m.Value(key)
 	}
 	return nil
 }
 
-func has(v any, key string) bool {
-	if m, ok := asMap(v); ok {
+func Has(v any, key string) bool {
+	if m, ok := AsMap(v); ok {
 		_, found := m.Get(key)
 		return found
 	}
 	return false
 }
 
-// strip is str(v).strip().
-func strip(v any) string { return strings.TrimFunc(pyStr(v), unicode.IsSpace) }
+// Strip is str(v).strip().
+func Strip(v any) string { return strings.TrimFunc(jinja.Str(v), unicode.IsSpace) }
 
-// orStr is str(v or "").strip().
-func orStr(v any) string { return strings.TrimFunc(strOrEmpty(v), unicode.IsSpace) }
+// OrStr is str(v or "").strip().
+func OrStr(v any) string { return strings.TrimFunc(StrOrEmpty(v), unicode.IsSpace) }
 
-func pyIsDigit(s string) bool {
+func IsDigit(s string) bool {
 	if s == "" {
 		return false
 	}
@@ -132,20 +133,20 @@ func pyIsDigit(s string) bool {
 	return true
 }
 
-func pyLen(s string) int { return len([]rune(s)) }
+func Len(s string) int { return len([]rune(s)) }
 
-func copyMap(m *Map) *Map {
+func CopyMap(m *Map) *Map {
 	out := pyyaml.NewMap()
 	m.Each(func(k, v any) { out.Set(k, v) })
 	return out
 }
 
-func jinjaEqual(a, b any) bool { return jinja.Equal(a, b) }
+func Equal(a, b any) bool { return jinja.Equal(a, b) }
 
-// pyDecodeReplace is bytes.decode("utf-8", errors="replace"): every maximal
+// DecodeReplace is bytes.decode("utf-8", errors="replace"): every maximal
 // invalid subpart becomes one U+FFFD, as CPython does (strings.ToValidUTF8
 // folds a whole run into one).
-func pyDecodeReplace(b []byte) string {
+func DecodeReplace(b []byte) string {
 	var sb strings.Builder
 	sb.Grow(len(b))
 	for i := 0; i < len(b); {
@@ -193,4 +194,37 @@ func pyDecodeReplace(b []byte) string {
 		i += n
 	}
 	return sb.String()
+}
+
+// StrOrEmpty is str(value or "").
+func StrOrEmpty(v any) string {
+	if !jinja.Truthy(v) {
+		return ""
+	}
+	return jinja.Str(v)
+}
+
+// TypeError mirrors Python's TypeError.
+type TypeError struct{ Msg string }
+
+func (e *TypeError) Error() string { return e.Msg }
+
+func TypeName(v any) string {
+	switch v.(type) {
+	case nil:
+		return "NoneType"
+	case bool:
+		return "bool"
+	case int64, int:
+		return "int"
+	case float64:
+		return "float"
+	case string:
+		return "str"
+	case []any:
+		return "list"
+	case *Map:
+		return "dict"
+	}
+	return fmt.Sprintf("%T", v)
 }

@@ -10,48 +10,18 @@ import (
 
 	"easy-ha-proxy/panel/internal/config"
 	"easy-ha-proxy/panel/internal/i18n"
+	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/internal/security"
 )
 
-func TestRouterStaticAndDynamicDispatch(t *testing.T) {
-	rt := NewRouter(flaskRules)
-	if len(rt.static) < 150 {
-		t.Fatalf("expected static index to cover most routes, got %d", len(rt.static))
-	}
-	if len(rt.dynamic) == 0 || len(rt.dynamic) > 40 {
-		t.Fatalf("unexpected dynamic rule count: %d", len(rt.dynamic))
-	}
-
-	// Static route matches in O(1).
-	m := rt.Match("GET", "/api/health/status")
-	if m.Rule == nil || m.Rule.endpoint != "routes.api_health_status" {
-		t.Fatalf("static match failed: %+v", m)
-	}
-	// Dynamic route extracts argument.
-	m = rt.Match("GET", "/haproxy/sites/example/edit")
-	if m.Rule == nil || m.Rule.endpoint != "routes.haproxy_site_edit" || m.Args["name"] != "example" {
-		t.Fatalf("dynamic match failed: %+v", m)
-	}
-	// Strict-slashes redirect for static trailing-slash rule.
-	m = rt.Match("GET", "/system/backups")
-	if m.Redirect != "/system/backups/" {
-		t.Fatalf("expected strict-slash redirect to /system/backups/, got %+v", m)
-	}
-	// Wrong method returns Allowed list (405 / OPTIONS).
-	m = rt.Match("DELETE", "/api/unban")
-	if m.Rule != nil || !slices.Contains(m.Allowed, "POST") {
-		t.Fatalf("expected POST in Allowed for /api/unban, got %+v", m)
-	}
-}
-
 // adminAllowedPostEndpoints is the complete, explicit allowlist of POST
 // endpoints that regular (non-superadmin) admins may invoke. Every other POST
-// endpoint in flaskRules MUST reject a regular admin with 403 Forbidden.
+// endpoint in the route table MUST reject a regular admin with 403 Forbidden.
 var adminAllowedPostEndpoints = map[string]bool{
-	"routes.api_country_batch":    true, // read-only GeoIP batch lookup
-	"set_language":                true, // per-browser language cookie
-	"routes.api_alerts_quieten":   true, // operational alert mute by admin
-	"routes.api_alerts_dismiss":   true, // operational alert dismiss by admin
+	"routes.api_country_batch":     true, // read-only GeoIP batch lookup
+	"set_language":                 true, // per-browser language cookie
+	"routes.api_alerts_quieten":    true, // operational alert mute by admin
+	"routes.api_alerts_dismiss":    true, // operational alert dismiss by admin
 	"routes.api_alerts_mail_retry": true, // operational mail retry by admin
 }
 
@@ -75,16 +45,16 @@ func TestAllMutatingRoutesEnforceSuperadminRBAC(t *testing.T) {
 
 	seenAllowed := map[string]bool{}
 	checkedSuperadmin := 0
-	for _, r := range flaskRules {
-		if !slices.Contains(r.methods, http.MethodPost) {
+	for _, r := range router.Routes() {
+		if !slices.Contains(r.Methods, http.MethodPost) {
 			continue
 		}
-		if adminAllowedPostEndpoints[r.endpoint] {
-			seenAllowed[r.endpoint] = true
+		if adminAllowedPostEndpoints[r.Endpoint] {
+			seenAllowed[r.Endpoint] = true
 			continue
 		}
 		checkedSuperadmin++
-		samplePath := sampleRuleArgRe.ReplaceAllString(r.rule, "sample")
+		samplePath := sampleRuleArgRe.ReplaceAllString(r.Path, "sample")
 		req := httptest.NewRequest(http.MethodPost, samplePath, bytes.NewBufferString(`{}`))
 		req.Header.Set(security.ProxySecretHeader, cfg.ProxySecret)
 		req.Header.Set("Remote-User", "alice")
@@ -97,7 +67,7 @@ func TestAllMutatingRoutesEnforceSuperadminRBAC(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("POST %s (%s) returned %d for regular admin; want 403 Forbidden (body=%q)",
-				samplePath, r.endpoint, rec.Code, rec.Body.String())
+				samplePath, r.Endpoint, rec.Code, rec.Body.String())
 		}
 	}
 

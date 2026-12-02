@@ -99,10 +99,10 @@ func fetchSnapshot(req *Map) (*Map, error) {
 			return
 		}
 		if b, ok := v.(bool); ok && b {
-			params = append(params, QueryValue{key, "1"})
+			params = append(params, QueryValue{Key: key, Value: "1"})
 			return
 		}
-		params = append(params, QueryValue{key, pyStr(v)})
+		params = append(params, QueryValue{Key: key, Value: pyStr(v)})
 	})
 	data, err := guarddLive(params)
 	if err != nil {
@@ -379,7 +379,7 @@ func (c *Ctx) decisionFeed() (*Map, error) {
 			before = max(0, n)
 		}
 	}
-	payload, err := guarddDecisionFeed([]QueryValue{{"kind", kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
+	payload, err := guarddDecisionFeed([]QueryValue{{Key: "kind", Value: kind}, intParam("before", before), intParam("limit", decisionFeedLen)})
 	if err != nil {
 		return nil, err
 	}

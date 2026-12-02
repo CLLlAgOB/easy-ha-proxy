@@ -247,14 +247,6 @@ func buildEntry(revision, committedAt, webTree any) any {
 	return m
 }
 
-// strOrEmpty is str(value or "").
-func strOrEmpty(v any) string {
-	if !truthy(v) {
-		return ""
-	}
-	return pyStr(v)
-}
-
 func (a *App) buildFooter(c *Ctx) any {
 	panel := buildEntry(os.Getenv("EHP_BUILD_REVISION"), os.Getenv("EHP_BUILD_DATE"), os.Getenv("EHP_SOURCE_TREE"))
 	_, reported := a.freshBadge()

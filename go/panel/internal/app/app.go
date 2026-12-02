@@ -1,3 +1,4 @@
+// Package app implements the administration panel's handlers and rendering.
 package app
 
 import (
@@ -17,6 +18,7 @@ import (
 
 	"easy-ha-proxy/panel/internal/config"
 	"easy-ha-proxy/panel/internal/i18n"
+	"easy-ha-proxy/panel/internal/router"
 	"easy-ha-proxy/panel/internal/security"
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -44,7 +46,7 @@ func New(cfg *config.Config, cat *i18n.Catalog, templatesDir string) *App {
 	a := &App{
 		Cfg:            cfg,
 		Catalog:        cat,
-		Router:         NewRouter(flaskRules),
+		Router:         NewRouter(router.Routes()),
 		handlers:       map[string]HandlerFunc{},
 		secret:         []byte(cfg.SecretKey),
 		staticVersions: map[string]string{},
@@ -67,7 +69,7 @@ func New(cfg *config.Config, cat *i18n.Catalog, templatesDir string) *App {
 
 // Handle registers the handler for a Flask endpoint.
 func (a *App) Handle(endpoint string, h HandlerFunc) {
-	if _, ok := a.Router.byEndpoint[endpoint]; !ok {
+	if !a.Router.HasEndpoint(endpoint) {
 		panic("app: no Flask rule for endpoint " + endpoint)
 	}
 	a.handlers[endpoint] = h
@@ -86,8 +88,8 @@ func (a *App) Endpoints() []string {
 // ServeHTTP dispatches to the endpoints; anything else is a 404/405 as in Flask.
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m := a.Router.Match(r.Method, r.URL.Path)
-	if m.Rule != nil {
-		if h, ok := a.handlers[m.Rule.endpoint]; ok {
+	if m.Endpoint != "" {
+		if h, ok := a.handlers[m.Endpoint]; ok {
 			c := a.newCtx(w, r, m)
 			if m.Redirect != "" {
 				// werkzeug's RequestRedirect names the absolute URL in the
@@ -170,10 +172,7 @@ type flashMessage struct {
 }
 
 func (a *App) newCtx(w http.ResponseWriter, r *http.Request, m MatchResult) *Ctx {
-	c := &Ctx{App: a, W: w, R: r, Args: m.Args, ID: security.FromContext(r.Context())}
-	if m.Rule != nil {
-		c.Endpoint = m.Rule.endpoint
-	}
+	c := &Ctx{App: a, W: w, R: r, Args: m.Args, Endpoint: m.Endpoint, ID: security.FromContext(r.Context())}
 	if c.ID == nil {
 		c.ID = &security.Identity{Groups: map[string]struct{}{}}
 	}

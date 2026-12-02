@@ -170,7 +170,7 @@ func (c *Ctx) requestParams(keys []string) []QueryValue {
 	for _, k := range keys {
 		raw, _ := c.queryOpt(k)
 		if v := pyStripSpace(raw); v != "" {
-			params = append(params, QueryValue{k, truncRunes(v, 200)})
+			params = append(params, QueryValue{Key: k, Value: truncRunes(v, 200)})
 		}
 	}
 	return params
@@ -296,7 +296,7 @@ func (a *App) registerSecurity() {
 		if addr == "" {
 			return c.JSON(400, newMap("ok", false, "error", "invalid ip"))
 		}
-		payload, err := guarddGet("/api/v1/guard/ip", append([]QueryValue{{"ip", addr}}, c.simulatorParams()...), 15*time.Second)
+		payload, err := guarddGet("/api/v1/guard/ip", append([]QueryValue{{Key: "ip", Value: addr}}, c.simulatorParams()...), 15*time.Second)
 		if err != nil {
 			return c.guarddFailure(err)
 		}
@@ -333,7 +333,7 @@ func (a *App) registerSecurity() {
 				if k == "terms" {
 					limit = 2048
 				}
-				params = append(params, QueryValue{k, truncRunes(v, limit)})
+				params = append(params, QueryValue{Key: k, Value: truncRunes(v, limit)})
 			}
 		}
 		payload, err := guarddAdaptiveBans(params, detail)
@@ -755,9 +755,9 @@ func (a *App) registerSecurity() {
 		params := c.requestParams(summaryFilters())
 		written, before := 0, ""
 		for written < exportRows {
-			page := append(append([]QueryValue{}, params...), QueryValue{"limit", "500"}, QueryValue{"count", "0"})
+			page := append(append([]QueryValue{}, params...), QueryValue{Key: "limit", Value: "500"}, QueryValue{Key: "count", Value: "0"})
 			if before != "" {
-				page = append(page, QueryValue{"before", before})
+				page = append(page, QueryValue{Key: "before", Value: before})
 			}
 			found, err := guarddRequestLog("/api/v1/guard/requests", page)
 			if err != nil {

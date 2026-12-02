@@ -762,32 +762,7 @@ func iterAny(v any) ([]any, error) {
 		}
 		return out, nil
 	}
-	return nil, &TypeError{fmt.Sprintf("'%s' object is not iterable", pyTypeName(v))}
-}
-
-// TypeError mirrors Python's TypeError.
-type TypeError struct{ Msg string }
-
-func (e *TypeError) Error() string { return e.Msg }
-
-func pyTypeName(v any) string {
-	switch v.(type) {
-	case nil:
-		return "NoneType"
-	case bool:
-		return "bool"
-	case int64, int:
-		return "int"
-	case float64:
-		return "float"
-	case string:
-		return "str"
-	case []any:
-		return "list"
-	case *Map:
-		return "dict"
-	}
-	return fmt.Sprintf("%T", v)
+	return nil, &TypeError{Msg: fmt.Sprintf("'%s' object is not iterable", pyTypeName(v))}
 }
 
 func validateTCP(proxyV any, index int) error {

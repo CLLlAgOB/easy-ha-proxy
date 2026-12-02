@@ -1,4 +1,4 @@
-package app
+package pycompat
 
 // Python's json.dumps with the options the Flask code uses.
 
@@ -59,7 +59,7 @@ func jsonKey(k any) (string, error) {
 	case float64:
 		return pyyaml.FloatRepr(x), nil
 	}
-	return "", &TypeError{fmt.Sprintf("keys must be str, int, float, bool or None, not %s", pyTypeName(k))}
+	return "", &TypeError{Msg: fmt.Sprintf("keys must be str, int, float, bool or None, not %s", TypeName(k))}
 }
 
 func pyJSONValue(b *strings.Builder, v any, o JSONOpts, level int) error {
@@ -118,10 +118,10 @@ func pyJSONValue(b *strings.Builder, v any, o JSONOpts, level int) error {
 		return writeJSONMap(b, m, o, level)
 	default:
 		if o.DefaultStr {
-			writeJSONString(b, pyStr(v), o.EnsureASCII)
+			writeJSONString(b, jinja.Str(v), o.EnsureASCII)
 			return nil
 		}
-		return &TypeError{fmt.Sprintf("Object of type %s is not JSON serializable", pyTypeName(v))}
+		return &TypeError{Msg: fmt.Sprintf("Object of type %s is not JSON serializable", TypeName(v))}
 	}
 	return nil
 }

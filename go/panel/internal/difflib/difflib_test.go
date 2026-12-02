@@ -1,4 +1,4 @@
-package app
+package difflib
 
 import (
 	"compress/gzip"
@@ -13,7 +13,7 @@ import (
 func TestHTMLDiffVectors(t *testing.T) {
 	fh, err := os.Open("testdata/htmldiff.json.gz")
 	if err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	defer fh.Close()
 	zr, err := gzip.NewReader(fh)
@@ -33,7 +33,7 @@ func TestHTMLDiffVectors(t *testing.T) {
 		htmlDiffMu.Lock()
 		htmlDiffPrefix = 0
 		htmlDiffMu.Unlock()
-		got := htmlMakeTable(append([]string{}, c.A...), append([]string{}, c.B...), "F", "T")
+		got := HTMLTable(append([]string{}, c.A...), append([]string{}, c.B...), "F", "T")
 		if got != c.Out {
 			fails++
 			gl, wl := strings.Split(got, "\n"), strings.Split(c.Out, "\n")

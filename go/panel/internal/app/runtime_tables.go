@@ -1212,7 +1212,7 @@ func pyFloatStrict(v any) (float64, error) {
 		}
 		return f, nil
 	}
-	return 0, &TypeError{"float() argument must be a string or a real number"}
+	return 0, &TypeError{Msg: "float() argument must be a string or a real number"}
 }
 
 // ---- services_runtime ----
