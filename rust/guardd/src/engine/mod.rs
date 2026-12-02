@@ -1,0 +1,661 @@
+//! The adaptive protection engine: a port of Python `guardd.engine.GuardEngine`.
+//!
+//! Reads the HAProxy access log and stick tables, scores addresses from the
+//! stored findings, and applies the ban policy -- the same decisions, the same
+//! records and the same state keys as the Python daemon, so either can run on
+//! the same `security.db`.
+
+use crate::alerts::AlertClient;
+use crate::constants::*;
+use crate::context::{
+    cursor_from_state, cursor_state, CatchAllPages, DetectionContext, LoginCorrelations,
+    PathCandidates, UnknownHosts,
+};
+use crate::enforcer::{EnforcementQueue, Enforcer};
+use crate::haconfig::{
+    decision_summary, first_counter, legacy_ban_readings, normalize_host, read_site_names,
+    read_thresholds, validate_trap_hosts, Tables, BAN_POLICY_LEGACY, BAN_POLICY_U02,
+};
+use crate::live::MinuteDigests;
+use crate::livebuf::{
+    host_memory_available, line_epoch, live_budget_ceiling, process_rss_bytes,
+    service_memory_limit, LiveBuffer, LiveRecord, ENFORCEMENT_BATCH, ENFORCEMENT_CURSOR_KEY,
+    ENFORCEMENT_QUEUE_LIMIT, ENFORCEMENT_RECOVERY_EVENTS, ENFORCEMENT_SWEEP_RESERVE,
+    FAST_REACTION_TICK_SECONDS, LIVE_BUDGET_MAX_MIB, LIVE_BUDGET_MAX_SECONDS, LIVE_BUDGET_MIN_MIB,
+    LIVE_BUDGET_STATE_KEY, LIVE_BUDGET_STEP_MIB, LIVE_FAST_TICK_SECONDS, LIVE_REFILL_BYTES,
+    LIVE_REFILL_CHUNK_BYTES, LIVE_REFILL_FULL, MIB,
+};
+use crate::parser::{parse_access_line, ParsedRequest};
+use crate::reqlog::RequestLog;
+use crate::runtime::{
+    list_tables, parse_table, read_table, runtime_command, GuardConfig, RuntimeError,
+};
+use crate::scoring::{enforceable, score_events, ExclusionModel, ScoreContribution, ScoringPolicy};
+use crate::secdb::{Decision, NewEvent, SecurityDatabase};
+use crate::shield::{shield_entries, PathShield, SHIELD_ENABLED_KEY};
+use crate::signatures::{is_asset, SignatureEngine};
+use crate::tracking::{IpActivity, IpMemory, LogCursor, SubnetCorrelator};
+use crate::watchers::{
+    BanPolicyWatch, HardFloorWatch, TrustedRates, BAN_POLICY_STATE_KEY, BAN_SNAPSHOTS_KEPT,
+    LEGACY_LIFTS_PER_CYCLE, RATE_WARNINGS_KEEP_DAYS, RATE_WARNINGS_KEEP_ROWS,
+    TRUST_AFTER_SIGN_IN_SECONDS,
+};
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+/// Errors the API maps to status codes, as the Python exceptions are.
+#[derive(Debug)]
+pub enum EngineError {
+    /// ValueError: 400.
+    Value(String),
+    /// LookupError: 404.
+    Lookup(String),
+    /// LiveBudgetConflict: 409.
+    Conflict(String),
+    /// ManualBanRefused / OSError: 502.
+    Refused(String),
+    /// Anything else: 500.
+    Other(String),
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Value(m)
+            | Self::Lookup(m)
+            | Self::Conflict(m)
+            | Self::Refused(m)
+            | Self::Other(m) => {
+                write!(f, "{m}")
+            }
+        }
+    }
+}
+
+impl From<String> for EngineError {
+    fn from(m: String) -> Self {
+        Self::Other(m)
+    }
+}
+
+impl From<RuntimeError> for EngineError {
+    fn from(e: RuntimeError) -> Self {
+        Self::Refused(e.to_string())
+    }
+}
+
+pub type EResult<T> = Result<T, EngineError>;
+
+fn log_warn(msg: &str) {
+    eprintln!("[WARNING] easy-ha-proxy-guardd: {msg}");
+}
+
+fn log_info(msg: &str) {
+    eprintln!("[INFO] easy-ha-proxy-guardd: {msg}");
+}
+
+fn json_list_strings(raw: &str) -> Vec<String> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Everything `_emit` touches, kept apart so a finding can be written while
+/// the address's activity is borrowed from the memory.
+pub struct Sink {
+    pub db: Arc<SecurityDatabase>,
+    pub exclusions: ExclusionModel,
+    pub queue: EnforcementQueue,
+    pub subnets: SubnetCorrelator,
+    pub promotions: Vec<String>,
+    pub events_recorded: u64,
+    pub policy: ScoringPolicy,
+    pub ban_policy: &'static str,
+}
+
+impl Sink {
+    pub fn scoring_policy(&self) -> ScoringPolicy {
+        if self.ban_policy == BAN_POLICY_U02 {
+            self.policy.u02()
+        } else {
+            self.policy.clone()
+        }
+    }
+
+    fn queue_check(&mut self, ip: &str, event_type: &str, handled: bool) {
+        if !is_weighted_event(event_type) {
+            return;
+        }
+        if handled && !refusal_does_not_excuse(event_type) {
+            return;
+        }
+        let urgent = self.scoring_policy().weight(event_type) >= WOULD_BAN_SCORE
+            || event_type == EVENT_SUBNET_CAMPAIGN;
+        self.queue.mark(ip, urgent);
+    }
+
+    /// Write one finding unless its cooldown holds; true when written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit(
+        &mut self,
+        ip: &str,
+        event_type: &str,
+        now: i64,
+        source: &str,
+        category: &str,
+        site: &str,
+        detail: &str,
+        handled: bool,
+        fingerprint: Option<String>,
+    ) -> Result<bool, String> {
+        let window = cooldown_seconds(event_type);
+        let key = fingerprint.unwrap_or_else(|| format!("{ip}|{event_type}"));
+        if !self.db.cooldown_passed(&key, now, window)? {
+            return Ok(false);
+        }
+        let verdict = self.exclusions.verdict(ip);
+        self.db.observe_ip(ip, now, &verdict)?;
+        self.db.record_events(&[NewEvent {
+            ts: now,
+            ip: ip.into(),
+            event_type: event_type.into(),
+            source: source.into(),
+            category: category.into(),
+            site: site.into(),
+            detail: detail.into(),
+            handled,
+        }])?;
+        self.queue_check(ip, event_type, handled);
+        self.events_recorded += 1;
+        if is_weighted_event(event_type) {
+            self.promotions.push(ip.to_string());
+        }
+        if !handled && is_subnet_campaign_trigger(event_type) {
+            let (subnet, peers) = self.subnets.observe(ip, now);
+            if peers >= self.subnets.min_ips {
+                self.emit(
+                    ip,
+                    EVENT_SUBNET_CAMPAIGN,
+                    now,
+                    "guardd",
+                    "subnet",
+                    site,
+                    &format!("subnet={subnet} peers={peers}"),
+                    false,
+                    Some(format!("{ip}|{EVENT_SUBNET_CAMPAIGN}|{subnet}")),
+                )?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The reputation of one address, as `GuardEngine.reputation` returns it.
+#[derive(Debug, Clone)]
+pub struct Reputation {
+    pub ip: String,
+    pub score: i64,
+    pub state: &'static str,
+    pub recommended_action: &'static str,
+    pub events_counted: usize,
+    pub categories: HashMap<String, f64>,
+    pub contributions: Vec<ScoreContribution>,
+    pub enforceable: bool,
+    pub excluded: bool,
+    pub exclusion_reason: String,
+    pub authenticated_at: i64,
+    pub first_seen: i64,
+    pub last_seen: i64,
+    pub event_count: usize,
+    pub blockers: Vec<String>,
+    pub would_ban: bool,
+    pub banned_until: i64,
+    pub likely_false_positive: bool,
+}
+
+fn round2(x: f64) -> f64 {
+    crate::livebuf::py_round(x * 100.0) / 100.0
+}
+
+impl Reputation {
+    pub fn to_json(&self, with_contributions: bool) -> Value {
+        let cats: Map<String, Value> = self
+            .categories
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(round2(*v))))
+            .collect();
+        let mut v = json!({
+            "ip": self.ip,
+            "score": self.score,
+            "state": self.state,
+            "recommended_action": self.recommended_action,
+            "events_counted": self.events_counted,
+            "categories": cats,
+            "enforceable": self.enforceable,
+            "excluded": self.excluded,
+            "exclusion_reason": self.exclusion_reason,
+            "authenticated_at": self.authenticated_at,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "event_count": self.event_count,
+            "blockers": self.blockers,
+            "would_ban": self.would_ban,
+            "banned_until": self.banned_until,
+            "likely_false_positive": self.likely_false_positive,
+        });
+        if with_contributions {
+            v["contributions"] = json!(self
+                .contributions
+                .iter()
+                .map(|c| json!({
+                    "ts": c.ts, "event_type": c.event_type, "category": c.category,
+                    "points": round2(c.points), "reason": c.reason, "site": c.site, "detail": c.detail,
+                }))
+                .collect::<Vec<_>>());
+        }
+        v
+    }
+}
+
+struct SiteNames {
+    names: HashSet<String>,
+    checked: Option<Instant>,
+}
+
+impl SiteNames {
+    fn get(&mut self) -> &HashSet<String> {
+        let due = match self.checked {
+            None => true,
+            Some(t) => t.elapsed().as_secs_f64() >= SITE_NAMES_RECHECK,
+        };
+        if due {
+            self.checked = Some(Instant::now());
+            self.names = read_site_names("");
+        }
+        &self.names
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingAlert {
+    pub rule: String,
+    pub subject: String,
+    pub active: Option<bool>,
+    pub summary: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedBan {
+    ip: String,
+    now: i64,
+    duration: i64,
+    code: i64,
+    score: i64,
+    after_page: bool,
+    categories: String,
+    decision: i64,
+}
+
+pub struct Engine {
+    pub config: GuardConfig,
+    pub db: Arc<SecurityDatabase>,
+    pub sigs: Arc<RwLock<Arc<SignatureEngine>>>,
+    pub requests: Arc<RwLock<Option<Arc<RequestLog>>>>,
+    pub alerts: Option<Arc<AlertClient>>,
+    pending_alerts: Vec<PendingAlert>,
+    pub sink: Sink,
+    pub enforcer: Enforcer,
+    failing_reported: bool,
+    burst_bans: VecDeque<i64>,
+    burst_reported: Option<i64>,
+    pub ban_durations: Vec<i64>,
+    pub ban_durations_changed_at: i64,
+    pub shield: PathShield,
+    pub first_step_page: bool,
+    quality_cache: HashMap<i64, (i64, Value)>,
+    pub shield_enabled: bool,
+    pub detection: DetectionContext,
+    pub login_correlations: LoginCorrelations,
+    pub digests: MinuteDigests,
+    pub trusted_rates: TrustedRates,
+    pub hard_floor: HardFloorWatch,
+    ban_policy_watch: BanPolicyWatch,
+    pub legacy_bans: BTreeMap<String, i64>,
+    pub legacy_lifted: u64,
+    pub manual_restored: u64,
+    pub memory: IpMemory,
+    pub catch_all: CatchAllPages,
+    pub candidates: PathCandidates,
+    pub unknown_hosts: UnknownHosts,
+    pub trap_hosts: BTreeSet<String>,
+    site_names: SiteNames,
+    pub cursor: LogCursor,
+    pub live: Option<Arc<Mutex<LiveBuffer>>>,
+    pub live_budget: Value,
+    refill_resume: Option<(u64, u64, f64)>,
+    pub unreadable_tables: BTreeSet<String>,
+    cycle_bytes: usize,
+    known_bans: BTreeSet<String>,
+    legacy_observed: Vec<(String, i64)>,
+    pub last_poll_ts: Option<i64>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: u64,
+    pub polls_total: u64,
+    pub lines_read: u64,
+    pub lines_parsed: u64,
+    pub excluded_observations: u64,
+    enforcement_scan_after: (i64, String),
+    enforcement_scan_before: i64,
+    enforcement_checked: usize,
+    pub fast_enforcements: u64,
+    pub running: Arc<AtomicBool>,
+    pub lag_bytes: Arc<AtomicU64>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Engine {
+    pub fn new(
+        config: GuardConfig,
+        db: Arc<SecurityDatabase>,
+        sigs: Arc<RwLock<Arc<SignatureEngine>>>,
+        alerts: Option<Arc<AlertClient>>,
+        requests: Arc<RwLock<Option<Arc<RequestLog>>>>,
+    ) -> Self {
+        let now = utc_now();
+        let override_mode = db.get_state("mode_override", "");
+        let mode = if SUPPORTED_MODES.contains(&override_mode.as_str()) {
+            override_mode
+        } else {
+            config.mode.clone()
+        };
+        let mut enforcer = Enforcer::new(&config, None);
+        enforcer.mode = mode;
+        let ban_durations = load_ban_durations(&db);
+        let ban_durations_changed_at = safe_int_str(&db.get_state(BAN_DURATIONS_CHANGED_KEY, "0"));
+        let sig_snapshot = sigs.read().unwrap_or_else(|p| p.into_inner()).clone();
+        let detection = DetectionContext::new(&db, &sig_snapshot, now);
+        let login_correlations = LoginCorrelations::new(&config.authelia_log_file, &db, now);
+        let mut unknown_hosts = UnknownHosts::default();
+        if let Ok(v) = serde_json::from_str::<Value>(&db.get_state(UNKNOWN_HOSTS_KEY, "[]")) {
+            unknown_hosts.restore(&v);
+        }
+        let trap_hosts: BTreeSet<String> = json_list_strings(&db.get_state(TRAP_HOSTS_KEY, "[]"))
+            .into_iter()
+            .collect();
+        let mut candidates = PathCandidates::default();
+        if let Ok(v) = serde_json::from_str::<Value>(&db.get_state(CANDIDATES_KEY, "[]")) {
+            candidates.restore(&v);
+        }
+        let cursor_state: Value =
+            serde_json::from_str(&db.get_state("log_cursor", "{}")).unwrap_or(json!({}));
+        let cursor = cursor_from_state(&config.log_file, Some(&cursor_state));
+        let live = if config.live_buffer_records > 0 {
+            Some(Arc::new(Mutex::new(LiveBuffer::new(
+                config.live_buffer_records,
+                config.live_buffer_seconds,
+            ))))
+        } else {
+            None
+        };
+        let known_bans: BTreeSet<String> =
+            json_list_strings(&db.get_state(KNOWN_BANS_STATE_KEY, "[]"))
+                .into_iter()
+                .collect();
+        let legacy_observed = load_legacy_observed(&db);
+        let (scan_after, scan_before) = {
+            let scan: Value = serde_json::from_str(&db.get_state(ENFORCEMENT_CURSOR_KEY, "{}"))
+                .unwrap_or(json!({}));
+            let after = scan.get("after").and_then(Value::as_array);
+            let a0 = after
+                .and_then(|a| a.first())
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let a1 = after
+                .and_then(|a| a.get(1))
+                .map(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .unwrap_or_default();
+            let before = scan.get("before").and_then(Value::as_i64).unwrap_or(0);
+            ((a0, a1), before)
+        };
+        let sink = Sink {
+            db: db.clone(),
+            exclusions: ExclusionModel::from_config(&config),
+            queue: EnforcementQueue::new(config.max_tracked_ips.min(ENFORCEMENT_QUEUE_LIMIT)),
+            subnets: SubnetCorrelator::default_config(),
+            promotions: Vec::new(),
+            events_recorded: 0,
+            policy: ScoringPolicy::default(),
+            ban_policy: BAN_POLICY_LEGACY,
+        };
+        let mut engine = Self {
+            shield: PathShield::new(&config.haproxy_socket),
+            first_step_page: db.get_state(FIRST_STEP_PAGE_KEY, "1") != "0",
+            shield_enabled: db.get_state(SHIELD_ENABLED_KEY, "1") != "0",
+            memory: IpMemory::new(config.max_tracked_ips, config.max_paths_per_ip),
+            config,
+            db,
+            sigs,
+            requests,
+            alerts,
+            pending_alerts: Vec::new(),
+            sink,
+            enforcer,
+            failing_reported: false,
+            burst_bans: VecDeque::new(),
+            burst_reported: None,
+            ban_durations,
+            ban_durations_changed_at,
+            quality_cache: HashMap::new(),
+            detection,
+            login_correlations,
+            digests: MinuteDigests::new(),
+            trusted_rates: TrustedRates::default(),
+            hard_floor: HardFloorWatch::default(),
+            ban_policy_watch: BanPolicyWatch::default(),
+            legacy_bans: BTreeMap::new(),
+            legacy_lifted: 0,
+            manual_restored: 0,
+            catch_all: CatchAllPages::default(),
+            candidates,
+            unknown_hosts,
+            trap_hosts,
+            site_names: SiteNames {
+                names: HashSet::new(),
+                checked: None,
+            },
+            cursor,
+            live,
+            live_budget: json!({"budget_mib": 0, "revision": 0, "changed_at": 0}),
+            refill_resume: None,
+            unreadable_tables: BTreeSet::new(),
+            cycle_bytes: 0,
+            known_bans,
+            legacy_observed,
+            last_poll_ts: None,
+            last_error: None,
+            consecutive_failures: 0,
+            polls_total: 0,
+            lines_read: 0,
+            lines_parsed: 0,
+            excluded_observations: 0,
+            enforcement_scan_after: scan_after,
+            enforcement_scan_before: scan_before,
+            enforcement_checked: 0,
+            fast_enforcements: 0,
+            running: Arc::new(AtomicBool::new(false)),
+            lag_bytes: Arc::new(AtomicU64::new(0)),
+        };
+        engine.live_budget = engine.load_live_budget();
+        engine.apply_live_budget_at_start();
+        engine.recover_enforcement_checks();
+        engine
+    }
+
+    fn sig(&self) -> Arc<SignatureEngine> {
+        self.sigs.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn ban_policy(&self) -> &'static str {
+        self.sink.ban_policy
+    }
+
+    pub fn scoring_policy(&self) -> ScoringPolicy {
+        self.sink.scoring_policy()
+    }
+
+    fn queue_alert(
+        &mut self,
+        rule: &str,
+        subject: &str,
+        active: Option<bool>,
+        summary: String,
+        detail: String,
+    ) {
+        if self.alerts.is_none() {
+            return;
+        }
+        self.pending_alerts.push(PendingAlert {
+            rule: rule.to_string(),
+            subject: subject.to_string(),
+            active,
+            summary,
+            detail,
+        });
+    }
+
+    pub fn take_pending_alerts(&mut self) -> Vec<PendingAlert> {
+        std::mem::take(&mut self.pending_alerts)
+    }
+
+
+    /// Persist what a stop must not lose.
+    pub fn stop(&mut self) {
+        self.trusted_rates.finish_all();
+        let finished = self.trusted_rates.take_finished();
+        let _ = self.db.record_rate_warnings(&finished);
+        let now = utc_now();
+        if let Err(e) = self.detection.persist(now, true, &self.db) {
+            log_warn(&format!("Could not save detection context: {e}"));
+        }
+        if let Err(e) = self.login_correlations.persist(now, &self.db) {
+            log_warn(&format!("Could not save login correlations: {e}"));
+        }
+        let _ = self.db.set_state(
+            "log_cursor",
+            &crate::secdb::python_json(&cursor_state(&self.cursor)),
+        );
+    }
+}
+
+// -- state helpers ----------------------------------------------------------------
+
+pub fn load_ban_durations(db: &SecurityDatabase) -> Vec<i64> {
+    let raw = db.get_state(BAN_DURATIONS_KEY, "");
+    if raw.is_empty() {
+        return BAN_DURATIONS.to_vec();
+    }
+    match serde_json::from_str::<Value>(&raw)
+        .map_err(|e| e.to_string())
+        .and_then(|v| validate_ban_durations(&v))
+    {
+        Ok(steps) => steps,
+        Err(e) => {
+            log_warn(&format!(
+                "stored ban durations are unusable ({e}); using defaults"
+            ));
+            BAN_DURATIONS.to_vec()
+        }
+    }
+}
+
+fn load_legacy_observed(db: &SecurityDatabase) -> Vec<(String, i64)> {
+    match serde_json::from_str::<Value>(&db.get_state(LEGACY_OBSERVED_STATE_KEY, "{}")) {
+        Ok(Value::Object(m)) => m
+            .iter()
+            .map(|(ip, code)| (ip.clone(), safe_int_value(Some(code))))
+            .filter(|(_, c)| crate::watchers::is_legacy_code(*c))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn dismissed_candidates(db: &SecurityDatabase) -> Vec<String> {
+    json_list_strings(&db.get_state(CANDIDATES_DISMISSED_KEY, "[]"))
+}
+
+/// Hide a suggestion for good, or bring a hidden one back.
+pub fn dismiss_candidate(
+    db: &SecurityDatabase,
+    path: &str,
+    restore: bool,
+    host: &str,
+) -> EResult<Value> {
+    let text = path.trim();
+    if !text.starts_with('/') || text.chars().count() > CANDIDATE_MAX_PATH_LENGTH {
+        return Err(EngineError::Value("expected a path".into()));
+    }
+    let key = if host.is_empty() {
+        text.to_string()
+    } else {
+        let h = detection_host(host).map_err(EngineError::Value)?;
+        serde_json::to_string(&json!([h, text])).unwrap_or_default()
+    };
+    let mut dismissed: Vec<String> = dismissed_candidates(db)
+        .into_iter()
+        .filter(|i| *i != key)
+        .collect();
+    if !restore {
+        dismissed.push(key);
+    }
+    if dismissed.len() > CANDIDATES_MAX_DISMISSED {
+        dismissed = dismissed[dismissed.len() - CANDIDATES_MAX_DISMISSED..].to_vec();
+    }
+    db.set_state(
+        CANDIDATES_DISMISSED_KEY,
+        &crate::secdb::python_json(&json!(dismissed)),
+    )?;
+    Ok(json!({"dismissed": dismissed}))
+}
+
+#[cfg(unix)]
+fn stat_inode_size(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.ino(), m.size()))
+}
+
+#[cfg(not(unix))]
+fn stat_inode_size(path: &str) -> Option<(u64, u64)> {
+    std::fs::metadata(path).ok().map(|m| (1, m.len()))
+}
+
+mod decisions;
+mod ingest;
+mod live;
+mod shared;
+
+pub use shared::{run, Shared};
+
+#[cfg(test)]
+mod tests;

@@ -31,14 +31,17 @@ const MAX_HTTP_HEADER_BYTES: u64 = 32 * 1024;
 const MAX_HTTP_CONNECTIONS: usize = 16;
 pub const REQUEST_LOG_OVERRIDE_KEY: &str = "request_log_override";
 
-/// Constant-time comparison of the control token.
+/// Constant-time comparison of the control token via fixed-width SHA-256
+/// digests and an optimization barrier so neither token length nor early
+/// mismatch leaks through timing.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut diff = a.len() ^ b.len();
-    for i in 0..a.len().max(b.len()) {
-        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    let da = crate::sha256::digest(a.as_bytes());
+    let db = crate::sha256::digest(b.as_bytes());
+    let mut diff: u8 = 0;
+    for i in 0..32 {
+        diff |= std::hint::black_box(da[i] ^ db[i]);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0 && a.len() == b.len()
 }
 
 pub struct Request<'a> {

@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -131,10 +132,27 @@ func isExactSingleGroup(groups map[string]struct{}, name string) bool {
 	return ok
 }
 
+// canonicalPath normalizes dot-segments and repeated slashes before RBAC and
+// prefix checks while preserving a trailing slash when present.
+func canonicalPath(raw string) string {
+	if raw == "" {
+		return "/"
+	}
+	clean := path.Clean(raw)
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	if clean != "/" && strings.HasSuffix(raw, "/") && !strings.HasSuffix(clean, "/") {
+		clean += "/"
+	}
+	return clean
+}
+
 // CallerParsesJSON reports whether an error response for r should be JSON.
 func CallerParsesJSON(r *http.Request) bool {
+	reqPath := canonicalPath(r.URL.Path)
 	for _, prefix := range jsonAPIPrefixes {
-		if strings.HasPrefix(r.URL.Path, prefix) {
+		if strings.HasPrefix(reqPath, prefix) {
 			return true
 		}
 	}
@@ -238,9 +256,11 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 		id.User = username
 		id.Groups = groups
 
+		reqPath := canonicalPath(r.URL.Path)
+
 		// 2. Dedicated least-privilege control-plane healthcheck identity.
 		if r.Method == http.MethodGet &&
-			(r.URL.Path == ControlPlaneHealthPath || r.URL.Path == AccessPortalHealthPath) &&
+			(reqPath == ControlPlaneHealthPath || reqPath == AccessPortalHealthPath) &&
 			username == ControlPlaneHealthUser &&
 			isExactSingleGroup(groups, ControlPlaneHealthGroup) {
 			next.ServeHTTP(sw, r)
@@ -249,7 +269,7 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 
 		// 3. Dedicated least-privilege Prometheus scrape identity.
 		if r.Method == http.MethodGet &&
-			r.URL.Path == MetricsScrapePath &&
+			reqPath == MetricsScrapePath &&
 			username == MetricsScrapeUser &&
 			isExactSingleGroup(groups, MetricsScrapeGroup) {
 			next.ServeHTTP(sw, r)
@@ -266,7 +286,7 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 		}
 
 		// 5. Isolated access-portal boundary (read-only + HAProxy portal marker).
-		if strings.HasPrefix(r.URL.Path, "/access-portal/") {
+		if strings.HasPrefix(reqPath, "/access-portal/") {
 			if (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 				username == "" ||
 				strings.TrimSpace(r.Header.Get(PortalHostHeader)) == "" {
@@ -286,11 +306,17 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 		}
 
 		needsSuperadmin := false
-		if _, ok := superadminExact[r.URL.Path]; ok {
+		if _, ok := superadminExact[reqPath]; ok {
 			needsSuperadmin = true
 		} else {
+			trimmed := strings.TrimSuffix(reqPath, "/")
+			if _, ok := superadminExact[trimmed]; ok {
+				needsSuperadmin = true
+			}
+		}
+		if !needsSuperadmin {
 			for _, prefix := range superadminPrefixes {
-				if strings.HasPrefix(r.URL.Path, prefix) {
+				if strings.HasPrefix(reqPath, prefix) {
 					needsSuperadmin = true
 					break
 				}
@@ -520,7 +546,7 @@ func (w *securityResponseWriter) applyHeaders(status int) {
 	h := w.Header()
 
 	// Static files carry a version query param and are cached immutably.
-	if strings.HasPrefix(w.req.URL.Path, "/static/") &&
+	if strings.HasPrefix(canonicalPath(w.req.URL.Path), "/static/") &&
 		(status == http.StatusOK || status == http.StatusNotModified) {
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
 	}

@@ -405,3 +405,31 @@ func TestSessionLifecycleUserSwitchAndMaskedCSRF(t *testing.T) {
 		t.Fatalf("bob's own session/token POST failed: %d", wBob.Code)
 	}
 }
+
+func TestBoundaryCanonicalizesPathForRBAC(t *testing.T) {
+	b := NewBoundary("top-secret", "session-signing-key", true, nil)
+	h := b.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, rawPath := range []string{
+		"//api/unban",
+		"/./api/unban",
+		"/api/unban/",
+		"/foo/../api/unban",
+		"//haproxy/sites",
+		"/./system/backups/api/status",
+		"/x/../authelia/users",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.test", nil)
+		req.URL.Path = rawPath
+		req.Header.Set(ProxySecretHeader, "top-secret")
+		req.Header.Set("Remote-User", "alice")
+		req.Header.Set("Remote-Groups", "admins")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("non-canonical path %q returned %d for regular admin; want 403", rawPath, rec.Code)
+		}
+	}
+}

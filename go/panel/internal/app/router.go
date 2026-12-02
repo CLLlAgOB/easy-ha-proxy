@@ -86,13 +86,21 @@ func compileRule(r flaskRule) *compiledRule {
 
 // Router matches request paths to Flask endpoints like werkzeug's MapAdapter.
 type Router struct {
-	rules      []*compiledRule
-	byEndpoint map[string]*compiledRule
+	rules         []*compiledRule
+	static        map[string][]*compiledRule
+	staticSlash   map[string][]*compiledRule
+	dynamic       []*compiledRule
+	dynamicSlash  []*compiledRule
+	byEndpoint    map[string]*compiledRule
 }
 
-// NewRouter compiles rules.
+// NewRouter compiles rules and indexes static paths for O(1) dispatch.
 func NewRouter(rules []flaskRule) *Router {
-	rt := &Router{byEndpoint: map[string]*compiledRule{}}
+	rt := &Router{
+		static:      map[string][]*compiledRule{},
+		staticSlash: map[string][]*compiledRule{},
+		byEndpoint:  map[string]*compiledRule{},
+	}
 	for _, r := range rules {
 		c := compileRule(r)
 		rt.rules = append(rt.rules, c)
@@ -107,6 +115,20 @@ func NewRouter(rules []flaskRule) *Router {
 		}
 		return a[1] < b[1]
 	})
+	for _, c := range rt.rules {
+		if len(c.args) == 0 {
+			rt.static[c.rule] = append(rt.static[c.rule], c)
+			if c.strictSlashes && strings.HasSuffix(c.rule, "/") && c.rule != "/" {
+				trimmed := strings.TrimSuffix(c.rule, "/")
+				rt.staticSlash[trimmed] = append(rt.staticSlash[trimmed], c)
+			}
+		} else {
+			rt.dynamic = append(rt.dynamic, c)
+			if c.strictSlashes && strings.HasSuffix(c.rule, "/") {
+				rt.dynamicSlash = append(rt.dynamicSlash, c)
+			}
+		}
+	}
 	return rt
 }
 
@@ -118,10 +140,20 @@ type MatchResult struct {
 	Allowed  []string // methods for an automatic OPTIONS response or a 405
 }
 
-// Match finds the endpoint for method and path.
+// Match finds the endpoint for method and path. Static routes are checked in
+// O(1) before falling back to dynamic patterns, matching Werkzeug's priority.
 func (rt *Router) Match(method, path string) MatchResult {
 	allowed := map[string]bool{}
-	for _, c := range rt.rules {
+	for _, c := range rt.static[path] {
+		if method == "OPTIONS" || !c.methods[method] {
+			for k := range c.methods {
+				allowed[k] = true
+			}
+			continue
+		}
+		return MatchResult{Rule: c, Args: map[string]string{}}
+	}
+	for _, c := range rt.dynamic {
 		m := c.re.FindStringSubmatch(path)
 		if m == nil {
 			continue
@@ -142,12 +174,15 @@ func (rt *Router) Match(method, path string) MatchResult {
 	}
 	if len(allowed) == 0 && !strings.HasSuffix(path, "/") {
 		// A rule ending in a slash matches the path without it via a redirect.
-		for _, c := range rt.rules {
-			if !c.strictSlashes || !strings.HasSuffix(c.rule, "/") {
-				continue
-			}
-			if c.re.MatchString(path+"/") && (c.methods[method]) {
+		for _, c := range rt.staticSlash[path] {
+			if c.methods[method] {
 				return MatchResult{Rule: c, Redirect: path + "/"}
+			}
+		}
+		withSlash := path + "/"
+		for _, c := range rt.dynamicSlash {
+			if c.re.MatchString(withSlash) && c.methods[method] {
+				return MatchResult{Rule: c, Redirect: withSlash}
 			}
 		}
 	}
