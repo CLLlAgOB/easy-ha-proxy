@@ -5,7 +5,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -15,7 +14,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -57,7 +55,6 @@ const (
 	ConfigGenerationHeader = "X-Easy-HAProxy-Config-Generation"
 	configGenerationPrefix = "easy-ha-proxy-config-generation-v1|"
 	maxYAMLBackups         = 14
-	haproxyCheckTimeout    = 30
 )
 
 var configSourceOrder = []string{"vars.yml", "websites.yml", "tcp.yml"}
@@ -76,7 +73,6 @@ var (
 	haproxyControlTimeout = envInt("HAPROXY_CONTROL_TIMEOUT", 10)
 	haproxyGuardedTimeout = envInt("HAPROXY_GUARDED_APPLY_TIMEOUT", 420)
 	haproxyConfirmTimeout = envInt("HAPROXY_CONFIG_CONFIRM_TIMEOUT", 120)
-	hapCheckCmd           = []string{"/usr/sbin/haproxy", "-c", "-f"}
 	txIDRe                = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
 	hex64Re               = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	isoCountryRe          = regexp.MustCompile(`^[A-Z]{2}$`)
@@ -1336,31 +1332,7 @@ func CheckCfg(cfgText string) (int, string, string, error) {
 	if rc, out, errText, ok := checkCfgViaControld(cfgText); ok {
 		return rc, out, errText, nil
 	}
-	f, err := os.CreateTemp("", "tmp")
-	if err != nil {
-		return 0, "", "", err
-	}
-	path := f.Name()
-	defer os.Remove(path)
-	_, _ = f.WriteString(cfgText)
-	f.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), haproxyCheckTimeout*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, hapCheckCmd[0], append(hapCheckCmd[1:], path)...)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	err = cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return 124, "", fmt.Sprintf("haproxy -c did not finish within %d seconds and was stopped", haproxyCheckTimeout), nil
-	}
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode(), out.String(), errb.String(), nil
-		}
-		return 0, "", "", &OSError{fmt.Sprintf("[Errno 2] No such file or directory: '%s'", hapCheckCmd[0])}
-	}
-	return 0, out.String(), errb.String(), nil
+	return 1, "", "haproxy-controld socket is unavailable for config validation", nil
 }
 
 func sourcePath(kind string) (string, bool) {

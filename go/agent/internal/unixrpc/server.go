@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,6 +141,7 @@ type Server struct {
 	MaxRequestBytes  int
 	MaxResponseBytes int
 	MaxConnections   int
+	ShutdownGrace    time.Duration
 	Handler          Handler
 	slots            chan struct{}
 }
@@ -224,7 +227,7 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 			if err := json.Unmarshal(raw, &req); err != nil || req == nil {
 				resp = map[string]any{"ok": false, "error": "request must be a JSON object", "error_code": "invalid"}
 			} else {
-				out, err := s.Handler(ctx, req)
+				out, err := s.callHandler(ctx, req)
 				if err != nil {
 					resp = errorReply(err)
 				} else {
@@ -244,6 +247,17 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, _ = conn.Write(encoded)
+}
+
+func (s *Server) callHandler(ctx context.Context, req map[string]any) (out map[string]any, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("unixrpc: handler panic: %v\n%s", rec, debug.Stack())
+			out = nil
+			err = NewError("internal", "internal handler error")
+		}
+	}()
+	return s.Handler(ctx, req)
 }
 
 func errorReply(err error) map[string]any {
@@ -269,7 +283,22 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	defer func() {
 		stop()
 		_ = ln.Close()
-		active.Wait()
+		done := make(chan struct{})
+		go func() {
+			active.Wait()
+			close(done)
+		}()
+		grace := s.ShutdownGrace
+		if grace <= 0 {
+			grace = 10 * time.Second
+		}
+		timer := time.NewTimer(grace)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			log.Printf("unixrpc: shutdown grace (%s) expired with active handlers", grace)
+		}
 	}()
 	for {
 		conn, err := ln.Accept()

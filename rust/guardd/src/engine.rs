@@ -2936,6 +2936,7 @@ pub struct Shared {
     pub config: GuardConfig,
     pub token: String,
     pub request_log_path: String,
+    pub signatures_path: String,
 }
 
 impl Shared {
@@ -3946,6 +3947,7 @@ mod tests {
             config: GuardConfig::default(),
             token: String::new(),
             request_log_path: String::new(),
+            signatures_path: String::new(),
         }
     }
 

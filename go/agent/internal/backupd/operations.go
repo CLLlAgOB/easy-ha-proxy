@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // loadStageRecord returns nil (no error) when the upload is not a staged
@@ -558,11 +560,10 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 		return
 	}
 	sidecar := staged + ".sha256"
-	if err := os.WriteFile(sidecar, []byte(fmt.Sprintf("%s  %s\n", checksum, filepath.Base(staged))), 0o600); err != nil {
+	if err := hostfile.WriteAtomic(sidecar, []byte(fmt.Sprintf("%s  %s\n", checksum, filepath.Base(staged))), 0o600); err != nil {
 		fail(err)
 		return
 	}
-	_ = os.Chmod(sidecar, 0o600)
 	if err := setOwner(sidecar, 0, 0); err != nil {
 		fail(err)
 		return

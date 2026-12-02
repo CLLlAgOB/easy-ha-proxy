@@ -30,7 +30,6 @@ func envBounded(name string, def, lo, hi int64) int64 {
 }
 
 var (
-	autheliaBansCmd         = envStrip("AUTHELIA_BANS_CMD", "/usr/local/sbin/authelia-bans.sh")
 	autheliaBansSocket      = envStrip("AUTHELIA_BANS_SOCKET", "")
 	autheliaBansTimeout     = envBounded("AUTHELIA_BANS_SOCKET_TIMEOUT", 10, 2, 60)
 	autheliaBansMaxResponse = envBounded("AUTHELIA_BANS_MAX_RESPONSE_BYTES", 2*1024*1024, 4096, 16*1024*1024)
@@ -319,75 +318,36 @@ func emptyBans(errText string) *Map {
 	return newMap("users", []any{}, "ips", []any{}, "users_raw", "", "ips_raw", "", "error", errText)
 }
 
-func cmdFailed(out string) bool {
-	return strings.HasPrefix(out, "Command failed") || strings.HasPrefix(out, "Command timed out")
-}
-
 // GetAutheliaBans is get_authelia_bans.
 func GetAutheliaBans() *Map {
-	if autheliaBansSocket != "" {
-		resp := callBansd("list")
-		if !truthy(resp.Value("ok")) {
-			return emptyBans(autheliaBansError(resp))
-		}
-		return autheliaBansResult(getOr(resp, "users", ""), getOr(resp, "ips", ""))
+	if autheliaBansSocket == "" {
+		return emptyBans("AUTHELIA_BANS_SOCKET is not configured")
 	}
-	if autheliaBansCmd == "" {
-		return emptyBans("AUTHELIA_BANS_CMD is not configured")
+	resp := callBansd("list")
+	if !truthy(resp.Value("ok")) {
+		return emptyBans(autheliaBansError(resp))
 	}
-	helper, err := shlexSplit(autheliaBansCmd)
-	if err != nil {
-		panic(err)
-	}
-	users := RunCmd(append(append([]string{}, helper...), "list-users"))
-	ips := RunCmd(append(append([]string{}, helper...), "list-ips"))
-	var parts []string
-	if cmdFailed(users) {
-		parts = append(parts, "users: "+users)
-		users = ""
-	}
-	if cmdFailed(ips) {
-		parts = append(parts, "ips: "+ips)
-		ips = ""
-	}
-	if len(parts) > 0 {
-		return emptyBans(strings.Join(parts, "\n"))
-	}
-	return autheliaBansResult(users, ips)
+	return autheliaBansResult(getOr(resp, "users", ""), getOr(resp, "ips", ""))
 }
 
 func autheliaUnban(kind, value string) (string, int) {
-	if autheliaBansSocket != "" {
-		var resp *Map
-		if kind == "user" {
-			resp = callBansd("revoke-user", "username", value)
-		} else {
-			resp = callBansd("revoke-ip", "ip", value)
-		}
-		if !truthy(resp.Value("ok")) {
-			return pyStr(getOr(resp, "error", "authelia-bansd daemon error")), 500
-		}
-		def := "User unbanned (if a ban existed)"
-		if kind == "ip" {
-			def = "IP unbanned (if a ban existed)"
-		}
-		return pyStr(orValue(resp.Value("message"), def)), 200
+	if autheliaBansSocket == "" {
+		return "AUTHELIA_BANS_SOCKET is not configured", 500
 	}
-	if autheliaBansCmd == "" {
-		return "AUTHELIA_BANS_CMD is not configured", 500
-	}
-	helper, err := shlexSplit(autheliaBansCmd)
-	if err != nil {
-		panic(err)
-	}
-	out := RunCmd(append(helper, "revoke-"+kind, value))
-	if cmdFailed(out) {
-		return out, 500
-	}
+	var resp *Map
 	if kind == "user" {
-		return "User unbanned (if a ban existed)", 200
+		resp = callBansd("revoke-user", "username", value)
+	} else {
+		resp = callBansd("revoke-ip", "ip", value)
 	}
-	return "IP unbanned (if a ban existed)", 200
+	if !truthy(resp.Value("ok")) {
+		return pyStr(getOr(resp, "error", "authelia-bansd daemon error")), 500
+	}
+	def := "User unbanned (if a ban existed)"
+	if kind == "ip" {
+		def = "IP unbanned (if a ban existed)"
+	}
+	return pyStr(orValue(resp.Value("message"), def)), 200
 }
 
 func autheliaUnbanUser(username string) (string, int) {

@@ -4,7 +4,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
@@ -54,33 +52,6 @@ var (
 	LogLimit      = envInt("HAPADM_LOG_LIMIT", 30)
 	ControlSocket = envStrip("HAPROXY_CONTROL_SOCKET", "/run/easy-ha-proxy/haproxy-controld.sock")
 )
-
-const runCmdTimeout = 30 * time.Second
-
-// RunCmd is run_cmd: run a command without a shell; errors come back as text.
-func RunCmd(args []string) string {
-	if len(args) == 0 {
-		return "Command error: empty command"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), runCmdTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return "Command timed out"
-	}
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return fmt.Sprintf("Command failed (%d): %s", ee.ExitCode(), strings.TrimSpace(errb.String()))
-		}
-		return "Command error: " + pyOSError(err)
-	}
-	return out.String()
-}
 
 // HAProxyRuntimeCommand is haproxy_runtime_command.
 func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (string, error) {
@@ -383,38 +354,10 @@ func ReloadHAProxy() string {
 		}
 		attempts = append(attempts, "master reload failed: "+err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	if out, err := exec.CommandContext(ctx, "systemctl", "reload", "haproxy").CombinedOutput(); err == nil {
-		_ = out
-		return "systemctl reload ok"
-	} else {
-		attempts = append(attempts, "systemctl reload failed: "+pySubprocessError(err, []string{"systemctl", "reload", "haproxy"}))
-	}
 	if len(attempts) > 0 {
 		return strings.Join(attempts, "; ")
 	}
 	return "reload skipped"
-}
-
-func pySubprocessError(err error, args []string) string {
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		return fmt.Sprintf("Command '%s' returned non-zero exit status %d.", pyListRepr(args), ee.ExitCode())
-	}
-	var pe *exec.Error
-	if errors.As(err, &pe) {
-		return fmt.Sprintf("[Errno 2] No such file or directory: '%s'", args[0])
-	}
-	return pyOSError(err)
-}
-
-func pyListRepr(args []string) string {
-	parts := make([]string, len(args))
-	for i, a := range args {
-		parts[i] = "'" + a + "'"
-	}
-	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // ReadLogFile is read_log_file.

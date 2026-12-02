@@ -93,7 +93,12 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	f := os.NewFile(uintptr(fd), tmp)
-	defer unix.Unlinkat(dirFD, tmp, 0)
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = unix.Unlinkat(dirFD, tmp, 0)
+		}
+	}()
 	defer f.Close()
 	if _, err := f.Write(data); err != nil {
 		return err
@@ -107,5 +112,15 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return unix.Renameat(dirFD, tmp, dirFD, name)
+	if err := unix.Renameat(dirFD, tmp, dirFD, name); err != nil {
+		return err
+	}
+	renamed = true
+	if err := unix.Fsync(dirFD); err != nil &&
+		!errors.Is(err, unix.EINVAL) &&
+		!errors.Is(err, unix.EROFS) &&
+		!errors.Is(err, unix.EBADF) {
+		return err
+	}
+	return nil
 }

@@ -969,7 +969,11 @@ fn post(s: &Shared, r: &Request<'_>) -> (u16, Value) {
             ) {
                 return err(500, x);
             }
-            let path = signature_path();
+            let path = if s.signatures_path.is_empty() {
+                signature_path()
+            } else {
+                s.signatures_path.clone()
+            };
             if let Ok(current) = SignatureEngine::from_file(&path) {
                 *shipped = Arc::new(current);
             }
@@ -1208,8 +1212,15 @@ fn handle_client(stream: UnixStream, shared: Arc<Shared>) {
     } else {
         0
     };
-    let mut body = vec![0u8; wanted];
-    if wanted > 0 && reader.read_exact(&mut body).is_err() {
+    let mut body = Vec::with_capacity(wanted.min(16 * 1024));
+    if wanted > 0
+        && (reader
+            .by_ref()
+            .take(wanted as u64)
+            .read_to_end(&mut body)
+            .is_err()
+            || body.len() != wanted)
+    {
         return;
     }
     let (first, multi) = parse_query(query);
@@ -1267,9 +1278,81 @@ fn wait_for_connection(listener: &UnixListener, timeout: Duration) -> bool {
 }
 
 /// Serve the API until `shared.stop` is set.
+#[cfg(target_os = "linux")]
+fn resolve_panel_uid() -> Option<libc::uid_t> {
+    let raw = std::env::var("EASY_HA_PROXY_PANEL_SOCKET_USER").unwrap_or_default();
+    let name = raw.trim();
+    let name = if name.is_empty() { "haproxyadmin" } else { name };
+    if let Ok(uid) = name.parse::<libc::uid_t>() {
+        return Some(uid);
+    }
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found = std::ptr::null_mut();
+    let mut buffer = vec![0u8; 1024];
+    loop {
+        // SAFETY: output buffers are writable and stay alive through getpwnam_r.
+        let status = unsafe {
+            libc::getpwnam_r(
+                cname.as_ptr(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+        } else if status != 0 || found.is_null() {
+            return None;
+        } else {
+            // SAFETY: successful lookup initialized entry.
+            return Some(unsafe { entry.assume_init() }.pw_uid);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> io::Result<libc::uid_t> {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: valid unix socket fd and properly sized ucred output buffer.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            cred.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if (len as usize) < std::mem::size_of::<libc::ucred>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short SO_PEERCRED reply",
+        ));
+    }
+    // SAFETY: getsockopt succeeded and populated cred.
+    Ok(unsafe { cred.assume_init() }.uid)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_allowed(uid: libc::uid_t, panel_uid: Option<libc::uid_t>, daemon_uid: libc::uid_t) -> bool {
+    uid == 0 || uid == daemon_uid || panel_uid == Some(uid)
+}
+
 #[cfg(unix)]
 pub fn serve(socket_path: &str, shared: Arc<Shared>) -> Result<(), String> {
     let listener = bind_socket(socket_path).map_err(|e| format!("bind {socket_path}: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let panel_uid = resolve_panel_uid();
+    #[cfg(target_os = "linux")]
+    // SAFETY: geteuid has no preconditions and is always safe to call.
+    let daemon_uid = unsafe { libc::geteuid() };
     let active = Arc::new(AtomicUsize::new(0));
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
     while !shared.stop.load(Ordering::SeqCst) {
@@ -1289,8 +1372,16 @@ pub fn serve(socket_path: &str, shared: Arc<Shared>) -> Result<(), String> {
             continue;
         }
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
+                #[cfg(target_os = "linux")]
+                match peer_uid(&stream) {
+                    Ok(uid) if peer_allowed(uid, panel_uid, daemon_uid) => {}
+                    _ => continue,
+                }
                 let Some(slot) = ConnectionSlot::acquire(&active) else {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                    write_response(&mut stream, err(503, "too many active requests"));
                     std::thread::sleep(Duration::from_millis(25));
                     continue;
                 };
@@ -1484,5 +1575,19 @@ mod tests {
         assert!(constant_time_eq("abc", "abc"));
         assert!(!constant_time_eq("abc", "abd"));
         assert!(!constant_time_eq("abc", "ab"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn peer_cred_authorization_matches_panel_model() {
+        assert!(peer_allowed(0, Some(10001), 1000));
+        assert!(peer_allowed(10001, Some(10001), 1000));
+        assert!(peer_allowed(1000, Some(10001), 1000));
+        assert!(!peer_allowed(2000, Some(10001), 1000));
+        assert!(!peer_allowed(2000, None, 1000));
+        let (a, _b) = UnixStream::pair().unwrap();
+        // SAFETY: geteuid is always safe to call.
+        let expected = unsafe { libc::geteuid() };
+        assert_eq!(peer_uid(&a).unwrap(), expected);
     }
 }

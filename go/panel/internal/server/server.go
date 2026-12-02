@@ -91,6 +91,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 * 1024,
 	}
 
 	errCh := make(chan error, 1)

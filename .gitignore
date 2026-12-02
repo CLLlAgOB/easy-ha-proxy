@@ -145,3 +145,5 @@ Thumbs.db
 # ESLint, installed by CI and by hand, never committed
 node_modules/
 .audit-alpha
+# Local audit reports and AI handoff notes: never committed
+.audit-fixes/

@@ -8,7 +8,6 @@ import (
 	"compress/zlib"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -193,18 +192,20 @@ func loadBackendRules() ([]any, error) {
 	return rules, nil
 }
 
-// ---- itsdangerous.URLSafeSerializer(secret, salt) ----
+// ---- URL-safe HMAC-SHA256 snapshot serializer ----
+
+const maxSignedPayloadBytes = 4 * 1024 * 1024
 
 func itsKey(secret []byte, salt string) []byte {
-	h := sha1.New()
+	h := sha256.New()
 	h.Write([]byte(salt))
-	h.Write([]byte("signer"))
+	h.Write([]byte("signer-v2"))
 	h.Write(secret)
 	return h.Sum(nil)
 }
 
 func itsSign(secret []byte, salt, value string) string {
-	mac := hmac.New(sha1.New, itsKey(secret, salt))
+	mac := hmac.New(sha256.New, itsKey(secret, salt))
 	mac.Write([]byte(value))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
@@ -234,7 +235,7 @@ func itsLoads(secret []byte, salt, token string) (any, bool) {
 			return nil, false
 		}
 		defer zr.Close()
-		if raw, err = io.ReadAll(zr); err != nil {
+		if raw, err = io.ReadAll(io.LimitReader(zr, maxSignedPayloadBytes+1)); err != nil || len(raw) > maxSignedPayloadBytes {
 			return nil, false
 		}
 	}
@@ -257,11 +258,10 @@ func (c *Ctx) aclSnapshotToken(rules []any, uiRules []*Map) string {
 	nonce := c.SessionSetDefault("authelia_acl_nonce", tokenURLSafe(24))
 	sources := make([]any, len(uiRules))
 	for i, u := range uiRules {
-		sources[i] = orValue(u.Value("source_index"), "")
-		if _, has := u.Get("source_index"); !has {
-			sources[i] = ""
+		if v, has := u.Get("source_index"); has {
+			sources[i] = v
 		} else {
-			sources[i] = u.Value("source_index")
+			sources[i] = ""
 		}
 	}
 	return itsDumps(c.App.secret, aclSalt, newMap("revision", rulesRevision(rules), "nonce", nonce, "user", c.User(), "sources", sources))

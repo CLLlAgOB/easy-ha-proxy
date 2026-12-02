@@ -31,10 +31,15 @@ extern "C" fn on_signal(_sig: libc::c_int) {
 
 #[cfg(unix)]
 fn install_signal_handlers() {
-    // SAFETY: the handler only stores into an atomic.
+    // SAFETY: sigaction struct is zero-initialized, sa_mask is cleared via sigemptyset,
+    // and on_signal only performs an async-signal-safe atomic store.
     unsafe {
-        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_sigaction = on_signal as *const () as libc::sighandler_t;
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
     }
 }
 
@@ -43,7 +48,6 @@ fn install_signal_handlers() {}
 
 pub fn run(paths: Paths) -> ExitCode {
     install_signal_handlers();
-    std::env::set_var("GUARDD_SIGNATURES", &paths.signatures);
     let shipped = load_shipped_signatures(&paths.signatures);
     let config = load_config(&paths.config);
     let db = match SecurityDatabase::open(&paths.database) {
@@ -119,6 +123,7 @@ pub fn run(paths: Paths) -> ExitCode {
             .trim()
             .to_string(),
         request_log_path: paths.request_log.clone(),
+        signatures_path: paths.signatures.clone(),
     });
     // Mirror the process-wide signal into the shared stop flag.
     let signal_watcher = {
