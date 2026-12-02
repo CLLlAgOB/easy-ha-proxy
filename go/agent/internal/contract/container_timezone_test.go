@@ -264,7 +264,7 @@ func TestItTakesWhatTimedatectlSaysAndNothingOdd(t *testing.T) {
 			t.Errorf("zone(%q) = %q, want it unchanged", said, got)
 		}
 	}
-	for _, odd := range []string{"Europe/Warsaw x", "../../etc/passwd", "/etc/localtime", "Europe/"} {
+	for _, odd := range []string{"Europe/Warsaw x", "../../etc/passwd", "/etc/localtime", "Europe/", "Etc/UTC", "Zulu"} {
 		if got := zone(odd); got != "UTC" {
 			t.Errorf("zone(%q) = %q, want UTC", odd, got)
 		}

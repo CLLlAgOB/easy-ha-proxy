@@ -32,10 +32,18 @@ func Timezone(run Runner, root string) string {
 			zone = strings.TrimPrefix(target, "right/")
 		}
 	}
-	if !plainZone(zone) {
+	if !plainZone(zone) || utcAliases[zone] {
 		return "UTC"
 	}
 	return zone
+}
+
+// utcAliases are the names tzdata links to UTC. Its postinst rewrites
+// /etc/localtime to the canonical Etc/UTC on an upgrade, so a gateway that
+// said UTC before an OS package upgrade says Etc/UTC after it: one name for
+// all of them keeps the container files from changing with no new zone.
+var utcAliases = map[string]bool{
+	"Etc/UTC": true, "Etc/UCT": true, "UCT": true, "Etc/Universal": true, "Universal": true, "Etc/Zulu": true, "Zulu": true,
 }
 
 // plainZone is the probe's case statement turned around: not empty, not

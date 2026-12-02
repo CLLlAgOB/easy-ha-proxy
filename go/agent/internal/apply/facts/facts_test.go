@@ -206,4 +206,14 @@ func TestTimezoneFollowsThePlaysProbe(t *testing.T) {
 			t.Fatalf("%q was taken: %q", bad, got)
 		}
 	}
+	// tzdata's upgrade turns a UTC link into Etc/UTC; the containers must
+	// not see a new zone in that.
+	for _, alias := range []string{"Etc/UTC", "UCT", "Etc/Universal", "Zulu"} {
+		if got := Timezone(says(alias), root); got != "UTC" {
+			t.Fatalf("%q: %q, want UTC", alias, got)
+		}
+	}
+	if got := Timezone(says("Etc/GMT+3"), root); got != "Etc/GMT+3" {
+		t.Fatalf("Etc/GMT+3 is a zone of its own: %q", got)
+	}
 }

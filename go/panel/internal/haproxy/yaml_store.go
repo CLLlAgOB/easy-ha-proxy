@@ -283,7 +283,10 @@ func (service *Service) EnsureAppliedStateBaseline(op *Op, cfgText string) (bool
 		if err != nil {
 			return false, nil
 		}
-		if stateSourceHashesMatch(state, current) || !stateSpecMatchesSourceBundle(state, current) {
+		if stateSourceHashesMatch(state, current) {
+			return false, nil
+		}
+		if !stateSpecMatchesSourceBundle(state, current) && !service.onlyRenderNeutralVarsChanged(state, current, cfgText) {
 			return false, nil
 		}
 	}
@@ -291,6 +294,38 @@ func (service *Service) EnsureAppliedStateBaseline(op *Op, cfgText string) (bool
 		return false, err
 	}
 	return true, nil
+}
+
+// onlyRenderNeutralVarsChanged reports that the sites and TCP services are
+// the applied ones and the applied snapshot renders the very configuration
+// that is active, so what differs is only vars.yml keys that never reach
+// haproxy.cfg: installer-owned keys (the panel image, the bundle directory)
+// that a synced reconcile such as apply-restored copies from the managed
+// vars.yml. Nothing is left to apply, and the snapshot can follow.
+func (service *Service) onlyRenderNeutralVarsChanged(state *pycompat.Map, current Bundle, cfgText string) bool {
+	spec, err := specFromSourceBundle(current)
+	if err != nil {
+		return false
+	}
+	sites, has := state.Get("sites")
+	if !has {
+		sites = []any{}
+	}
+	tcp, has := state.Get("tcp")
+	if !has {
+		tcp = []any{}
+	}
+	if !pycompat.Equal(sites, spec.Sites) || !pycompat.Equal(tcp, spec.TCP) {
+		return false
+	}
+	applied, err := ReadConfigSourceBundle(service.AppliedConfigSourcePaths(), "applied")
+	if err != nil || !stateSourceHashesMatch(state, applied) {
+		return false
+	}
+	// The generation header hashes every source byte, so it differs by
+	// design; everything else must be the same.
+	rendered, err := service.renderHAProxyCfgFromSourceBundle(applied, nil)
+	return err == nil && ConfigsOperationallyEqual(rendered, cfgText)
 }
 
 func (service *Service) loadAppliedState() *pycompat.Map {
@@ -702,6 +737,22 @@ func (service *Service) GetConfigDiffSummary(rendered *string) (*pycompat.Map, e
 	return summary, nil
 }
 
+func onlyGlobalChanges(summary *pycompat.Map) bool {
+	for _, key := range []string{"sites_added", "sites_removed", "sites_changed", "tcp_added", "tcp_removed", "tcp_changed"} {
+		switch v := summary.Value(key).(type) {
+		case []any:
+			if len(v) > 0 {
+				return false
+			}
+		case *pycompat.Map:
+			if v.Len() > 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // GetHAProxyConfigurationState is get_haproxy_configuration_state.
 func (service *Service) GetHAProxyConfigurationState(op *Op) (*pycompat.Map, error) {
 	rendered, err := service.RenderHAProxyCfg(nil)
@@ -722,6 +773,22 @@ func (service *Service) GetHAProxyConfigurationState(op *Op) (*pycompat.Map, err
 		}
 		if summary, err = service.GetConfigDiffSummary(&rendered); err != nil {
 			return nil, err
+		}
+	}
+	// Only vars.yml differs and the active configuration is the rendered one:
+	// if the applied snapshot renders the same, those keys change nothing
+	// (installer-owned keys after a restore), so re-baseline rather than
+	// report changes that no apply would make, which also blocks migrations.
+	if settled[ts] && jinja.Truthy(summary.Value("source_has_changes")) && !jinja.Truthy(summary.Value("server_differs")) &&
+		readFileText(service.HAProxyCfgPath) == rendered && onlyGlobalChanges(summary) {
+		saved, err := service.EnsureAppliedStateBaseline(op, rendered)
+		if err != nil {
+			return nil, err
+		}
+		if saved {
+			if summary, err = service.GetConfigDiffSummary(&rendered); err != nil {
+				return nil, err
+			}
 		}
 	}
 	lenOf := func(key string) int64 {

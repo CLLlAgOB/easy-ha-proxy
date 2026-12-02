@@ -79,6 +79,7 @@
         fi
         case "$zone" in
           "" | /* | */ | *..* | *[!A-Za-z0-9_+/-]*) zone=UTC ;;
+          Etc/UTC | Etc/UCT | UCT | Etc/Universal | Universal | Etc/Zulu | Zulu) zone=UTC ;;
         esac
         printf '%s\n' "$zone"
       args:
