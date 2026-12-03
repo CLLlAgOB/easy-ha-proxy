@@ -486,6 +486,20 @@ func publicJob(state map[string]any, includeLog bool) map[string]any {
 	}
 }
 
+// jobErrorCode is the failure code finishFailed stored; it is not part of
+// the public job.
+func (d *Daemon) jobErrorCode(jobID string) string {
+	path, err := d.statePath(jobID)
+	if err != nil {
+		return ""
+	}
+	state, err := d.safeJSONFile(path)
+	if err != nil || state["id"] != jobID {
+		return ""
+	}
+	return pyx.StrOr(state["error_code"])
+}
+
 func (d *Daemon) loadJob(jobID string, includeLog bool) (map[string]any, error) {
 	path, err := d.statePath(jobID)
 	if err != nil {

@@ -854,6 +854,11 @@ func (d *Daemon) finishFailed(jobID string, err error, logText string, alert boo
 		message = fmt.Sprintf("%T", err)
 	}
 	updates := map[string]any{"status": "failed", "completed_at": pyx.UTCNow(), "error": pyx.TruncRunes(message, 4096)}
+	// The automatic installation retries on some codes; it reads this one.
+	var ue *Error
+	if errors.As(err, &ue) && ue.Code != "" {
+		updates["error_code"] = ue.Code
+	}
 	if candidate != "" {
 		updates["output"] = map[string]any{"log": candidate}
 	}

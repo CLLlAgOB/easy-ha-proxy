@@ -283,42 +283,99 @@ func pyValuesRepr(values map[string]any) string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
+// The automatic installation checks again and retries when the candidate
+// moved between the check and the apply: APT indexes come from mirrors that
+// publish at different moments, so the package list can change within
+// seconds. One such moment must not cost the whole night.
+const (
+	autoInstallAttempts   = 3
+	autoInstallRetryDelay = time.Minute
+)
+
 func (d *Daemon) autoInstallOnce() (string, error) {
+	return d.autoInstallWithRetry(d.autoInstallAttempt)
+}
+
+func (d *Daemon) autoInstallWithRetry(attempt func(recheck bool) (string, bool, error)) (string, error) {
+	for n := 1; ; n++ {
+		outcome, stale, err := attempt(n > 1)
+		if err != nil || !stale {
+			return outcome, err
+		}
+		if n >= autoInstallAttempts {
+			d.reportAlert("update.failed", "auto-install", "The automatic installation failed",
+				fmt.Sprintf("The update candidate kept changing; %d attempts", n))
+			return outcome, nil
+		}
+		log.Printf("Automatic installation: the update candidate changed; checking again (attempt %d of %d)", n+1, autoInstallAttempts)
+		d.pauseUnlessShutdown(autoInstallRetryDelay)
+		if d.shuttingDown() {
+			return outcome, nil
+		}
+	}
+}
+
+// pauseUnlessShutdown waits in short steps, so a stop is not held up.
+func (d *Daemon) pauseUnlessShutdown(total time.Duration) {
+	const step = 5 * time.Second
+	for waited := time.Duration(0); waited < total && !d.shuttingDown(); waited += step {
+		d.sleep(step)
+	}
+}
+
+// unifiedAutoSelection is what unified maintenance installs from a plan.
+// When the OS package plan could not be verified (an APT source failed),
+// the project's own updates still go in and only "os" is left out.
+func unifiedAutoSelection(plan map[string]any) (components []string, osSkipped bool) {
+	m, _ := planComponentMap(plan)
+	if st := m["os"]["state"]; st != "current" && st != "available" {
+		return projectSelection(plan), true
+	}
+	return autoInstallSelection(plan, true), false
+}
+
+// autoInstallAttempt is one check-and-apply; stale says the apply failed
+// because the candidate changed, which is worth another check.
+func (d *Daemon) autoInstallAttempt(recheck bool) (string, bool, error) {
 	if d.shuttingDown() || d.rebootGuardPresent() || exists(d.Opts.ActiveMarker) {
-		return "busy", nil
+		return "busy", false, nil
 	}
 	plan, err := d.loadLatestPlan()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if plan == nil || planIsExpired(plan) {
+	if recheck || plan == nil || planIsExpired(plan) {
 		checked := d.autoCheckOnce()
 		if checked == "busy" {
-			return "busy", nil
+			return "busy", false, nil
 		}
 		plan, err = d.loadLatestPlan()
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if checked != "done" || plan == nil || planIsExpired(plan) {
 			d.recordAutoInstall("check-failed", nil)
 			d.reportAlert("update.failed", "auto-install", "The automatic installation could not check for updates", "")
-			return "check-failed", nil
+			return "check-failed", false, nil
 		}
 	}
 	options := d.autoInstallSettings()
-	m, _ := planComponentMap(plan)
+	var components []string
+	note := map[string]any{}
 	if options["unified"] == true {
-		if st := m["os"]["state"]; st != "current" && st != "available" {
-			d.recordAutoInstall("refused", map[string]any{"error": "The OS package plan is unverified"})
-			d.reportAlert("update.failed", "unified-maintenance", "The OS package plan is unverified; installation was refused", "")
-			return "refused", nil
+		var osSkipped bool
+		components, osSkipped = unifiedAutoSelection(plan)
+		if osSkipped {
+			const skipped = "The OS package plan is unverified; operating-system packages were skipped"
+			note["error"] = skipped
+			d.reportAlert("update.failed", "unified-maintenance", skipped, "")
 		}
+	} else {
+		components = autoInstallSelection(plan, options["os"] == true)
 	}
-	components := autoInstallSelection(plan, options["os"] == true || options["unified"] == true)
 	if len(components) == 0 {
-		d.recordAutoInstall("nothing", nil)
-		return "nothing", nil
+		d.recordAutoInstall("nothing", note)
+		return "nothing", false, nil
 	}
 	var lock *os.File
 	err = d.validateSelection(plan, components)
@@ -329,26 +386,26 @@ func (d *Daemon) autoInstallOnce() (string, error) {
 		var ue *Error
 		if errors.As(err, &ue) {
 			if ue.Code == "busy" {
-				return "busy", nil
+				return "busy", false, nil
 			}
 			d.recordAutoInstall("refused", map[string]any{"components": components, "error": pyx.TruncRunes(ue.Msg, 500)})
 			d.reportAlert("update.failed", "auto-install", "The automatic installation was refused", pyx.TruncRunes(ue.Msg, 1000))
-			return "refused", nil
+			return "refused", false, nil
 		}
-		return "", err
+		return "", false, err
 	}
 	extra := map[string]any{}
 	unified, err := d.unifiedPolicy()
 	if err != nil {
 		d.releaseOperation(lock)
-		return "", err
+		return "", false, err
 	}
 	var maintenance map[string]any
 	if unified != nil {
 		window := mwCurrent(unified, d.localTime())
 		if window == nil {
 			d.releaseOperation(lock)
-			return "deferred", nil
+			return "deferred", false, nil
 		}
 		maintenance = pyx.Copy(window)
 		maintenance["revision"] = unified["id"]
@@ -362,7 +419,7 @@ func (d *Daemon) autoInstallOnce() (string, error) {
 	job, err := d.newJob("apply", values)
 	if err != nil {
 		d.releaseOperation(lock)
-		return "", err
+		return "", false, err
 	}
 	jobID := job["id"].(string)
 	d.recordAutoInstall("started", map[string]any{"components": components, "job_id": jobID})
@@ -374,8 +431,12 @@ func (d *Daemon) autoInstallOnce() (string, error) {
 	} else if result["status"] == "completed" {
 		outcome = "installed"
 	}
-	d.recordAutoInstall(outcome, map[string]any{"components": components, "job_id": jobID})
-	return outcome, nil
+	record := map[string]any{"components": components, "job_id": jobID}
+	for k, v := range note {
+		record[k] = v
+	}
+	d.recordAutoInstall(outcome, record)
+	return outcome, outcome == "failed" && d.jobErrorCode(jobID) == "stale_plan", nil
 }
 
 func (d *Daemon) autoInstallTick() (string, error) {
@@ -1073,7 +1134,16 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 				"current_component": nil, "output": map[string]any{"log": combined},
 				"result": map[string]any{"components": components[:applied], "deferred_components": components[applied:]}})
 		} else {
-			d.finishFailed(jobID, err, combined, true)
+			// A scheduled job whose candidate moved is checked again and
+			// retried by the automatic installation, which alerts if the
+			// last attempt fails too.
+			alert := true
+			if errors.As(err, &ue) && ue.Code == "stale_plan" {
+				if job, lerr := d.loadJob(jobID, false); lerr == nil && job["scheduled"] == true {
+					alert = false
+				}
+			}
+			d.finishFailed(jobID, err, combined, alert)
 		}
 	}
 }
