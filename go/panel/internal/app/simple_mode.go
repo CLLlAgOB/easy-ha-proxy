@@ -123,10 +123,13 @@ func (c *Ctx) UIMode() string {
 	}
 	mode := uiModeAdvanced
 	if c.ID != nil && c.ID.IsSuperadmin {
-		if chosen, ok := c.App.Deps.loadUIPrefs()[c.ID.User]; ok {
+		// Every page asks, so both answers are kept until their file changes:
+		// parsing vars.yml on each page cost about 0.3 ms of a 1.1 ms page.
+		deps := c.App.Deps
+		if chosen, ok := deps.uiPrefsMemo.get(deps.uiPrefsPath, deps.loadUIPrefs)[c.ID.User]; ok {
 			mode = chosen
 		} else {
-			mode = c.App.Deps.defaultUIMode()
+			mode = deps.uiDefaultMemo.get(deps.ConfigYAML, deps.defaultUIMode)
 		}
 	}
 	c.uiMode = mode

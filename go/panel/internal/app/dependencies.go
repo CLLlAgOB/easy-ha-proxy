@@ -52,6 +52,8 @@ type Deps struct {
 	configTemplates                                                              haproxy.TemplateCache
 	mtlsDir, uiPrefsPath                                                         string
 	uiPrefsMu                                                                    sync.Mutex
+	uiPrefsMemo                                                                  fileMemo[map[string]string]
+	uiDefaultMemo                                                                fileMemo[string]
 	countryReader                                                                *geoip.Reader
 	buildInfoCache                                                               buildinfo.Cache
 	auditLog                                                                     *audit.AuditLog
