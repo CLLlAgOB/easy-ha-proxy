@@ -53,7 +53,7 @@
     <div class="simple-choice">
       <label class="simple-choice-option">
         <input type="radio" name="access" value="everyone"{% if site.access == 'everyone' %} checked{% endif %}>
-        <span><strong>Everyone</strong></span>
+        <span><strong>{% if site.zero_trust %}Any address signed in on the access page{% else %}Everyone{% endif %}</strong></span>
       </label>
       <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
         <input type="radio" name="access" value="signin"{% if site.access == 'signin' %} checked{% endif %}{% if not authelia_ready %} disabled{% endif %}>

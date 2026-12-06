@@ -164,7 +164,20 @@ var simpleStatusText = map[string]string{
 	simpleStatusUnknown:      "Status unknown",
 }
 
-func simpleAccessText(access string, twoFactor bool) string {
+func simpleAccessText(access string, twoFactor, zeroTrust bool) string {
+	if zeroTrust {
+		// Zero trust lets in only addresses signed in on an access page, so
+		// "open to everyone" would be wrong: each case says so whole.
+		switch {
+		case access == "signin" && twoFactor:
+			return "Only from addresses signed in on the access page, and after sign-in with a second factor"
+		case access == "signin":
+			return "Only from addresses signed in on the access page, and after sign-in"
+		case access == "custom":
+			return "Only from addresses signed in on the access page; sign-in is set up by hand"
+		}
+		return "Only from addresses signed in on the access page"
+	}
 	switch {
 	case access == "signin" && twoFactor:
 		return "Only after sign-in with a second factor"
@@ -184,7 +197,19 @@ const (
 	handLoginRead   = "The site's sign-in rule could not be read, so it is left as it is."
 	handAllowIPs    = "The site is limited to a list of addresses."
 	handClientCerts = "The site asks visitors for client certificates."
+	handZeroTrust   = "Zero trust is on: the site lets in only addresses signed in on the access page."
 )
+
+// simpleZeroTrust mirrors the HAProxy template: zero trust refuses addresses
+// that did not sign in on an access page, except on the gate itself and on a
+// site already limited to a list of addresses.
+func simpleZeroTrust(eff *pycompat.Map) bool {
+	if !truthy(eff.Value("zero_trust")) || eff.Value("access_gate") == true {
+		return false
+	}
+	allow, _ := pycompat.AsList(eff.Value("allow_ips"))
+	return len(allow) == 0
+}
 
 // simpleServer returns the single server of a site and whether the simple
 // pages can edit it: a site with several servers or a backend set is not.
@@ -244,6 +269,10 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 	}
 	if truthy(eff.Value("mtls_ca_id")) {
 		reasons = append(reasons, handClientCerts)
+	}
+	zeroTrust := simpleZeroTrust(eff)
+	if zeroTrust {
+		reasons = append(reasons, handZeroTrust)
 	}
 	accessEditable := true
 	if allow, ok := pycompat.AsList(eff.Value("allow_ips")); ok && len(allow) > 0 {
@@ -310,7 +339,7 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
 		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
 		"access", access, "two_factor", twoFactor, "access_editable", accessEditable,
-		"access_text", simpleAccessText(access, twoFactor),
+		"access_text", simpleAccessText(access, twoFactor, zeroTrust), "zero_trust", zeroTrust,
 		"paused", truthy(eff.Value("paused")), "status", status, "status_text", simpleStatusText[status],
 		"certificate", certState,
 		"hand_configured", len(reasons) > 0, "hand_reasons", reasons, "revision", haproxy.EntryRevision(raw),

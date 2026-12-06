@@ -126,6 +126,15 @@ func TestSimpleSiteViewStatusesAndReasons(t *testing.T) {
 	if v.Value("access") != "signin" || v.Value("two_factor") != true {
 		t.Fatalf("the site's own rule shows its level: %v", v)
 	}
+	zt := pycompat.NewMap("name", "z.example.test", "domain", "z.example.test", "zero_trust", true, "backend_ip", "192.0.2.1", "backend_port", int64(80))
+	v = simpleSiteView(zt, zt, up, certs, nil)
+	if v.Value("zero_trust") != true || v.Value("access_text") == "Open to everyone" || !truthy(v.Value("hand_configured")) {
+		t.Fatalf("a zero-trust site is not shown as open to everyone: %v", v)
+	}
+	ztListed := pycompat.NewMap("name", "y.example.test", "domain", "y.example.test", "zero_trust", true, "allow_ips", []any{"192.0.2.7"}, "backend_ip", "192.0.2.1", "backend_port", int64(80))
+	if simpleSiteView(ztListed, ztListed, up, certs, nil).Value("zero_trust") != false {
+		t.Fatal("an address list replaces zero trust, as in the HAProxy template")
+	}
 }
 
 func TestParseSimpleSiteRequest(t *testing.T) {

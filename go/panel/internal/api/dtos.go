@@ -17,6 +17,7 @@ type SimpleSite struct {
 	TwoFactor      bool     `json:"two_factor"`
 	AccessEditable bool     `json:"access_editable"`
 	AccessText     string   `json:"access_text"`
+	ZeroTrust      bool     `json:"zero_trust"`
 	Paused         bool     `json:"paused"`
 	Status         string   `json:"status"`
 	StatusText     string   `json:"status_text"`
