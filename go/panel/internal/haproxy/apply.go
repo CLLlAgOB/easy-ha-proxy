@@ -47,7 +47,7 @@ const (
 
 var ConfigSourceOrder = []string{"vars.yml", "websites.yml", "tcp.yml"}
 
-var configGenerationDirectiveRe = regexp.MustCompile(`(?im)^([ \t]*http-request[ \t]+set-header[ \t]+X-Easy-HAProxy-Config-Generation[ \t]+)[0-9a-f]{64}([ \t]+if[ \t]+host_admin[ \t]*)(\r?)$`)
+var configGenerationDirectiveRe = regexp.MustCompile(`(?im)^([ \t]*http-request[ \t]+set-header[ \t]+X-Easy-HAProxy-Config-Generation[ \t]+)([0-9a-f]{64})([ \t]+if[ \t]+host_admin[ \t]*)(\r?)$`)
 
 var (
 	txIDRe       = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)

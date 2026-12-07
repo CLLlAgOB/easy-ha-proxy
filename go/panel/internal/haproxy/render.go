@@ -154,7 +154,7 @@ func (service *Service) RenderHAProxyCfg(extra map[string]any) (string, error) {
 }
 
 func ConfigForOperationalComparison(cfgText string) string {
-	return configGenerationDirectiveRe.ReplaceAllString(cfgText, "${1}<config-generation>${2}${3}")
+	return configGenerationDirectiveRe.ReplaceAllString(cfgText, "${1}<config-generation>${3}${4}")
 }
 
 // ConfigsOperationallyEqual is configs_operationally_equal.

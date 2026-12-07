@@ -103,9 +103,9 @@ func (service *Service) applyAllForTest(t *testing.T) {
 	}
 }
 
-func configurationState(t *testing.T, service *Service) (string, int64) {
+func configurationState(t *testing.T, service *Service, requestGeneration string) (string, int64) {
 	t.Helper()
-	state, err := service.GetHAProxyConfigurationState(service.NewOp())
+	state, err := service.GetHAProxyConfigurationState(service.NewOp(), requestGeneration)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func configurationState(t *testing.T, service *Service) (string, int64) {
 func TestInstallerOwnedVarsAfterARestoreAreNotUnappliedChanges(t *testing.T) {
 	service := stateTestService(t)
 	service.applyAllForTest(t)
-	if state, total := configurationState(t, service); state != "clean" || total != 0 {
+	if state, total := configurationState(t, service, ""); state != "clean" || total != 0 {
 		t.Fatalf("after an apply: %s, %d changes", state, total)
 	}
 
@@ -134,7 +134,7 @@ func TestInstallerOwnedVarsAfterARestoreAreNotUnappliedChanges(t *testing.T) {
 	}
 	os.WriteFile(service.HAProxyCfgPath, []byte(rendered), 0o644)
 
-	if state, total := configurationState(t, service); state != "clean" || total != 0 {
+	if state, total := configurationState(t, service, ""); state != "clean" || total != 0 {
 		t.Fatalf("installer-owned keys only: %s, %d changes; want clean", state, total)
 	}
 	applied, _ := os.ReadFile(service.StateVars)
@@ -161,7 +161,7 @@ func TestRenderChangingEditsStayUnapplied(t *testing.T) {
 			service := stateTestService(t)
 			service.applyAllForTest(t)
 			edit(service)
-			if state, total := configurationState(t, service); state != "unapplied" || total == 0 {
+			if state, total := configurationState(t, service, ""); state != "unapplied" || total == 0 {
 				t.Fatalf("%s, %d changes; want unapplied", state, total)
 			}
 		})
@@ -175,7 +175,52 @@ func TestTheAppliedSnapshotMustRenderTheActiveConfiguration(t *testing.T) {
 	service.applyAllForTest(t)
 	os.WriteFile(service.ConfigYAML, []byte("haproxy_maxconn: 1000\nhaproxy_admin_image: other/panel:alpha\n"), 0o644)
 	// The active configuration is not the rendered one (no reconcile ran).
-	if state, _ := configurationState(t, service); state != "unapplied" {
+	if state, _ := configurationState(t, service, ""); state != "unapplied" {
 		t.Fatalf("%s; want unapplied while haproxy.cfg is the old render", state)
+	}
+}
+
+func TestExternallyAppliedSiteRequiresTheRunningConfiguration(t *testing.T) {
+	service := stateTestService(t)
+	service.applyAllForTest(t)
+	generation := func() string {
+		t.Helper()
+		bundle, err := ReadConfigSourceBundle(service.CurrentConfigSourcePaths(), "current")
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := ConfigSourceGeneration(bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	oldGeneration := generation()
+	const edited = "sites:\n  - name: app\n  - name: other\n"
+	if err := os.WriteFile(service.WebsitesYAML, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newGeneration := generation()
+	rendered, err := service.RenderHAProxyCfg(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := configurationState(t, service, newGeneration); state != "unapplied" {
+		t.Fatalf("an old configuration file must keep the draft: got %s", state)
+	}
+	if err := os.WriteFile(service.HAProxyCfgPath, []byte(rendered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []string{"", oldGeneration} {
+		if state, total := configurationState(t, service, stale); state != "unapplied" || total != 1 {
+			t.Fatalf("no matching live generation: got %s, %d changes", state, total)
+		}
+	}
+	if state, total := configurationState(t, service, newGeneration); state != "clean" || total != 0 {
+		t.Fatalf("the installer loaded the current sources: got %s, %d changes", state, total)
+	}
+	applied, err := os.ReadFile(service.StateWebsites)
+	if err != nil || string(applied) != edited {
+		t.Fatalf("snapshot must include the installed site: %q, %v", applied, err)
 	}
 }

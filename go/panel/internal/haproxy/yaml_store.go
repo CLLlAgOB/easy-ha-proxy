@@ -270,27 +270,42 @@ func (service *Service) SaveAppliedStateStrict(cfgText string) error {
 }
 
 // EnsureAppliedStateBaseline is ensure_applied_state_baseline.
-func (service *Service) EnsureAppliedStateBaseline(op *Op, cfgText string) (bool, error) {
+func (service *Service) EnsureAppliedStateBaseline(op *Op, cfgText, requestGeneration string) (bool, error) {
 	if pending, _ := service.ConfigTransactionIsPending(op); pending {
 		return false, nil
 	}
-	active := readFileText(service.HAProxyCfgPath)
-	if active == "" || active != cfgText {
+	if cfgText == "" || readFileText(service.HAProxyCfgPath) != cfgText {
 		return false, nil
 	}
+	release, err := op.LockAll("websites", "tcp", "vars")
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	current, err := ReadConfigSourceBundle(service.CurrentConfigSourcePaths(), "current")
+	if err != nil {
+		return false, err
+	}
 	if state := service.loadAppliedState(); state != nil {
-		current, err := ReadConfigSourceBundle(service.CurrentConfigSourcePaths(), "current")
-		if err != nil {
-			return false, nil
-		}
 		if stateSourceHashesMatch(state, current) {
 			return false, nil
 		}
 		if !stateSpecMatchesSourceBundle(state, current) && !service.onlyRenderNeutralVarsChanged(state, current, cfgText) {
-			return false, nil
+			// The installer can load the YAML without going through the panel's
+			// confirmation flow. Require proof that a live worker is using those
+			// exact sources before replacing the snapshot used to discard drafts.
+			generation, err := ConfigSourceGeneration(current)
+			directive := configGenerationDirectiveRe.FindStringSubmatch(cfgText)
+			if err != nil || len(directive) == 0 || directive[2] != generation || requestGeneration != generation ||
+				!configurationTransactionSettled(transactionState(service.GetConfigTransactionStatus(op, ""))) {
+				return false, nil
+			}
 		}
 	}
-	if err := service.SaveAppliedStateStrict(cfgText); err != nil {
+	if readFileText(service.HAProxyCfgPath) != cfgText {
+		return false, nil
+	}
+	if err := service.persistAppliedStateBundle(cfgText, current); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -737,24 +752,17 @@ func (service *Service) GetConfigDiffSummary(rendered *string) (*pycompat.Map, e
 	return summary, nil
 }
 
-func onlyGlobalChanges(summary *pycompat.Map) bool {
-	for _, key := range []string{"sites_added", "sites_removed", "sites_changed", "tcp_added", "tcp_removed", "tcp_changed"} {
-		switch v := summary.Value(key).(type) {
-		case []any:
-			if len(v) > 0 {
-				return false
-			}
-		case *pycompat.Map:
-			if v.Len() > 0 {
-				return false
-			}
-		}
+func configurationTransactionSettled(state string) bool {
+	switch state {
+	case "none", "confirmed", "rolled_back", "expired", "failed", "cancelled":
+		return true
+	default:
+		return false
 	}
-	return true
 }
 
 // GetHAProxyConfigurationState is get_haproxy_configuration_state.
-func (service *Service) GetHAProxyConfigurationState(op *Op) (*pycompat.Map, error) {
+func (service *Service) GetHAProxyConfigurationState(op *Op, requestGeneration string) (*pycompat.Map, error) {
 	rendered, err := service.RenderHAProxyCfg(nil)
 	if err != nil {
 		return nil, err
@@ -766,22 +774,10 @@ func (service *Service) GetHAProxyConfigurationState(op *Op) (*pycompat.Map, err
 	tx := service.GetConfigTransactionStatus(op, "")
 	ts := transactionState(tx)
 	pendingStates := map[string]bool{"prepared": true, "pending": true, "pending_confirmation": true, "rolling_back": true}
-	settled := map[string]bool{"none": true, "confirmed": true, "rolled_back": true, "expired": true, "failed": true, "cancelled": true}
-	if !jinja.Truthy(summary.Value("has_applied_state")) && !jinja.Truthy(summary.Value("server_differs")) && settled[ts] {
-		if _, err := service.EnsureAppliedStateBaseline(op, rendered); err != nil {
-			return nil, err
-		}
-		if summary, err = service.GetConfigDiffSummary(&rendered); err != nil {
-			return nil, err
-		}
-	}
-	// Only vars.yml differs and the active configuration is the rendered one:
-	// if the applied snapshot renders the same, those keys change nothing
-	// (installer-owned keys after a restore), so re-baseline rather than
-	// report changes that no apply would make, which also blocks migrations.
-	if settled[ts] && jinja.Truthy(summary.Value("source_has_changes")) && !jinja.Truthy(summary.Value("server_differs")) &&
-		readFileText(service.HAProxyCfgPath) == rendered && onlyGlobalChanges(summary) {
-		saved, err := service.EnsureAppliedStateBaseline(op, rendered)
+	settled := configurationTransactionSettled(ts)
+	if settled && !jinja.Truthy(summary.Value("server_differs")) &&
+		(!jinja.Truthy(summary.Value("has_applied_state")) || jinja.Truthy(summary.Value("source_has_changes"))) {
+		saved, err := service.EnsureAppliedStateBaseline(op, rendered, requestGeneration)
 		if err != nil {
 			return nil, err
 		}
@@ -811,7 +807,7 @@ func (service *Service) GetHAProxyConfigurationState(op *Op) (*pycompat.Map, err
 		publicState, state = "pending_confirmation", "pending_confirmation"
 	case ts == "rollback_failed":
 		publicState, state = "rollback_failed", "rollback_failed"
-	case settled[ts]:
+	case settled:
 		publicState = "idle"
 		switch {
 		case srcChanges:

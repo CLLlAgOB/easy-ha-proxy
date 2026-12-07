@@ -211,13 +211,17 @@ func (a *App) registerConfigRoutes() {
 	})
 	a.Handle("routes.haproxy_config_diff", func(c *Ctx) error {
 		out, err := func() (*pycompat.Map, error) {
-			rendered, err := a.Deps.haproxyService().RenderHAProxyCfg(nil)
+			service := a.Deps.haproxyService()
+			rendered, err := service.RenderHAProxyCfg(nil)
 			if err != nil {
 				return nil, err
 			}
-			server := a.Deps.haproxyService().GetServerCfgText()
+			if _, err := service.EnsureAppliedStateBaseline(c.op(), rendered, c.R.Header.Get(ConfigGenerationHeader)); err != nil {
+				log.Printf("Failed to reconcile applied HAProxy configuration: %v", err)
+			}
+			server := service.GetServerCfgText()
 			htmlDiff := MakeCfgHTMLDiff(c, server, rendered)
-			summary, err := a.Deps.haproxyService().GetConfigDiffSummary(&rendered)
+			summary, err := service.GetConfigDiffSummary(&rendered)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +234,7 @@ func (a *App) registerConfigRoutes() {
 		return c.JSON(200, out)
 	})
 	a.Handle("routes.haproxy_configuration_state", func(c *Ctx) error {
-		state, err := a.Deps.haproxyService().GetHAProxyConfigurationState(c.op())
+		state, err := a.Deps.haproxyService().GetHAProxyConfigurationState(c.op(), c.R.Header.Get(ConfigGenerationHeader))
 		if err != nil {
 			log.Printf("Unhandled exception in route: %v", err)
 			return c.JSON(503, pycompat.NewMap("ok", false, "state", "unknown", "status_available", false, "pending", false, "error", "Configuration status is unavailable"))
@@ -247,7 +251,7 @@ func (a *App) registerConfigRoutes() {
 			errMsg = "Configuration generation error: " + err.Error()
 		} else {
 			cfgText = text
-			if _, err := a.Deps.haproxyService().EnsureAppliedStateBaseline(op, cfgText); err != nil {
+			if _, err := a.Deps.haproxyService().EnsureAppliedStateBaseline(op, cfgText, c.R.Header.Get(ConfigGenerationHeader)); err != nil {
 				log.Printf("Unhandled exception in route: %v", err)
 			}
 			if s, err := a.Deps.haproxyService().GetConfigDiffSummary(&cfgText); err == nil {

@@ -171,7 +171,7 @@ func channelOf(payload *pycompat.Map, key string, allowed []string) (string, err
 // migrationConfigurationError is _migration_configuration_error: blocked is
 // true when the refusal has been answered and the view must stop.
 func (c *Ctx) migrationConfigurationError() (blocked bool, err error) {
-	state, serr := c.App.Deps.haproxyService().GetHAProxyConfigurationState(c.op())
+	state, serr := c.App.Deps.haproxyService().GetHAProxyConfigurationState(c.op(), c.R.Header.Get(ConfigGenerationHeader))
 	if serr != nil {
 		return true, c.JSON(503, pycompat.NewMap("ok", false, "error", "HAProxy configuration state is unavailable",
 			"error_code", "configuration_state_unavailable"))
@@ -341,7 +341,7 @@ func (a *App) registerUpdatesOps() {
 		}
 		sort.Strings(sensitive)
 		if len(sensitive) > 0 {
-			state, err := a.Deps.haproxyService().GetHAProxyConfigurationState(c.op())
+			state, err := a.Deps.haproxyService().GetHAProxyConfigurationState(c.op(), c.R.Header.Get(ConfigGenerationHeader))
 			if err != nil {
 				return c.JSON(503, pycompat.NewMap("ok", false, "error", "HAProxy configuration state is unavailable; source and host-service updates are blocked",
 					"error_code", "configuration_state_unavailable"))
