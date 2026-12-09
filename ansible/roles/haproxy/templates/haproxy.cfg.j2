@@ -1423,6 +1423,12 @@ backend be_{{ id }}
 {% endif %}
 {% if s.session_timeout is defined %}
     timeout server {{ s.session_timeout }}
+    # The same limit on the client side once the connection becomes a
+    # tunnel (WebSocket, RD Gateway). Without it the frontend's 300 s client
+    # timeout still applied: an RD Gateway session whose picture travels
+    # over UDP leaves its HTTPS channel silent, and HAProxy closed that
+    # channel after five quiet minutes, dropping the remote desktop.
+    timeout tunnel {{ s.session_timeout }}
 {% endif %}
 {% if s.http_keepalive_timeout is defined %}
     timeout http-keep-alive {{ s.http_keepalive_timeout }}
