@@ -76,10 +76,13 @@ control in the header. The choice is kept per person in
 changes nothing on the gateway.
 
 The simple pages (`simple_*.html`, `static/js/simple.js`) are a view over the
-same configuration. A simple save edits the raw site entry in place and keeps
-every field it does not show; a site with features the simple pages do not
-offer (several servers, a backend set, passthrough, client certificates, an
-address list, a hand-written sign-in rule) is shown as configured by hand and
+same configuration. The publish and site forms also offer the backend sets
+that hold addresses: a site on a set keeps the set's name and its own port,
+and the set supplies the servers; the page checks the set's first primary
+address the way it checks a typed one. A simple save edits the raw site entry
+in place and keeps every field it does not show; a site with features the
+simple pages do not offer (several servers typed by hand, passthrough, client
+certificates, an address list, a hand-written sign-in rule) is shown as configured by hand and
 those parts stay read-only there. The server decides this, not the page: the
 sign-in rule is rewritten only when the access or its level changes, always
 with its groups, and never when it cannot be read. A save that leaves out

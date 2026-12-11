@@ -1,0 +1,55 @@
+{# The server of a simple site: a typed address or one of the backend sets.
+   Expects backend_prefix ('sp' on the publish page, 'ss' on the site page)
+   and site (the simple view of the site, or nothing for a new one). Only sets
+   that hold addresses are offered; the one the site names stays listed even
+   when it is gone, so the page says so instead of quietly switching. #}
+{% set sets = backend_presets_list() | selectattr('servers') | list %}
+{% set current_set = site.servers_preset if site else '' %}
+{% set known = sets | selectattr('name', 'equalto', current_set) | list %}
+{% if sets or current_set %}
+<div class="form-group u-mb-2">
+  <label class="form-label" for="{{ backend_prefix }}-set">Backend set</label>
+  <select id="{{ backend_prefix }}-set" class="form-input">
+    <option value="">Type the address</option>
+    {% for p in sets %}
+    <option value="{{ p.name }}"{% if current_set == p.name %} selected{% endif %} data-i18n-skip translate="no">{{ p.name }}</option>
+    {% endfor %}
+    {% if current_set and not known %}
+    <option value="{{ current_set }}" selected data-i18n-skip translate="no">{{ current_set }}</option>
+    {% endif %}
+  </select>
+  {% if current_set and not known %}
+  <p class="table-meta u-m-0">The backend set this entry names no longer exists. Pick another set or switch to manual addresses.</p>
+  {% endif %}
+  {% for p in sets %}
+  <div class="simple-set-preview" data-set="{{ p.name }}" hidden>
+    <ul class="simple-set-hosts">
+      {% for s in p.servers %}
+      <li data-role="{{ 'backup' if s.role == 'backup' else 'primary' }}" data-host="{{ s.host }}"><span data-i18n-skip translate="no">{{ s.host }}</span> <span class="muted">{% if s.role == 'backup' %}(backup server){% else %}(primary server){% endif %}</span></li>
+      {% endfor %}
+    </ul>
+    <p class="table-meta u-m-0">With a set, the addresses and their roles come from it, and a change to the set reaches this entry too.</p>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+<div class="simple-server-row">
+  <div class="form-group grow" id="{{ backend_prefix }}-host-group"{% if current_set %} hidden{% endif %}>
+    <label class="form-label" for="{{ backend_prefix }}-host">Server address</label>
+    <input id="{{ backend_prefix }}-host" type="text" class="form-input" value="{{ site.host if site else '' }}"
+           autocomplete="off" spellcheck="false" placeholder="192.168.1.20" data-i18n-skip translate="no">
+  </div>
+  <div class="form-group simple-port">
+    <label class="form-label" for="{{ backend_prefix }}-port">Port</label>
+    <input id="{{ backend_prefix }}-port" type="number" min="1" max="65535" class="form-input" value="{{ site.port if site else 80 }}">
+  </div>
+</div>
+<div class="simple-check" id="{{ backend_prefix }}-probe" hidden role="status"></div>
+<details class="simple-more">
+  <summary>Connection to the server</summary>
+  <label class="form-checkbox-inline"><input type="checkbox" id="{{ backend_prefix }}-tls"{% if site and site.tls %} checked{% endif %}> <span>The server itself speaks HTTPS</span></label>
+  <label class="form-checkbox-inline"><input type="checkbox" id="{{ backend_prefix }}-verify"{% if site and site.verify %} checked{% endif %}> <span>Check the server's certificate</span></label>
+  {% if not site %}
+  <p class="muted">The gateway finds this out by itself when it reaches the server. Change it only if you know better.</p>
+  {% endif %}
+</details>

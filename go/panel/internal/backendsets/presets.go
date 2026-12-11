@@ -223,6 +223,10 @@ func ApplyToSite(entry *pycompat.Map, presets []*pycompat.Map) error {
 	if err != nil || p == nil {
 		return err
 	}
+	p, err = Normalize(p)
+	if err != nil {
+		return err
+	}
 	port, err := validation.ValidatePort(entry.Value(PortField), "backend set port")
 	if err != nil {
 		return err

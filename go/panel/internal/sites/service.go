@@ -438,11 +438,21 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 			}
 		})
 	}
+	cv, configErr := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
+	if jinja.Truthy(site.Value(backendsets.PresetField)) {
+		if configErr != nil {
+			return false, configErr.Error()
+		}
+		site.Set(backendsets.PortField, port)
+		if err := backendsets.ApplyToSite(site, backendsets.FromVars(cv)); err != nil {
+			return false, err.Error()
+		}
+	}
 	if jinja.Truthy(site.Value("servers")) {
 		site.Delete("backend_ip")
 		site.Delete("backend_port")
 	}
-	if cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML); err == nil {
+	if configErr == nil {
 		startWithDefaultCertificateSource(site, cv)
 	}
 	if c := service.siteIdentityConflict(site, sites); c != "" {

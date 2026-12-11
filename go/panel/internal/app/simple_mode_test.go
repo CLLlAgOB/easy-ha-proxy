@@ -182,6 +182,86 @@ const simpleSitesYAML = `sites:
   - {name: b, host: 192.0.2.6, port: 80}
 `
 
+const simpleBackendSetsYAML = `root_domain: example.test
+panel_default_ui_mode: simple
+backend_presets:
+- name: Web pool
+  servers:
+  - {host: 192.0.2.10, role: primary, weight: 5}
+  - {host: 192.0.2.11, role: backup}
+- name: Second pool
+  servers:
+  - {host: 192.0.2.20, role: primary}
+- name: Empty pool
+  servers: []
+`
+
+func TestSimpleSiteBackendSets(t *testing.T) {
+	simpleFixture(t, simpleBackendSetsYAML, simpleSitesYAML)
+	const name = "new.example.test"
+	create := pycompat.NewMap("domain", name, "servers_preset", "Web pool", "port", int64(8443), "tls", true)
+	req, msg := parseSimpleSiteFixture(create, true)
+	if msg != "" || req.Host != "" || req.BackendSet != "Web pool" {
+		t.Fatalf("backend set without a host: %+v %q", req, msg)
+	}
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), req); !ok {
+		t.Fatal(msg)
+	}
+	load := func(name string) *pycompat.Map {
+		t.Helper()
+		_, raw, _, err := testDeps.sitesService().SiteRawAndEffective(name)
+		if err != nil || raw == nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		return raw
+	}
+	saved := load(name)
+	servers, _ := pycompat.AsList(saved.Value("servers"))
+	if saved.Value("servers_preset") != "Web pool" || saved.Value("servers_preset_port") != int64(8443) ||
+		saved.Value("backend_ip") != nil || saved.Value("backend_ssl") != true || len(servers) != 2 ||
+		pycompat.Get(servers[0], "weight") != int64(5) || pycompat.Get(servers[1], "backup") != true {
+		t.Fatalf("saved backend set: %v", saved)
+	}
+	view := simpleSiteView(saved, saved, simpleBackendState{}, pycompat.NewMap(), nil)
+	if view.Value("servers_preset") != "Web pool" || view.Value("port") != int64(8443) ||
+		view.Value("server_editable") != true || view.Value("hand_configured") != false {
+		t.Fatalf("backend set view: %v", view)
+	}
+	update := func(name string, req *simpleSiteRequest) {
+		t.Helper()
+		ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), name, req, haproxy.EntryRevision(load(name)))
+		if err != nil || !ok {
+			t.Fatalf("update %s: %v %s", name, err, msg)
+		}
+	}
+	update(name, &simpleSiteRequest{BackendSet: "Second pool", Port: 8080})
+	saved = load(name)
+	servers, _ = pycompat.AsList(saved.Value("servers"))
+	if saved.Value("servers_preset") != "Second pool" || len(servers) != 1 ||
+		pycompat.Get(servers[0], "host") != "192.0.2.20" || pycompat.Get(servers[0], "port") != int64(8080) {
+		t.Fatalf("switched backend set: %v", saved)
+	}
+	update(name, &simpleSiteRequest{Host: "192.0.2.30", Port: 80})
+	saved = load(name)
+	if saved.Value("servers_preset") != nil || saved.Value("servers_preset_port") != nil ||
+		saved.Value("servers") != nil || saved.Value("backend_ip") != "192.0.2.30" {
+		t.Fatalf("switched to a manual address: %v", saved)
+	}
+	const existing = "app.example.test"
+	update(existing, &simpleSiteRequest{BackendSet: "Web pool", Port: 80})
+	saved = load(existing)
+	if saved.Value("servers_preset") != "Web pool" || saved.Value("max_req_rate") != int64(50) {
+		t.Fatalf("changed an existing site's backend: %v", saved)
+	}
+	for _, invalid := range []string{"Missing pool", "Empty pool"} {
+		ok, _, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), existing,
+			&simpleSiteRequest{BackendSet: invalid, Port: 80}, haproxy.EntryRevision(saved))
+		if err != nil || ok || haproxy.EntryRevision(load(existing)) != haproxy.EntryRevision(saved) {
+			t.Fatalf("invalid backend set %q changed the site: %v %v", invalid, ok, err)
+		}
+	}
+}
+
 func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 	simpleFixture(t, "root_domain: example.test\nsite_defaults: {}\n", simpleSitesYAML)
 	_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("app.example.test")
@@ -243,6 +323,9 @@ func TestSimplePagesRenderForSuperadmin(t *testing.T) {
 			t.Errorf("%s: %d %s", path, rec.Code, body[:min(400, len(body))])
 		}
 	}
+	if body := serve("/haproxy/simple/publish", true).Body.String(); strings.Contains(body, `id="sp-set"`) {
+		t.Error("the backend set picker should be hidden when there are no sets")
+	}
 	if rec := serve("/haproxy/simple/sites/missing.example.test", true); rec.Code != 404 {
 		t.Errorf("an unknown site: %d", rec.Code)
 	}
@@ -255,6 +338,51 @@ func TestSimplePagesRenderForSuperadmin(t *testing.T) {
 	body := serve("/haproxy/simple/", true).Body.String()
 	if !strings.Contains(body, "app.example.test") || !strings.Contains(body, "192.0.2.1:80") || !strings.Contains(body, "Has settings from the advanced mode") {
 		t.Errorf("site cards: %s", body)
+	}
+	if err := os.WriteFile(testDeps.ConfigYAML, []byte(simpleBackendSetsYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body = serve("/haproxy/simple/publish", true).Body.String()
+	if !strings.Contains(body, `id="sp-set"`) || !strings.Contains(body, `value="Web pool"`) || strings.Contains(body, `value="Empty pool"`) {
+		t.Error("the publish form should offer populated backend sets")
+	}
+	// The page shows each set's addresses and marks the primary one, which
+	// the script checks for the set.
+	if !strings.Contains(body, `<li data-role="primary" data-host="192.0.2.10">`) ||
+		!strings.Contains(body, `<li data-role="backup" data-host="192.0.2.11">`) ||
+		strings.Contains(body, `id="sp-host-group" hidden`) {
+		t.Error("the publish form should preview the sets and start with a typed address")
+	}
+	ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), &simpleSiteRequest{Domain: "pool.example.test", BackendSet: "Web pool", Port: 8443})
+	if !ok {
+		t.Fatal(msg)
+	}
+	body = serve("/haproxy/simple/sites/pool.example.test", true).Body.String()
+	if !strings.Contains(body, `value="Web pool" selected`) || !strings.Contains(body, `id="ss-host-group" hidden`) ||
+		!strings.Contains(body, `value="8443"`) {
+		t.Error("the site edit form should show the saved set and port")
+	}
+	body = serve("/haproxy/simple/", true).Body.String()
+	if !strings.Contains(body, `<span>Backend set:</span> <span translate="no" data-i18n-skip>Web pool</span>`) ||
+		!strings.Contains(body, `<span translate="no" data-i18n-skip>8443</span>`) {
+		t.Error("the site card should name the backend set and its port")
+	}
+}
+
+func TestSimpleServerOfABackendSet(t *testing.T) {
+	site := pycompat.NewMap("name", "a", "servers_preset", "Web pool", "servers_preset_port", int64(8443),
+		"servers", []any{pycompat.NewMap("name", "srv1", "host", "192.0.2.10", "port", int64(8443)),
+			pycompat.NewMap("name", "srv2", "host", "192.0.2.12", "port", int64(8443))})
+	if host, port, editable := simpleServer(site); host != "" || port != 8443 || !editable {
+		t.Fatalf("a site on a set: %q %d %v", host, port, editable)
+	}
+	site.Delete("servers_preset_port")
+	if _, port, _ := simpleServer(site); port != 8443 {
+		t.Fatalf("an entry without the set's port field takes it from its servers: %d", port)
+	}
+	site.Delete("servers_preset")
+	if _, _, editable := simpleServer(site); editable {
+		t.Fatal("several servers typed by hand stay with the advanced pages")
 	}
 }
 

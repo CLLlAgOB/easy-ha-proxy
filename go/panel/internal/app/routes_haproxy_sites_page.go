@@ -82,28 +82,17 @@ func (a *App) registerSitesPage() {
 				setName := c.FormStrip("servers_preset")
 				var setExtra *pycompat.Map
 				if setName != "" && siteType != "gate" {
-					setExtra = pycompat.NewMap(backendsets.PresetField, setName, backendsets.PortField, portStr)
-					presets, err := a.Deps.loadPresets()
-					if err != nil {
-						return err
-					}
-					if err := backendsets.ApplyToSite(setExtra, presets); err != nil {
-						errMsg = err.Error()
-					} else {
-						servers := setExtra.Value("servers").([]any)
-						backendIP = pyStr(servers[0].(*pycompat.Map).Value("host"))
-					}
+					setExtra = pycompat.NewMap(backendsets.PresetField, setName)
 				}
 				isGate := siteType == "gate"
 				if isGate {
 					backendIP, portStr = "", ""
 				}
 				switch {
-				case errMsg != nil:
 				case domain == "":
 					errMsg = "The Domain field is required"
 				case isGate:
-				case backendIP == "" || portStr == "":
+				case (backendIP == "" && setName == "") || portStr == "":
 					errMsg = "Backend IP and port are required for a proxy site. Use Service sites for a login page."
 				default:
 					if p, err := pycompat.ParseInt(portStr); err != nil {
@@ -117,6 +106,8 @@ func (a *App) registerSitesPage() {
 					summary := fmt.Sprintf("backend: %s:%s", backendIP, portStr)
 					if isGate {
 						summary = "access gate"
+					} else if setName != "" {
+						summary = fmt.Sprintf("backend set: %s (port %s)", setName, portStr)
 					}
 					c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: domain, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, msg)})
 					if ok {

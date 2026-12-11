@@ -63,7 +63,7 @@
     "Open the site": "Открыть сайт",
     "Part of this site is set up in the advanced mode, so the simple page leaves it as it is:": "Часть настроек этого сайта сделана в расширенном режиме, поэтому простая страница их не трогает:",
     "The site passes encrypted traffic straight to its server.": "Сайт передаёт зашифрованный трафик прямо на свой сервер.",
-    "The site has several servers or uses a backend set.": "У сайта несколько серверов или он использует набор бэкендов.",
+    "The site has several manually configured servers.": "У сайта несколько серверов, настроенных вручную.",
     "The site's sign-in rule is managed on the Authelia access rules page.": "Правило входа для сайта настраивается на странице правил доступа Authelia.",
     "The site is limited to a list of addresses.": "Сайт доступен только со списка адресов.",
     "Zero trust is on: the site lets in only addresses signed in on the access page.": "Включён zero trust: сайт пускает только адреса, авторизованные на странице доступа.",

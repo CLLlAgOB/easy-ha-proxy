@@ -29,22 +29,8 @@
 <form class="card simple-edit" id="ss-form" novalidate>
   <h2>Settings</h2>
   {% if site.server_editable %}
-  <div class="simple-server-row">
-    <div class="form-group grow">
-      <label class="form-label" for="ss-host">Server address</label>
-      <input id="ss-host" type="text" class="form-input" value="{{ site.host }}" autocomplete="off" spellcheck="false" data-i18n-skip translate="no">
-    </div>
-    <div class="form-group simple-port">
-      <label class="form-label" for="ss-port">Port</label>
-      <input id="ss-port" type="number" min="1" max="65535" class="form-input" value="{{ site.port }}">
-    </div>
-  </div>
-  <div class="simple-check" id="ss-probe" hidden role="status"></div>
-  <details class="simple-more">
-    <summary>Connection to the server</summary>
-    <label class="form-checkbox-inline"><input type="checkbox" id="ss-tls"{% if site.tls %} checked{% endif %}> <span>The server itself speaks HTTPS</span></label>
-    <label class="form-checkbox-inline"><input type="checkbox" id="ss-verify"{% if site.verify %} checked{% endif %}> <span>Check the server's certificate</span></label>
-  </details>
+  {% set backend_prefix = 'ss' %}
+  {% include "_simple_backend_fields.html" %}
   {% endif %}
 
   <fieldset class="simple-fieldset">

@@ -316,48 +316,86 @@
     return [t("The server answers."), "ok"];
   }
 
-  function wireProbe(prefix) {
+  // The server of a site: an address typed here, or a backend set. A set is
+  // checked through its first primary address, the one that takes the
+  // traffic while it answers.
+  function wireBackend(prefix) {
     const host = document.getElementById(prefix + "-host");
+    if (!host) return null;
+    const hostGroup = document.getElementById(prefix + "-host-group");
     const port = document.getElementById(prefix + "-port");
+    const preset = document.getElementById(prefix + "-set");
+    const previews = preset ? Array.from(preset.parentNode.querySelectorAll(".simple-set-preview")) : [];
     const box = document.getElementById(prefix + "-probe");
     const tls = document.getElementById(prefix + "-tls");
     const verify = document.getElementById(prefix + "-verify");
-    if (!host || !port || !box) return null;
     let touched = false;
-    [tls, verify].forEach((el) => el && el.addEventListener("change", () => { touched = true; }));
+    [tls, verify].forEach((el) => el.addEventListener("change", () => { touched = true; }));
+    const chosenSet = () => (preset ? preset.value : "");
+    const read = () => ({
+      ...(chosenSet() ? { servers_preset: chosenSet() } : { host: host.value.trim() }),
+      port: Number(port.value),
+      tls: tls.checked,
+      verify: verify.checked,
+    });
+    const target = () => {
+      if (!chosenSet()) return host.value.trim();
+      const shown = previews.find((el) => el.dataset.set === chosenSet());
+      const first = shown && shown.querySelector('li[data-role="primary"]');
+      return first ? first.dataset.host : "";
+    };
     let seq = 0;
-    const run = async () => {
-      const h = host.value.trim();
-      const p = Number(port.value);
-      if (!h || !p) {
+    const probe = async () => {
+      const mine = ++seq;
+      const address = target();
+      const targetPort = Number(port.value);
+      if (!address || !port.validity.valid || !Number.isInteger(targetPort) || targetPort < 1) {
         show(box, "");
         return null;
       }
-      const mine = ++seq;
-      show(box, t("Checking the server…"));
+      // A set may hold several servers: say which one was checked.
+      const label = (text) => (chosenSet() ? address + ": " + text : text);
+      show(box, label(t("Checking the server…")));
       try {
-        const { data } = await post("/api/haproxy/simple/backend-probe", { host: h, port: p });
+        const { data } = await post("/api/haproxy/simple/backend-probe", { host: address, port: targetPort });
         if (mine !== seq) return null;
         if (!data.ok) {
-          show(box, t(data.error || "The server could not be checked."), "warn");
+          show(box, label(t(data.error || "The server could not be checked.")), "warn");
           return null;
         }
         const [text, kind] = describeProbe(data);
-        show(box, text, kind);
-        if (!touched && data.reachable && tls && verify) {
+        show(box, label(text), kind);
+        if (!touched && data.reachable) {
           tls.checked = !!data.tls;
           verify.checked = !!(data.tls && data.trusted);
         }
         return data;
       } catch (_error) {
-        if (mine === seq) show(box, t("The server could not be checked."), "warn");
+        if (mine === seq) show(box, label(t("The server could not be checked.")), "warn");
         return null;
       }
     };
-    const later = debounce(run, 700);
-    host.addEventListener("input", later);
-    port.addEventListener("input", later);
-    return run;
+    const later = debounce(probe, 700);
+    const scheduleProbe = () => {
+      seq++;
+      later();
+    };
+    const refreshSource = () => {
+      seq++;
+      hostGroup.hidden = !!chosenSet();
+      previews.forEach((el) => { el.hidden = el.dataset.set !== chosenSet(); });
+      show(box, "");
+    };
+    host.addEventListener("input", scheduleProbe);
+    port.addEventListener("input", scheduleProbe);
+    if (preset) {
+      preset.addEventListener("change", () => {
+        refreshSource();
+        later();
+      });
+    }
+    refreshSource();
+    return { read, probe };
   }
 
   function wireAccess(form, prefix) {
@@ -450,7 +488,7 @@
       }
     };
     domain.addEventListener("input", debounce(checkDNS, 600));
-    const probe = wireProbe("sp");
+    const backend = wireBackend("sp");
     wireAccess(form, "sp");
 
     form.addEventListener("submit", async (event) => {
@@ -458,22 +496,28 @@
       show(error, "");
       const body = {
         domain: domain.value.trim().toLowerCase(),
-        host: document.getElementById("sp-host").value.trim(),
-        port: Number(document.getElementById("sp-port").value),
-        tls: document.getElementById("sp-tls").checked,
-        verify: document.getElementById("sp-verify").checked,
+        ...backend.read(),
         access: accessValue(form),
         two_factor: document.getElementById("sp-two-factor").checked,
       };
       if (!body.domain) return show(error, t("Enter the site address, for example blog.example.com."));
-      if (!body.host) return show(error, t("Enter the address of the server the site runs on: an IP address or a host name."));
+      if (!body.host && !body.servers_preset) return show(error, t("Enter the address of the server the site runs on: an IP address or a host name."));
+      if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
+        return show(error, t("The port must be a number from 1 to 65535."));
+      }
       if (!dns) await checkDNS();
       if (needsDNS && dns && (dns.status === "missing" || dns.status === "elsewhere") && !override) {
         override = true;
         submit.textContent = t("Publish anyway");
         return show(error, t("The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or publish anyway if you are sure."));
       }
-      if (probe) await probe();
+      if (await backend.probe()) {
+        const checked = backend.read();
+        if (checked.host === body.host && checked.servers_preset === body.servers_preset && checked.port === body.port) {
+          body.tls = checked.tls;
+          body.verify = checked.verify;
+        }
+      }
       setBusy(submit, true);
       const progress = createProgress(["save", "apply", "confirm", "check"]);
       progress.set("save", "running");
@@ -530,7 +574,7 @@
     const form = document.getElementById("ss-form");
     if (!head || !form) return;
     const error = document.getElementById("ss-error");
-    wireProbe("ss");
+    const backend = wireBackend("ss");
     wireAccess(form, "ss");
 
     const after = async (progress) => {
@@ -545,19 +589,12 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       show(error, "");
-      const host = document.getElementById("ss-host");
-      const body = { revision: head.dataset.revision };
+      const body = { revision: head.dataset.revision, ...backend?.read() };
       // A site whose access is not changed here sends nothing about it.
       const access = accessValue(form);
       const twoFactor = document.getElementById("ss-two-factor");
       if (access) body.access = access;
       if (access && twoFactor) body.two_factor = twoFactor.checked;
-      if (host) {
-        body.host = host.value.trim();
-        body.port = Number(document.getElementById("ss-port").value);
-        body.tls = document.getElementById("ss-tls").checked;
-        body.verify = document.getElementById("ss-verify").checked;
-      }
       const button = document.getElementById("ss-save");
       setBusy(button, true);
       const { data } = await post(head.dataset.update, body);

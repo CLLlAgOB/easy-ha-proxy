@@ -8,6 +8,7 @@ type SimpleSite struct {
 	Domain         string   `json:"domain"`
 	URL            string   `json:"url"`
 	Server         string   `json:"server"`
+	BackendSet     string   `json:"servers_preset,omitempty"`
 	Host           string   `json:"host"`
 	Port           int64    `json:"port"`
 	ServerEditable bool     `json:"server_editable"`
@@ -121,5 +122,5 @@ type ChartError struct {
 
 // SimpleSiteInput preserves the scalar values accepted by the form validators.
 type SimpleSiteInput struct {
-	Domain, Host, Port, TLS, Verify, Access, TwoFactor, Revision any
+	Domain, Host, Port, BackendSet, TLS, Verify, Access, TwoFactor, Revision any
 }

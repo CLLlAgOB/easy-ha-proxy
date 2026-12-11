@@ -610,6 +610,8 @@
   .simple-server-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
   .simple-server-row .grow { flex: 1 1 260px; }
   .simple-port { flex: 0 0 120px; }
+  .simple-set-hosts { list-style: none; margin: 8px 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
+  .simple-set-hosts li > span:first-child { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
   .simple-check { margin-top: 10px; padding: 9px 12px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-1); font-size: 13px; overflow-wrap: anywhere; }
   .simple-check--ok { color: var(--success); background: var(--success-bg); border-color: color-mix(in srgb, var(--success) 26%, var(--border)); }
   .simple-check--warn { color: var(--warning); background: var(--warning-bg); border-color: color-mix(in srgb, var(--warning) 26%, var(--border)); }

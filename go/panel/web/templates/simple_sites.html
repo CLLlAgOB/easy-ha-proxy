@@ -22,7 +22,8 @@
     <span class="simple-status simple-status--{{ s.status }}" data-status="{{ s.status }}">{{ s.status_text }}</span>
     <strong class="simple-site-domain" translate="no" data-i18n-skip>{{ s.domain }}</strong>
     <span class="simple-site-meta">
-      {% if s.server %}<span class="simple-arrow" aria-hidden="true">→</span> <span translate="no" data-i18n-skip>{{ s.server }}</span>{% endif %}
+      {% if s.servers_preset %}<span class="simple-arrow" aria-hidden="true">→</span> <span>Backend set:</span> <span translate="no" data-i18n-skip>{{ s.servers_preset }}</span>{% if s.port %} · <span>Port</span> <span translate="no" data-i18n-skip>{{ s.port }}</span>{% endif %}
+      {% elif s.server %}<span class="simple-arrow" aria-hidden="true">→</span> <span translate="no" data-i18n-skip>{{ s.server }}</span>{% endif %}
     </span>
     <span class="simple-site-access">{{ s.access_text }}</span>
     {% if s.hand_configured %}<span class="simple-hand">Has settings from the advanced mode</span>{% endif %}

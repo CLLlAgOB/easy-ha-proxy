@@ -23,24 +23,8 @@
   <section class="card simple-step" aria-labelledby="sp-step2">
     <h2 id="sp-step2"><span class="simple-step-no" aria-hidden="true">2</span> Where does the site run?</h2>
     <p class="muted">The address of the computer or service in your network that serves the site, and its port.</p>
-    <div class="simple-server-row">
-      <div class="form-group grow">
-        <label class="form-label" for="sp-host">Server address</label>
-        <input id="sp-host" name="host" type="text" class="form-input" autocomplete="off" spellcheck="false"
-               placeholder="192.168.1.20" required data-i18n-skip translate="no">
-      </div>
-      <div class="form-group simple-port">
-        <label class="form-label" for="sp-port">Port</label>
-        <input id="sp-port" name="port" type="number" min="1" max="65535" class="form-input" value="80" required>
-      </div>
-    </div>
-    <div class="simple-check" id="sp-probe" hidden role="status"></div>
-    <details class="simple-more">
-      <summary>Connection to the server</summary>
-      <label class="form-checkbox-inline"><input type="checkbox" id="sp-tls"> <span>The server itself speaks HTTPS</span></label>
-      <label class="form-checkbox-inline"><input type="checkbox" id="sp-verify"> <span>Check the server's certificate</span></label>
-      <p class="muted">The gateway finds this out by itself when it reaches the server. Change it only if you know better.</p>
-    </details>
+    {% set backend_prefix = 'sp' %}
+    {% include "_simple_backend_fields.html" %}
   </section>
 
   <section class="card simple-step" aria-labelledby="sp-step3">

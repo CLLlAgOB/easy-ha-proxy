@@ -165,6 +165,9 @@ func (a *App) registerSimpleMode() {
 		if msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
 		}
+		if req.Host == "" {
+			return c.apiJSON(400, api.Error{Error: "Enter the address of the server the site runs on: an IP address or a host name."})
+		}
 		return c.apiJSON(200, a.Deps.siteDiagnostics().BackendProbe(req.Host, req.Port))
 	})
 

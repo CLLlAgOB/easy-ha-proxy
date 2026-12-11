@@ -8,6 +8,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
@@ -192,7 +193,7 @@ func simpleAccessText(access string, twoFactor, zeroTrust bool) string {
 // simpleHandReasons say why the simple pages leave part of a site alone.
 const (
 	handPassthrough = "The site passes encrypted traffic straight to its server."
-	handServers     = "The site has several servers or uses a backend set."
+	handServers     = "The site has several manually configured servers."
 	handLogin       = "The site's sign-in rule is managed on the Authelia access rules page."
 	handLoginRead   = "The site's sign-in rule could not be read, so it is left as it is."
 	handAllowIPs    = "The site is limited to a list of addresses."
@@ -211,11 +212,21 @@ func simpleZeroTrust(eff *pycompat.Map) bool {
 	return len(allow) == 0
 }
 
-// simpleServer returns the single server of a site and whether the simple
-// pages can edit it: a site with several servers or a backend set is not.
+// simpleServer returns the address and port the simple pages show for a
+// site and whether they can change them. A site on a backend set has no
+// address of its own (the set holds it), only the port; one with several
+// servers typed by hand is left to the advanced pages.
 func simpleServer(raw *pycompat.Map) (host string, port int64, editable bool) {
-	if truthy(raw.Value("servers_preset")) {
-		return "", 0, false
+	if truthy(raw.Value(backendsets.PresetField)) {
+		p, err := pycompat.Int(raw.Value(backendsets.PortField))
+		if err != nil || p == 0 {
+			// An entry saved before the set's port had a field of its own
+			// still carries it in the expanded servers.
+			if list, ok := pycompat.AsList(raw.Value("servers")); ok && len(list) > 0 {
+				p, _ = pycompat.Int(pycompat.Get(list[0], "port"))
+			}
+		}
+		return "", p, true
 	}
 	if list, ok := pycompat.AsList(raw.Value("servers")); ok && len(list) > 0 {
 		if len(list) != 1 {
@@ -336,6 +347,7 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 	}
 	return pycompat.NewMap(
 		"name", pycompat.OrStr(raw.Value("name")), "domain", domain, "url", "https://"+domain,
+		backendsets.PresetField, pycompat.OrStr(raw.Value(backendsets.PresetField)),
 		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
 		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
 		"access", access, "two_factor", twoFactor, "access_editable", accessEditable,
@@ -415,13 +427,14 @@ func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
 // ---- changes ----
 
 type simpleSiteRequest struct {
-	Domain    string
-	Host      string
-	Port      int64
-	TLS       bool
-	Verify    bool
-	Access    string // "" keeps the site's access as it is
-	TwoFactor *bool  // nil keeps the level as it is
+	Domain     string
+	Host       string
+	Port       int64
+	BackendSet string
+	TLS        bool
+	Verify     bool
+	Access     string // "" keeps the site's access as it is
+	TwoFactor  *bool  // nil keeps the level as it is
 }
 
 func simpleBool(v any) bool { b, _ := v.(bool); return b }
@@ -451,14 +464,17 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 		}
 		req.Domain = d
 	}
-	if !needDomain && p.Host == nil {
+	req.BackendSet = pycompat.OrStr(p.BackendSet)
+	if !needDomain && p.Host == nil && req.BackendSet == "" {
 		return req, ""
 	}
-	host, err := validation.ValidateHost(p.Host, "Server address")
-	if err != nil {
-		return nil, "Enter the address of the server the site runs on: an IP address or a host name."
+	if req.BackendSet == "" {
+		host, err := validation.ValidateHost(p.Host, "Server address")
+		if err != nil {
+			return nil, "Enter the address of the server the site runs on: an IP address or a host name."
+		}
+		req.Host = host
 	}
-	req.Host = host
 	port, err := pycompat.Int(p.Port)
 	if err != nil {
 		if s, isStr := p.Port.(string); isStr {
@@ -478,7 +494,8 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 func simpleSiteInput(p *pycompat.Map) api.SimpleSiteInput {
 	return api.SimpleSiteInput{
 		Domain: p.Value("domain"), Host: p.Value("host"), Port: p.Value("port"),
-		TLS: p.Value("tls"), Verify: p.Value("verify"), Access: p.Value("access"),
+		BackendSet: p.Value(backendsets.PresetField),
+		TLS:        p.Value("tls"), Verify: p.Value("verify"), Access: p.Value("access"),
 		TwoFactor: p.Value("two_factor"), Revision: p.Value("revision"),
 	}
 }
@@ -533,6 +550,9 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 		}
 	}
 	extra := pycompat.NewMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
+	if req.BackendSet != "" {
+		extra.Set(backendsets.PresetField, req.BackendSet)
+	}
 	if req.Access == "signin" {
 		extra.Set("authelia_enabled", true)
 		probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain, "authelia_enabled", true)
@@ -590,13 +610,39 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 		}
 		view := simpleSiteView(raw, before, simpleBackendState{known: true}, pycompat.NewMap(), login)
 		site := pycompat.CopyMap(raw)
-		if truthy(view.Value("server_editable")) && req.Host != "" {
-			if list, isList := pycompat.AsList(raw.Value("servers")); isList && len(list) == 1 {
+		if !truthy(view.Value("server_editable")) {
+			req.Host, req.BackendSet = "", ""
+		}
+		if req.Host != "" || req.BackendSet != "" {
+			list, _ := pycompat.AsList(raw.Value("servers"))
+			currentSet := pycompat.OrStr(raw.Value(backendsets.PresetField))
+			switch {
+			case req.BackendSet != "":
+				presets, err := deps.loadPresets()
+				if err != nil {
+					return err
+				}
+				if currentSet != req.BackendSet {
+					site.Delete(backendsets.IDField)
+				}
+				site.Set(backendsets.PresetField, req.BackendSet)
+				site.Set(backendsets.PortField, req.Port)
+				if err := backendsets.ApplyToSite(site, presets); err != nil {
+					msg = err.Error()
+					return nil
+				}
+			case currentSet == "" && len(list) == 1:
 				srv := pycompat.CopyMap(asMapOr(list[0]))
 				srv.Set("host", req.Host)
 				srv.Set("port", req.Port)
 				site.Set("servers", []any{srv})
-			} else {
+			default:
+				if currentSet != "" {
+					site.Delete(backendsets.PresetField)
+					site.Delete(backendsets.PortField)
+					site.Delete(backendsets.IDField)
+					site.Delete("servers")
+				}
 				site.Set("backend_ip", req.Host)
 				site.Set("backend_port", req.Port)
 			}
@@ -655,11 +701,13 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 // simpleSummary names what the request set, for the audit record.
 func simpleSummary(req *simpleSiteRequest) string {
 	var parts []string
-	if req.Host != "" {
-		scheme := "http"
-		if req.TLS {
-			scheme = "https"
-		}
+	scheme := "http"
+	if req.TLS {
+		scheme = "https"
+	}
+	if req.BackendSet != "" {
+		parts = append(parts, fmt.Sprintf("backend set: %s (%s port %d)", req.BackendSet, scheme, req.Port))
+	} else if req.Host != "" {
 		parts = append(parts, fmt.Sprintf("backend: %s://%s", scheme,
 			net.JoinHostPort(strings.Trim(req.Host, "[]"), strconv.FormatInt(req.Port, 10))))
 	}
