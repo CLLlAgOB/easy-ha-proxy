@@ -1,0 +1,88 @@
+name: Release pages
+
+# A signed version tag (vX.Y.Z) gets a GitHub release page. Tags alone do not
+# make one, so the Releases list stopped at the one page made by hand. The page
+# takes its text from the tag's "Release X.Y.Z: ..." commit. Every run fills in
+# all the pages that are missing, so a run started by hand catches up after a
+# failed one. Pages are made from FIRST_PAGE on: earlier tags predate the
+# release commits. Updates never read these pages; they follow tags and
+# branches.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pages
+  cancel-in-progress: false
+
+jobs:
+  pages:
+    name: Release pages for version tags
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FIRST_PAGE: v1.2.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Create the missing release pages
+        run: |
+          set -euo pipefail
+          git fetch --quiet --force --tags origin
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' | sort -u > existing
+          # Plain X.Y.Z or X.Y.Z-suffix tags, oldest first.
+          git tag -l 'v[0-9]*' --sort=version:refname |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' > tags || true
+          # From FIRST_PAGE on.
+          awk -v first="${FIRST_PAGE}" '$0 == first { on = 1 } on' tags > wanted
+          if [ ! -s wanted ]; then
+            echo "No version tags from ${FIRST_PAGE} on."
+            exit 0
+          fi
+          # The newest stable tag is the one marked latest.
+          newest="$(grep -v -- '-' wanted | tail -n 1 || true)"
+          created=0
+          while read -r tag; do
+            if grep -qxF -- "${tag}" existing; then
+              continue
+            fi
+            version="${tag#v}"
+            commit="$(git rev-parse "${tag}^{commit}")"
+            subject="$(git log -1 --format=%s "${commit}")"
+            body="$(git log -1 --format=%b "${commit}")"
+            summary="${subject#"Release ${version}: "}"
+            {
+              if [ "${summary}" != "${subject}" ]; then
+                printf 'easy-ha-proxy %s: %s.\n\n' "${version}" "${summary}"
+              else
+                printf 'easy-ha-proxy %s.\n\n' "${version}"
+              fi
+              if [ -n "${body}" ]; then
+                printf '%s\n\n' "${body}"
+              fi
+              printf "Signed tag \`%s\` on commit \`%s\`.\n" "${tag}" "${commit::12}"
+            } > notes.md
+            flags=(--verify-tag --title "easy-ha-proxy ${version}" --notes-file notes.md)
+            if [[ "${tag}" == *-* ]]; then
+              flags+=(--prerelease --latest=false)
+            elif [ "${tag}" = "${newest}" ]; then
+              flags+=(--latest)
+            else
+              flags+=(--latest=false)
+            fi
+            gh release create "${tag}" "${flags[@]}"
+            echo "Created the release page of ${tag}" >> "$GITHUB_STEP_SUMMARY"
+            created=$((created + 1))
+          done < wanted
+          echo "Release pages created: ${created}" >> "$GITHUB_STEP_SUMMARY"
