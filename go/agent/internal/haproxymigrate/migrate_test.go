@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -159,6 +160,55 @@ func TestHealthAcceptsRedirectForSameHostOnly(t *testing.T) {
 		if err := e.Health(); err == nil || !strings.Contains(err.Error(), "No unique administration hostname") || called {
 			t.Fatalf("bad=%q: err=%v called=%v", bad, err, called)
 		}
+	}
+}
+
+// One slow forward-auth answer (the probe gives up after 5 s) must not cancel
+// the application, while a probe that keeps failing still does.
+func TestHealthRetriesAProbeBeforeFailing(t *testing.T) {
+	saveMigGlobals(t)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "haproxy.cfg")
+	_ = os.WriteFile(cfg, []byte("frontend fe_https\n    acl host_admin hdr(host) -i admin.example.test\n"+
+		"    acl host_authelia hdr(host) -i auth.example.test\n"), 0o600)
+	p := DefaultPaths()
+	p.Config = cfg
+	e := NewEngine(&p, &fakeHost{})
+	runtimeCmdFunc = func(string, string) (string, error) { return "# pxname,svname\nbe_admin,BACKEND\n", nil }
+	var pauses []time.Duration
+	sleepFunc = func(d time.Duration) { pauses = append(pauses, d) }
+
+	calls := map[string]int{}
+	localProbeFunc = func(domain, path string) (int, error) {
+		calls[path]++
+		switch {
+		case path == "/" && calls[path] == 1:
+			return 0, errors.New("context deadline exceeded")
+		case path == "/":
+			return 302, nil
+		}
+		return 200, nil
+	}
+	if err := e.Health(); err != nil {
+		t.Fatalf("a single slow probe failed the check: %v", err)
+	}
+	if calls["/"] != 2 || calls["/api/control-plane-health"] != 1 || calls["/api/health"] != 1 || len(pauses) != 1 {
+		t.Fatalf("calls=%v pauses=%v", calls, pauses)
+	}
+
+	calls, pauses = map[string]int{}, nil
+	localProbeFunc = func(domain, path string) (int, error) {
+		calls[path]++
+		if path == "/" {
+			return 503, nil
+		}
+		return 200, nil
+	}
+	if err := e.Health(); err == nil || !strings.Contains(err.Error(), "Anonymous access to the administration UI changed") {
+		t.Fatalf("a probe failing every attempt must fail the check: %v", err)
+	}
+	if calls["/"] != healthProbeAttempts || len(pauses) != healthProbeAttempts-1 || calls["/api/health"] != 0 {
+		t.Fatalf("calls=%v pauses=%v", calls, pauses)
 	}
 }
 

@@ -422,17 +422,16 @@ func (e *Engine) DefaultHealth() error {
 	for h := range adminSet {
 		admin = h
 	}
-	st, err := localProbeFunc(admin, "/api/control-plane-health")
-	if err != nil || st != 200 {
+	if !probeUntil(admin, "/api/control-plane-health", func(st int) bool { return st == 200 }) {
 		return migErr("The administration control-plane probe failed")
 	}
-	st2, err := localProbeFunc(admin, "/")
-	if err != nil || (st2 != 301 && st2 != 302 && st2 != 303 && st2 != 307 && st2 != 308 && st2 != 401 && st2 != 403) {
+	if !probeUntil(admin, "/", func(st int) bool {
+		return st == 301 || st == 302 || st == 303 || st == 307 || st == 308 || st == 401 || st == 403
+	}) {
 		return migErr("Anonymous access to the administration UI changed")
 	}
 	if authMatch := authHostRe.FindStringSubmatch(text); authMatch != nil {
-		ast, aerr := localProbeFunc(authMatch[1], "/api/health")
-		if aerr != nil || ast != 200 {
+		if !probeUntil(authMatch[1], "/api/health", func(st int) bool { return st == 200 }) {
 			return migErr("The real authentication service is not healthy")
 		}
 	}
@@ -465,6 +464,29 @@ func (e *Engine) DefaultHealth() error {
 		return migErr("The Runtime API statistics contract changed")
 	}
 	return nil
+}
+
+// healthProbeAttempts bounds how often one HTTPS health probe is tried. The
+// anonymous admin probe passes through the Authelia forward-auth Lua action,
+// and one slow Authelia answer (the probe gives up after 5 s) must not cancel
+// a whole HAProxy application; a real failure still fails every attempt.
+const (
+	healthProbeAttempts = 3
+	healthProbePause    = 2 * time.Second
+)
+
+// probeUntil runs one local HTTPS probe until accept takes its status code,
+// at most healthProbeAttempts times.
+func probeUntil(domain, path string, accept func(int) bool) bool {
+	for attempt := 1; attempt <= healthProbeAttempts; attempt++ {
+		if st, err := localProbeFunc(domain, path); err == nil && accept(st) {
+			return true
+		}
+		if attempt < healthProbeAttempts {
+			sleepFunc(healthProbePause)
+		}
+	}
+	return false
 }
 
 func (e *Engine) units() (string, string) {

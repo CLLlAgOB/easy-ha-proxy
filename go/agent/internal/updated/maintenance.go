@@ -942,16 +942,18 @@ func (d *Daemon) applyHAProxyPatch(jobID string, plan map[string]any, logPrefix 
 	if err != nil {
 		return nil, "", err
 	}
+	// The output goes back with every failure too: the reason the tool prints
+	// last can land after the final periodic publish of the job log.
 	result := d.haproxyOperation()
 	if maintenance != nil && result != nil && result["phase"] == "prepared" && pyx.Timestamp(time.Now()) >= pyx.Float(maintenance["closes_at"]) {
-		return nil, "", uErr("window_closed", "The maintenance window closed before HAProxy application")
+		return nil, output, uErr("window_closed", "The maintenance window closed before HAProxy application")
 	}
 	if result != nil && result["id"] != pyx.Map(anyMap(previous))["id"] {
 		_, _ = d.updateJob(jobID, map[string]any{"result": map[string]any{"haproxy": result}})
 	}
 	if code != 0 || result == nil || result["id"] == pyx.Map(anyMap(previous))["id"] ||
 		result["phase"] != "committed" || result["target_verified"] != true {
-		return nil, "", uErr("verification_failed", "HAProxy update failed; review its recovery status and job log")
+		return nil, output, uErr("verification_failed", "HAProxy update failed; review its recovery status and job log")
 	}
 	return result, output, nil
 }
@@ -1052,6 +1054,9 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 				lockHeld = false
 				result, out, err := d.applyHAProxyPatch(jobID, plan, d.sanitizeLog(combined+heading), maintenance)
 				if err != nil {
+					if out != "" {
+						combined = d.sanitizeLog(out)
+					}
 					return err
 				}
 				haproxyResult, output = result, out
