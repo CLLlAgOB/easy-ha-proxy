@@ -86,7 +86,13 @@ certificates, an address list, a hand-written sign-in rule) is shown as configur
 those parts stay read-only there. The server decides this, not the page: the
 sign-in rule is rewritten only when the access or its level changes, always
 with its groups, and never when it cannot be read. A save that leaves out
-`access` or `two_factor` keeps them. `_haproxy_nav.html` hands the sidebar to
+`access` or `two_factor` keeps them. Access is one of three choices: everyone,
+any address signed in on the access page (`zero_trust`), or only after sign-in.
+The middle one is offered once a working access page exists (an `access_gate`
+site, not paused, with sign-in on); a site already behind the access page
+keeps showing it. Zero trust together with sign-in has no simple choice and
+stays with the advanced editor. The Access page sets up the access page in one
+step, as publishing does for a site, with `access.<root_domain>` suggested. `_haproxy_nav.html` hands the sidebar to
 `_simple_nav.html` in simple mode, so the shell still includes one navigation.
 
 Every simple change is put into effect at once through the same confirmable

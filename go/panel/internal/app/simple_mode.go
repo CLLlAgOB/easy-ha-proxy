@@ -201,6 +201,53 @@ const (
 	handZeroTrust   = "Zero trust is on: the site lets in only addresses signed in on the access page."
 )
 
+// simpleAccessPage is an access page (an access gate site): a sign-in page
+// that lets the visitor's address into every zero-trust site.
+type simpleAccessPage struct {
+	Name, Domain, URL string
+	Paused            bool
+}
+
+// simpleAccessPages lists the access pages the gateway serves, the ones that
+// are switched off left out.
+func simpleAccessPages(sites []any) []simpleAccessPage {
+	var out []simpleAccessPage
+	for _, s := range sites {
+		raw, _ := pycompat.AsMap(pycompat.Get(s, "raw"))
+		eff, _ := pycompat.AsMap(pycompat.Get(s, "effective"))
+		if raw == nil || eff == nil || eff.Value("access_gate") != true {
+			continue
+		}
+		if e, has := eff.Get("enabled"); has && e == false {
+			continue
+		}
+		domain := strings.ToLower(pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name"))))
+		out = append(out, simpleAccessPage{Name: pycompat.OrStr(raw.Value("name")), Domain: domain,
+			URL: "https://" + domain, Paused: truthy(eff.Value("paused")) || truthy(eff.Value("maintenance"))})
+	}
+	return out
+}
+
+// simpleAccessPageReady says whether "addresses signed in on the access page"
+// can be offered: there is a working access page and sign-in is on.
+func (deps *Deps) simpleAccessPageReady() bool {
+	if deps.simpleAutheliaReady() != "" {
+		return false
+	}
+	_, sites, err := deps.sitesService().SitesAndDefaultsForUI()
+	if err != nil {
+		return false
+	}
+	for _, p := range simpleAccessPages(sites) {
+		if !p.Paused {
+			return true
+		}
+	}
+	return false
+}
+
+const simpleNoAccessPage = "There is no working access page yet. Set it up on the Access page first."
+
 // simpleZeroTrust mirrors the HAProxy template: zero trust refuses addresses
 // that did not sign in on an access page, except on the gate itself and on a
 // site already limited to a list of addresses.
@@ -282,17 +329,23 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 		reasons = append(reasons, handClientCerts)
 	}
 	zeroTrust := simpleZeroTrust(eff)
-	if zeroTrust {
-		reasons = append(reasons, handZeroTrust)
-	}
 	accessEditable := true
 	if allow, ok := pycompat.AsList(eff.Value("allow_ips")); ok && len(allow) > 0 {
 		reasons = append(reasons, handAllowIPs)
 		accessEditable = false
 	}
 	access, twoFactor := "everyone", false
+	if zeroTrust {
+		access = "gate"
+	}
 	if siteLoginApplies(eff) {
 		access = "signin"
+		if zeroTrust {
+			// The simple choice has no "access page and sign-in" together:
+			// the advanced editor keeps both.
+			accessEditable = false
+			reasons = append(reasons, handZeroTrust)
+		}
 		switch {
 		case login == nil || login.State == loginStateUnavailable:
 			// Without the rule its level and groups are unknown: a save
@@ -433,7 +486,7 @@ type simpleSiteRequest struct {
 	BackendSet string
 	TLS        bool
 	Verify     bool
-	Access     string // "" keeps the site's access as it is
+	Access     string // everyone, gate, signin; "" keeps the site's access as it is
 	TwoFactor  *bool  // nil keeps the level as it is
 }
 
@@ -454,7 +507,7 @@ func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRe
 	if req.Access == "" && needDomain {
 		req.Access = "everyone"
 	}
-	if req.Access != "" && req.Access != "everyone" && req.Access != "signin" {
+	if req.Access != "" && req.Access != "everyone" && req.Access != "gate" && req.Access != "signin" {
 		return nil, "Choose who may open the site."
 	}
 	if needDomain {
@@ -549,7 +602,13 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 			return false, msg, ""
 		}
 	}
+	if req.Access == "gate" && !deps.simpleAccessPageReady() {
+		return false, simpleNoAccessPage, ""
+	}
 	extra := pycompat.NewMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
+	if req.Access == "gate" {
+		extra.Set("zero_trust", true)
+	}
 	if req.BackendSet != "" {
 		extra.Set(backendsets.PresetField, req.BackendSet)
 	}
@@ -672,8 +731,17 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 				return nil
 			}
 		}
+		if changed && wanted == "gate" && !deps.simpleAccessPageReady() {
+			msg = simpleNoAccessPage
+			return nil
+		}
 		if changed {
 			site.Set("authelia_enabled", wanted == "signin")
+			// Zero trust is written only where it changes, so a site that
+			// never had it does not gain the key.
+			if wanted == "gate" || truthy(before.Value("zero_trust")) {
+				site.Set("zero_trust", wanted == "gate")
+			}
 		}
 		after, e := deps.EffectiveSiteSettings(site)
 		if e != nil {

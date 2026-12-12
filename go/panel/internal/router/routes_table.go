@@ -251,6 +251,7 @@ func Routes() []Route {
 		{Endpoint: "simple.api_pause", Path: "/api/haproxy/simple/sites/<name>/pause", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "simple.api_delete", Path: "/api/haproxy/simple/sites/<name>/delete", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "simple.api_create", Path: "/api/haproxy/simple/create", Methods: []string{"POST"}, StrictSlashes: true},
+		{Endpoint: "simple.api_access_page", Path: "/api/haproxy/simple/access-page", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "simple.api_dns_check", Path: "/api/haproxy/simple/dns-check", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "simple.api_backend_probe", Path: "/api/haproxy/simple/backend-probe", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "simple.api_protection", Path: "/api/haproxy/simple/protection", Methods: []string{"GET"}, StrictSlashes: true},

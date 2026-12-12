@@ -128,8 +128,14 @@ func TestSimpleSiteViewStatusesAndReasons(t *testing.T) {
 	}
 	zt := pycompat.NewMap("name", "z.example.test", "domain", "z.example.test", "zero_trust", true, "backend_ip", "192.0.2.1", "backend_port", int64(80))
 	v = simpleSiteView(zt, zt, up, certs, nil)
-	if v.Value("zero_trust") != true || v.Value("access_text") == "Open to everyone" || !truthy(v.Value("hand_configured")) {
-		t.Fatalf("a zero-trust site is not shown as open to everyone: %v", v)
+	if v.Value("zero_trust") != true || v.Value("access") != "gate" || v.Value("access_text") == "Open to everyone" ||
+		truthy(v.Value("hand_configured")) || !truthy(v.Value("access_editable")) {
+		t.Fatalf("a zero-trust site is behind the access page, a simple choice: %v", v)
+	}
+	ztLogin := pycompat.NewMap("name", "zl.example.test", "domain", "zl.example.test", "zero_trust", true, "authelia_enabled", true, "backend_ip", "192.0.2.1", "backend_port", int64(80))
+	v = simpleSiteView(ztLogin, ztLogin, up, certs, &siteLogin{State: loginStateSimple, Policy: "one_factor"})
+	if v.Value("access") != "signin" || truthy(v.Value("access_editable")) || !truthy(v.Value("hand_configured")) {
+		t.Fatalf("the access page together with sign-in is left to the advanced editor: %v", v)
 	}
 	ztListed := pycompat.NewMap("name", "y.example.test", "domain", "y.example.test", "zero_trust", true, "allow_ips", []any{"192.0.2.7"}, "backend_ip", "192.0.2.1", "backend_port", int64(80))
 	if simpleSiteView(ztListed, ztListed, up, certs, nil).Value("zero_trust") != false {
@@ -158,6 +164,9 @@ func TestParseSimpleSiteRequest(t *testing.T) {
 	}
 	if req, msg := parseSimpleSiteFixture(pycompat.NewMap("domain", "a.example.test", "host", "192.0.2.10", "port", "443"), true); msg != "" || req.Port != 443 {
 		t.Fatalf("a port typed as text is read: %+v %q", req, msg)
+	}
+	if req, msg := parseSimpleSiteFixture(pycompat.NewMap("access", "gate"), false); msg != "" || req.Access != "gate" {
+		t.Fatalf("the access page is a choice: %+v %q", req, msg)
 	}
 	if req, msg := parseSimpleSiteFixture(pycompat.NewMap("access", "everyone"), false); msg != "" || req.Host != "" {
 		t.Fatalf("a change without a server keeps the server: %+v %q", req, msg)
@@ -301,6 +310,94 @@ func TestSimpleUpdateKeepsEverythingItDoesNotShow(t *testing.T) {
 	}
 }
 
+const simpleGateYAML = `- name: access.example.test
+  domain: access.example.test
+  access_gate: true
+  authelia_enabled: true
+`
+
+func TestSimpleAccessPageChoice(t *testing.T) {
+	simpleFixture(t, "root_domain: example.test\nsite_defaults: {}\n", simpleSitesYAML)
+	revision := func() string {
+		_, raw, _, err := testDeps.sitesService().SiteRawAndEffective("app.example.test")
+		if err != nil || raw == nil {
+			t.Fatal(err)
+		}
+		return haproxy.EntryRevision(raw)
+	}
+	if testDeps.simpleAccessPageReady() {
+		t.Fatal("no access page yet")
+	}
+	ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", &simpleSiteRequest{Access: "gate"}, revision())
+	if err != nil || ok || msg != simpleNoAccessPage {
+		t.Fatalf("a site cannot go behind an access page that does not exist: %v %v %s", err, ok, msg)
+	}
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), &simpleSiteRequest{Domain: "new.example.test", Host: "192.0.2.4", Port: 80, Access: "gate"}); ok || msg != simpleNoAccessPage {
+		t.Fatalf("nor can a new one: %v %s", ok, msg)
+	}
+
+	if err := os.WriteFile(testDeps.WebsitesYAML, []byte(simpleSitesYAML+simpleGateYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !testDeps.simpleAccessPageReady() {
+		t.Fatal("the access page is there")
+	}
+	ok, msg, _, _, err = testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", &simpleSiteRequest{Access: "gate"}, revision())
+	if err != nil || !ok {
+		t.Fatalf("update failed: %v %s", err, msg)
+	}
+	_, saved, eff, _ := testDeps.sitesService().SiteRawAndEffective("app.example.test")
+	if saved.Value("zero_trust") != true || truthy(saved.Value("authelia_enabled")) || !simpleZeroTrust(eff) {
+		t.Fatalf("the site is behind the access page now: %v", saved)
+	}
+	ok, msg, _, _, err = testDeps.simpleUpdateSite(testDeps.NewOp(), "app.example.test", &simpleSiteRequest{Access: "everyone"}, revision())
+	if err != nil || !ok {
+		t.Fatalf("update failed: %v %s", err, msg)
+	}
+	if _, saved, _, _ = testDeps.sitesService().SiteRawAndEffective("app.example.test"); saved.Value("zero_trust") != false {
+		t.Fatalf("open to everyone again: %v", saved)
+	}
+	_, multi, _, _ := testDeps.sitesService().SiteRawAndEffective("multi.example.test")
+	if ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "multi.example.test", &simpleSiteRequest{Access: "everyone"}, haproxy.EntryRevision(multi)); err != nil || !ok {
+		t.Fatalf("update failed: %v %s", err, msg)
+	}
+	if _, after, _, _ := testDeps.sitesService().SiteRawAndEffective("multi.example.test"); after.Value("zero_trust") != nil {
+		t.Fatalf("a site that never had zero trust does not gain the key: %v", after)
+	}
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), &simpleSiteRequest{Domain: "new.example.test", Host: "192.0.2.4", Port: 80, Access: "gate"}); !ok {
+		t.Fatal(msg)
+	}
+	if _, created, _, _ := testDeps.sitesService().SiteRawAndEffective("new.example.test"); created.Value("zero_trust") != true {
+		t.Fatalf("a new site behind the access page: %v", created)
+	}
+	sites, err := testDeps.simpleSites(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sites {
+		if pycompat.Get(s, "domain") == "access.example.test" {
+			t.Fatal("the access page itself is not one of the sites")
+		}
+	}
+
+	// Paused, it lets nobody in, so the choice is not offered for new sites.
+	if err := os.WriteFile(testDeps.WebsitesYAML, []byte(simpleSitesYAML+simpleGateYAML+"  paused: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if testDeps.simpleAccessPageReady() {
+		t.Fatal("a paused access page is not ready")
+	}
+	if err := os.WriteFile(testDeps.ConfigYAML, []byte("root_domain: example.test\nauthelia_enabled: false\nsite_defaults: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(testDeps.WebsitesYAML, []byte(simpleSitesYAML+simpleGateYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if testDeps.simpleAccessPageReady() {
+		t.Fatal("without sign-in an access page lets nobody in")
+	}
+}
+
 func TestSimplePagesRenderForSuperadmin(t *testing.T) {
 	savedLookup := testDeps.diagnosticLookup
 	testDeps.diagnosticLookup = func(context.Context, string) ([]string, error) { return nil, errors.New("offline") }
@@ -325,6 +422,12 @@ func TestSimplePagesRenderForSuperadmin(t *testing.T) {
 	}
 	if body := serve("/haproxy/simple/publish", true).Body.String(); strings.Contains(body, `id="sp-set"`) {
 		t.Error("the backend set picker should be hidden when there are no sets")
+	}
+	if body := serve("/haproxy/simple/access", true).Body.String(); !strings.Contains(body, `id="sa-page-form"`) || !strings.Contains(body, `value="access.example.test"`) {
+		t.Error("the access tab should offer to set up an access page with a suggested address")
+	}
+	if body := serve("/haproxy/simple/sites/app.example.test", true).Body.String(); strings.Contains(body, `value="gate"`) || !strings.Contains(body, "Set up the access page") {
+		t.Error("without an access page the site page points to setting one up")
 	}
 	if rec := serve("/haproxy/simple/sites/missing.example.test", true); rec.Code != 404 {
 		t.Errorf("an unknown site: %d", rec.Code)

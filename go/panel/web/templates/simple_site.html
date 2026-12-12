@@ -39,8 +39,14 @@
     <div class="simple-choice">
       <label class="simple-choice-option">
         <input type="radio" name="access" value="everyone"{% if site.access == 'everyone' %} checked{% endif %}>
-        <span><strong>{% if site.zero_trust %}Any address signed in on the access page{% else %}Everyone{% endif %}</strong></span>
+        <span><strong>Everyone</strong></span>
       </label>
+      {% if access_page_ready or site.access == 'gate' %}
+      <label class="simple-choice-option{% if not access_page_ready %} simple-choice-option--disabled{% endif %}">
+        <input type="radio" name="access" value="gate"{% if site.access == 'gate' %} checked{% endif %}{% if not access_page_ready and site.access != 'gate' %} disabled{% endif %}>
+        <span><strong>Any address signed in on the access page</strong><span class="muted">Visitors sign in once on the access page; after that the site opens from their address without asking.</span></span>
+      </label>
+      {% endif %}
       <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
         <input type="radio" name="access" value="signin"{% if site.access == 'signin' %} checked{% endif %}{% if not authelia_ready %} disabled{% endif %}>
         <span><strong>Only after sign-in</strong></span>
@@ -50,6 +56,11 @@
       <input type="checkbox" id="ss-two-factor"{% if site.two_factor %} checked{% endif %}>
       <span>Also ask for a second factor: a code from an app or a security key</span>
     </label>
+    {% if site.access == 'gate' and not access_page_ready %}
+    <p class="notice-warning simple-access-note"><span>There is no working access page now, so nobody can sign in to open this site.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
+    {% elif not access_page_ready %}
+    <p class="muted simple-access-note"><span>An access page lets you open a site only to addresses that signed in on it once.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
+    {% endif %}
     {% else %}
     <p>{{ site.access_text }}</p>
     {% endif %}

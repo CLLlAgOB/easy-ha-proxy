@@ -190,9 +190,15 @@
     notifyConfigState();
   }
 
-  async function applyConfiguration(progress) {
+  // attempts > 1 tries the apply again a few seconds later: right after a
+  // change that restarted Authelia, its health check may not pass at once.
+  async function applyConfiguration(progress, attempts) {
     progress.set("apply", "running");
     let { data } = await post("/haproxy/config/apply", {});
+    for (let left = (attempts || 1) - 1; left > 0 && !(data && (data.ok || data.pending_confirmation || data.external_drift_confirmation_required)); left--) {
+      await sleep(5000);
+      ({ data } = await post("/haproxy/config/apply", {}));
+    }
     if (data && data.external_drift_confirmation_required && /^[0-9a-f]{64}$/i.test(String(data.active_cfg_sha256 || ""))) {
       const approved = window.confirm(t("The active haproxy.cfg contains changes made outside this interface. Applying will overwrite them. If validation, health checks, or confirmation fails, the exact currently active configuration will be restored. Continue?"));
       if (!approved) throw new Error(t("Apply cancelled. The active configuration was not changed."));
@@ -756,6 +762,102 @@
     }
   }
 
+  // An access page is set up like a site is published: check the address,
+  // save, and put it into effect with the certificate.
+  function initAccessPage() {
+    const box = document.getElementById("simple-access-page");
+    if (!box) return;
+    box.querySelectorAll(".simple-copy").forEach((button) => {
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(button.dataset.copy);
+          button.textContent = t("Copied");
+        } catch (_error) {
+          window.prompt(t("Copy the link"), button.dataset.copy);
+        }
+      });
+    });
+    const form = document.getElementById("sa-page-form");
+    if (!form) return;
+    const domain = document.getElementById("sa-page-domain");
+    const dnsBox = document.getElementById("sa-page-dns");
+    const error = document.getElementById("sa-page-error");
+    const submit = document.getElementById("sa-page-submit");
+    const needsDNS = box.dataset.certificateSource === "letsencrypt";
+    const label = submit.textContent;
+    let dns = null;
+    let override = false;
+    let dnsSeq = 0;
+
+    const checkDNS = async () => {
+      const value = domain.value.trim().toLowerCase();
+      dns = null;
+      override = false;
+      submit.textContent = label;
+      if (!value || !value.includes(".")) {
+        show(dnsBox, "");
+        return null;
+      }
+      const mine = ++dnsSeq;
+      show(dnsBox, t("Checking the address…"));
+      try {
+        const { data } = await post("/api/haproxy/simple/dns-check", { domain: value });
+        if (mine !== dnsSeq) return null;
+        if (!data.ok) {
+          show(dnsBox, t(data.error), "warn");
+          return null;
+        }
+        dns = data;
+        const [text, kind] = describeDNS(data);
+        show(dnsBox, text, kind);
+        return data;
+      } catch (_error) {
+        if (mine === dnsSeq) show(dnsBox, t("The address could not be checked. Make sure it points to this gateway."), "warn");
+        return null;
+      }
+    };
+    domain.addEventListener("input", debounce(checkDNS, 600));
+    if (domain.value.trim()) checkDNS();
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      show(error, "");
+      const value = domain.value.trim().toLowerCase();
+      if (!value || !value.includes(".")) return show(error, t("Enter the address of the access page, for example access.example.com."));
+      if (!dns) await checkDNS();
+      if (needsDNS && dns && (dns.status === "missing" || dns.status === "elsewhere") && !override) {
+        override = true;
+        submit.textContent = t("Set it up anyway");
+        return show(error, t("The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or set it up anyway if you are sure."));
+      }
+      setBusy(submit, true);
+      const progress = createProgress(["save", "apply", "confirm"]);
+      progress.set("save", "running");
+      let created;
+      try {
+        ({ data: created } = await post(box.dataset.endpoint, { domain: value }));
+      } catch (_error) {
+        created = { ok: false, error: t("The panel could not be reached.") };
+      }
+      if (!created.ok) {
+        progress.finish(false, t(created.error || "The access page could not be saved."));
+        setBusy(submit, false);
+        return;
+      }
+      progress.set("save", "done");
+      try {
+        await applyConfiguration(progress, 3);
+        progress.finish(true, t("Done. The access page opens at {url}.", { url: "https://" + created.name }));
+        window.setTimeout(() => window.location.reload(), 2500);
+      } catch (error) {
+        progress.finish(false, (error.message || String(error)) + " " + t("The access page is saved; put it into effect again with the button at the top of the page."));
+        const banner = document.getElementById("simple-apply-banner");
+        if (banner) banner.hidden = false;
+      }
+      form.hidden = true;
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     initApplyBanner();
     initPublish();
@@ -763,5 +865,6 @@
     initSiteList();
     initProtection();
     initAccess();
+    initAccessPage();
   });
 })();

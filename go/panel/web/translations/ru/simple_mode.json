@@ -208,6 +208,29 @@
     "Done. The site opens at {url}.": "Готово. Сайт открывается по адресу {url}.",
     "The site is published, but its server does not answer. Check that the server is running and that the address and port are right.": "Сайт опубликован, но его сервер не отвечает. Проверьте, что сервер запущен, а адрес и порт верны.",
     "The site is published, but it has no valid certificate yet.": "Сайт опубликован, но действующего сертификата у него пока нет.",
-    "The site is paused.": "Сайт приостановлен."
+    "The site is paused.": "Сайт приостановлен.",
+
+    "Access page": "Страница доступа",
+    "People sign in on the access page once, and from then on the sites marked \"Any address signed in on the access page\" open from their address without asking. To everyone else those sites do not exist.": "Человек один раз входит на странице доступа, и после этого сайты с режимом «Любой адрес, авторизованный на странице доступа» открываются с его адреса без вопросов. Для всех остальных этих сайтов нет.",
+    "Copy the link": "Скопировать ссылку",
+    "Copied": "Скопировано",
+    "Send this link to the people who need these sites.": "Отправьте эту ссылку тем, кому нужны эти сайты.",
+    "Sites behind the access page:": "Сайтов за страницей доступа:",
+    "Choose \"Any address signed in on the access page\" on a site's page to put it behind the access page.": "Чтобы закрыть сайт страницей доступа, выберите на его странице «Любой адрес, авторизованный на странице доступа».",
+    "Sign-in is switched off on this gateway, so an access page cannot be set up.": "Вход на этом шлюзе выключен, поэтому страницу доступа создать нельзя.",
+    "Access page address": "Адрес страницы доступа",
+    "Set up the access page": "Создать страницу доступа",
+    "The address must point to this gateway, like the address of a site. The gateway gets a certificate for it and puts it into effect.": "Адрес должен указывать на этот шлюз, как адрес сайта. Шлюз получит для него сертификат и применит настройки.",
+    "Enter the address of the access page, for example access.example.com.": "Введите адрес страницы доступа, например access.example.com.",
+    "Set it up anyway": "Всё равно создать",
+    "The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or set it up anyway if you are sure.": "Адрес пока не указывает на этот шлюз, поэтому сертификат не выпустить. Исправьте запись DNS и подождите несколько минут или создайте страницу всё равно, если уверены.",
+    "The access page could not be saved.": "Не удалось сохранить страницу доступа.",
+    "Done. The access page opens at {url}.": "Готово. Страница доступа открывается по адресу {url}.",
+    "The access page is saved; put it into effect again with the button at the top of the page.": "Страница доступа сохранена; примените её ещё раз кнопкой вверху страницы.",
+    "Visitors sign in once on the access page; after that the site opens from their address without asking.": "Посетитель один раз входит на странице доступа; после этого сайт открывается с его адреса без вопросов.",
+    "There is no working access page now, so nobody can sign in to open this site.": "Сейчас нет работающей страницы доступа, поэтому никто не может войти и открыть этот сайт.",
+    "An access page lets you open a site only to addresses that signed in on it once.": "Страница доступа позволяет открыть сайт только для адресов, которые один раз вошли на ней.",
+    "There is no working access page yet. Set it up on the Access page first.": "Работающей страницы доступа пока нет. Сначала создайте её на странице «Доступ».",
+    "The gateway already has an access page.": "На шлюзе уже есть страница доступа."
   }
 }

@@ -5,6 +5,7 @@
 
 {% block content %}
 {% if message %}<div class="{{ 'notice-danger' if failed else 'notice-success' }} simple-message" role="status">{{ message }}</div>{% endif %}
+{% include "_simple_apply.html" %}
 {% if error %}<div class="notice-danger" role="alert">The list of people could not be read: <span data-i18n-skip translate="no">{{ error }}</span></div>{% endif %}
 
 <div class="card">
@@ -80,6 +81,45 @@
   <p class="muted">The person signs in with the sign-in name and the password. Codes for the second factor are sent to the email address.</p>
   <div class="simple-actions"><button type="submit" class="btn btn-primary">Add</button></div>
 </form>
+
+<section class="card simple-access-page" id="simple-access-page"
+         data-endpoint="{{ url_for('simple.api_access_page') }}" data-certificate-source="{{ certificate_source }}">
+  <h2>Access page</h2>
+  <p class="muted">People sign in on the access page once, and from then on the sites marked "Any address signed in on the access page" open from their address without asking. To everyone else those sites do not exist.</p>
+  {% if access_pages %}
+  <ul class="simple-people">
+    {% for page in access_pages %}
+    <li class="simple-person">
+      <div class="simple-person-main">
+        <a href="{{ page.url }}" target="_blank" rel="noopener noreferrer" translate="no" data-i18n-skip>{{ page.url }}</a>
+        {% if page.paused %}<span class="simple-tag simple-tag--off">Paused</span>{% endif %}
+      </div>
+      <div class="simple-actions simple-access-page-actions">
+        <button type="button" class="btn simple-copy" data-copy="{{ page.url }}">Copy the link</button>
+        <a class="btn" href="{{ url_for('routes.haproxy_site_edit', name=page.name) }}">Advanced settings</a>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <p>Send this link to the people who need these sites.</p>
+  <p><span>Sites behind the access page:</span> <strong>{{ behind_page }}</strong></p>
+  <p class="muted">Choose "Any address signed in on the access page" on a site's page to put it behind the access page.</p>
+  {% elif not authelia_ready %}
+  <p class="notice-warning">Sign-in is switched off on this gateway, so an access page cannot be set up.</p>
+  {% else %}
+  <form id="sa-page-form" novalidate>
+    <label class="form-label" for="sa-page-domain">Access page address</label>
+    <div class="simple-server-row">
+      <input id="sa-page-domain" name="domain" type="text" class="form-input grow" autocomplete="off" spellcheck="false"
+             value="{{ page_suggestion }}" placeholder="access.example.com" required data-i18n-skip translate="no">
+      <button type="submit" class="btn btn-primary" id="sa-page-submit">Set up the access page</button>
+    </div>
+    <div class="simple-check" id="sa-page-dns" hidden role="status"></div>
+    <p class="muted">The address must point to this gateway, like the address of a site. The gateway gets a certificate for it and puts it into effect.</p>
+    <span class="simple-form-error error" id="sa-page-error" role="alert" hidden></span>
+  </form>
+  {% endif %}
+</section>
 
 {% if portal %}
 <div class="card">

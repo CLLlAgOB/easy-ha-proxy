@@ -34,6 +34,12 @@
         <input type="radio" name="access" value="everyone" checked>
         <span><strong>Everyone</strong><span class="muted">A public site: anyone with the address can open it.</span></span>
       </label>
+      {% if access_page_ready %}
+      <label class="simple-choice-option">
+        <input type="radio" name="access" value="gate">
+        <span><strong>Any address signed in on the access page</strong><span class="muted">Visitors sign in once on the access page; after that the site opens from their address without asking.</span></span>
+      </label>
+      {% endif %}
       <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
         <input type="radio" name="access" value="signin"{% if not authelia_ready %} disabled{% endif %}>
         <span><strong>Only after sign-in</strong><span class="muted">Visitors first sign in with a name and a password. Add the people on the Access page.</span></span>
@@ -43,6 +49,9 @@
       <input type="checkbox" id="sp-two-factor">
       <span>Also ask for a second factor: a code from an app or a security key</span>
     </label>
+    {% if not access_page_ready %}
+    <p class="muted simple-access-note"><span>An access page lets you open a site only to addresses that signed in on it once.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
+    {% endif %}
   </section>
 
   <div class="simple-actions">

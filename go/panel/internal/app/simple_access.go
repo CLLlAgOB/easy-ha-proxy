@@ -4,8 +4,10 @@ package app
 // the three things one does with them -- add, new password, remove.
 
 import (
+	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -37,16 +39,68 @@ func (a *App) registerSimpleAccess() {
 			m.Set("me", strings.EqualFold(pycompat.OrStr(m.Value("username")), c.User()))
 		}
 		cv, _ := haproxy.LoadYAML(a.Deps.ConfigYAML)
-		portal := ""
+		portal, suggestion := "", ""
 		if cv != nil {
 			if d := pycompat.OrStr(cv.Value("aut_domain")); d != "" {
 				portal = "https://" + d + "/settings"
 			}
+			if d := pycompat.OrStr(cv.Value("root_domain")); d != "" {
+				suggestion = "access." + strings.ToLower(d)
+			}
 		}
-		return c.Render("simple_access.html", map[string]any{
+		vars := map[string]any{
 			"users": users, "error": errV, "message": c.QueryStr("msg"), "failed": c.QueryStr("failed") != "",
 			"portal": portal, "min_password": simpleMinPassword,
-		})
+			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
+			"certificate_source": a.Deps.siteDiagnostics().CertificateSource(),
+			"page_suggestion":    suggestion,
+		}
+		if _, sites, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil {
+			pages := []map[string]any{}
+			for _, p := range simpleAccessPages(sites) {
+				pages = append(pages, map[string]any{"name": p.Name, "domain": p.Domain, "url": p.URL, "paused": p.Paused})
+			}
+			vars["access_pages"] = pages
+			behind := 0
+			for _, s := range sites {
+				eff, _ := pycompat.AsMap(pycompat.Get(s, "effective"))
+				if eff != nil && simpleZeroTrust(eff) {
+					behind++
+				}
+			}
+			vars["behind_page"] = behind
+		}
+		return c.Render("simple_access.html", vars)
+	})
+
+	// One click sets up an access page: a sign-in page with nothing behind
+	// it that lets the visitor's address into the zero-trust sites. The
+	// browser then puts it into effect, as after publishing a site.
+	a.Handle("simple.api_access_page", func(c *Ctx) error {
+		if !c.Superadmin() {
+			return c.simpleJSONDenied()
+		}
+		p, _ := pycompat.AsMap(c.silentJSONMap())
+		if p == nil {
+			p = pycompat.NewMap()
+		}
+		domain, err := validation.ValidateDomain(p.Value("domain"), "Access page address", false)
+		if err != nil {
+			return c.apiJSON(400, api.Error{Error: "Enter the address of the access page, for example access.example.com."})
+		}
+		if msg := a.Deps.simpleAutheliaReady(); msg != "" {
+			return c.apiJSON(400, api.Error{Error: msg})
+		}
+		if _, sites, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil && len(simpleAccessPages(sites)) > 0 {
+			return c.apiJSON(400, api.Error{Error: "The gateway already has an access page."})
+		}
+		ok, msg := a.Deps.sitesService().AddSiteMinimal(c.op(), domain, domain, "", "", nil)
+		c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: domain, Result: recordResult(ok),
+			Summary: "access gate", Detail: detailIfFailed(ok, msg)})
+		if !ok {
+			return c.apiJSON(400, api.Error{Error: msg})
+		}
+		return c.apiJSON(200, api.SimpleChange{OK: true, Name: domain, Message: msg})
 	})
 
 	a.Handle("simple.access_action", func(c *Ctx) error {

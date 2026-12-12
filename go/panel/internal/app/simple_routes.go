@@ -90,6 +90,7 @@ func (a *App) registerSimpleMode() {
 		return map[string]any{
 			"certificate_source": a.Deps.siteDiagnostics().CertificateSource(),
 			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
+			"access_page_ready":  a.Deps.simpleAccessPageReady(),
 		}, nil
 	}))
 
@@ -98,7 +99,8 @@ func (a *App) registerSimpleMode() {
 		if err != nil || site == nil {
 			return nil, err
 		}
-		return map[string]any{"site": site, "authelia_ready": a.Deps.simpleAutheliaReady() == ""}, nil
+		return map[string]any{"site": site, "authelia_ready": a.Deps.simpleAutheliaReady() == "",
+			"access_page_ready": a.Deps.simpleAccessPageReady()}, nil
 	}))
 
 	// ---- JSON ----
