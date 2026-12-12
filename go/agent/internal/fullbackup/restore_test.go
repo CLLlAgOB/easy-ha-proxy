@@ -701,3 +701,41 @@ func TestTheQuiesceWaitsForHealthAfterTheUnpause(t *testing.T) {
 		t.Fatalf("a restore's quiesce waited: %v", asked)
 	}
 }
+
+// A backup unpauses the sign-in stack early; exit unpauses the rest and still
+// waits for the health of all of them. A restore keeps its containers stopped.
+func TestTheQuiesceReleasesNamedContainersEarly(t *testing.T) {
+	swap(t, &healthSettleSleep, func(time.Duration) {})
+	inspected := map[string]int{}
+	r := record(t, func(argv []string) (runResult, error) {
+		if argv[0] == "docker" && argv[1] == "inspect" {
+			inspected[argv[len(argv)-1]]++
+			return runResult{Stdout: "running healthy 0\n"}, nil
+		}
+		return runResult{}, nil
+	})
+	q := &quiesce{enabled: true, containers: []string{"haproxy-admin", "authelia", "authelia-redis", "mail_relay"}}
+	q.releaseContainers(authStackContainers...)
+	want := [][]string{{"docker", "unpause", "mail_relay"}, {"docker", "unpause", "authelia-redis"}, {"docker", "unpause", "authelia"}}
+	if !reflect.DeepEqual(r.calls, want) || !reflect.DeepEqual(q.containers, []string{"haproxy-admin"}) {
+		t.Fatalf("calls %q, still paused %q", r.calls, q.containers)
+	}
+	r.calls = nil
+	q.exit()
+	unpaused := 0
+	for _, call := range r.calls {
+		if call[1] == "unpause" {
+			unpaused++
+		}
+	}
+	if unpaused != 1 || !r.ran("docker", "unpause", "haproxy-admin") || len(inspected) != 4 || len(q.released) != 0 {
+		t.Fatalf("calls %q, inspected %v", r.calls, inspected)
+	}
+
+	r.calls = nil
+	q = &quiesce{enabled: true, stopContainers: true, containers: []string{"authelia"}}
+	q.releaseContainers("authelia")
+	if len(r.calls) != 0 || len(q.containers) != 1 {
+		t.Fatalf("a restore let a container go: %q", r.calls)
+	}
+}

@@ -2,6 +2,7 @@ package fullbackup
 
 import (
 	"archive/tar"
+	"bytes"
 	"io"
 	"os"
 	"os/exec"
@@ -517,5 +518,99 @@ func TestConfigScopeSelectsExactArchiveNames(t *testing.T) {
 	writeTar(t, payload, []tarEntry{{name: "etc/haproxy/copy", typ: tar.TypeLink, link: "etc/easy-ha-proxy/vars.yml"}})
 	if _, err := configScopeMembers(payload); err == nil {
 		t.Fatal("accepted a link outside the configuration scope")
+	}
+}
+
+// A quiesced backup copies the sign-in stack's directory, lets the containers
+// go, and only then archives the rest; the payload still reads as one archive.
+func TestTheSignInStackIsArchivedFirstAndLetGo(t *testing.T) {
+	requireTools(t, "tar", "gzip")
+	root := t.TempDir()
+	// Database pages often end in zeros: they must survive the cut at the
+	// first part's end-of-archive marker.
+	db := append(bytes.Repeat([]byte("sqlite"), 300), make([]byte, 2048)...)
+	writeText(t, filepath.Join(root, "opt/authelia/db.sqlite3"), string(db))
+	writeText(t, filepath.Join(root, "opt/authelia/notification.log"), "one-time link\n")
+	writeText(t, filepath.Join(root, "etc/haproxy/haproxy.cfg"), "global\n")
+	writeText(t, filepath.Join(root, "var/log/haproxy.log"), "access\n")
+
+	var events []string
+	runTar := runCommand
+	swap(t, &runCommand, func(argv []string, opts runOptions) (runResult, error) {
+		argv = slices.Clone(argv)
+		argv[slices.Index(argv, "-C")+1] = root
+		events = append(events, argv[4]+" "+strings.Join(argv[len(argv)-2:], " "))
+		return runTar(argv, opts)
+	})
+	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
+	excludes := []string{"opt/authelia/notification.log"}
+	paths := []string{"/etc/haproxy", "/opt/authelia", "/var/log/haproxy.log"}
+	if _, err := createPayloadInTwoParts(payload, paths, excludes, "/opt/authelia", func() {
+		events = append(events, "released")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"-cpf --exclude=opt/authelia/notification.log opt/authelia", "released",
+		"-czpf etc/haproxy var/log/haproxy.log"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events %q", events)
+	}
+	if fi, err := os.Stat(payload); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("payload %v %v", fi, err)
+	}
+	for _, part := range []string{payload + ".first.tar", payload + ".rest.tar.gz"} {
+		if lexists(part) {
+			t.Fatalf("part left behind: %s", part)
+		}
+	}
+	expanded, err := validatePayload(payload, false)
+	if err != nil || expanded != int64(len(db)+len("global\n")+len("access\n")) {
+		t.Fatalf("validate: %d %v", expanded, err)
+	}
+	// GNU tar, which a restore runs, reads both parts and stops only at the end.
+	out := t.TempDir()
+	if b, err := exec.Command("tar", "-xzpf", payload, "-C", out).CombinedOutput(); err != nil {
+		t.Fatalf("tar -x: %v %s", err, b)
+	}
+	if got, _ := os.ReadFile(filepath.Join(out, "opt/authelia/db.sqlite3")); !bytes.Equal(got, db) {
+		t.Fatalf("database changed: %d bytes", len(got))
+	}
+	for name, content := range map[string]string{"etc/haproxy/haproxy.cfg": "global\n", "var/log/haproxy.log": "access\n"} {
+		if got, _ := os.ReadFile(filepath.Join(out, name)); string(got) != content {
+			t.Fatalf("%s = %q", name, got)
+		}
+	}
+	if lexists(filepath.Join(out, "opt/authelia/notification.log")) {
+		t.Fatal("an excluded file was archived")
+	}
+}
+
+func TestATwoPartPayloadFallsBackToOneArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		paths      []string
+		releasedAt int // tar calls made before the release
+	}{
+		{"nothing under the first path", []string{"/etc/haproxy"}, 0},
+		{"a parent of the first path", []string{"/opt", "/opt/authelia"}, 1},
+		{"nothing else", []string{"/opt/authelia"}, 1},
+	} {
+		r, destination := fakeTar(t, 0, "")
+		released := []int{}
+		if _, err := createPayloadInTwoParts(destination, tc.paths, nil, "/opt/authelia", func() {
+			released = append(released, len(r.calls))
+		}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(r.calls) != 1 || r.calls[0][4] != "-czpf" || !reflect.DeepEqual(released, []int{tc.releasedAt}) {
+			t.Fatalf("%s: calls %q, released after %v", tc.name, r.calls, released)
+		}
+	}
+	// A fatal first part still lets the containers go before it fails.
+	r, destination := fakeTar(t, 2, tarFatal)
+	released := 0
+	if _, err := createPayloadInTwoParts(destination, []string{"/opt/authelia", "/etc/haproxy"}, nil, "/opt/authelia",
+		func() { released++ }); err == nil || released != 1 || len(r.calls) != 1 {
+		t.Fatalf("err %v, released %d, calls %q", err, released, r.calls)
 	}
 }

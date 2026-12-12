@@ -292,6 +292,9 @@ func (f fakeQuiesce) enter() error {
 	*f.events = append(*f.events, "quiesce-entered")
 	return nil
 }
+func (f fakeQuiesce) releaseContainers(names ...string) {
+	*f.events = append(*f.events, "quiesce-released:"+strings.Join(names, ","))
+}
 func (f fakeQuiesce) resumeUnits() { *f.events = append(*f.events, "quiesce-units-resumed") }
 func (f fakeQuiesce) exit()        { *f.events = append(*f.events, "quiesce-exited") }
 

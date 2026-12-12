@@ -335,7 +335,18 @@ func createPayload(destination string, paths, excludes []string) ([]string, erro
 	if len(paths) == 0 {
 		return nil, backupErrorf("No files were found for the backup payload.")
 	}
-	argv := []string{"tar", "--acls", "--xattrs", "--numeric-owner", "-czpf", destination, "-C", "/"}
+	warnings, err := runPayloadTar("-czpf", destination, paths, excludes)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(destination, 0o600); err != nil {
+		return nil, err
+	}
+	return warnings, nil
+}
+
+func runPayloadTar(mode, destination string, paths, excludes []string) ([]string, error) {
+	argv := []string{"tar", "--acls", "--xattrs", "--numeric-owner", mode, destination, "-C", "/"}
 	for _, value := range excludes {
 		argv = append(argv, "--exclude="+value)
 	}
@@ -361,10 +372,134 @@ func createPayload(destination string, paths, excludes []string) ([]string, erro
 		}
 		return nil, backupErrorf("tar failed with exit code %d: %s", result.Code, detail)
 	}
+	return warnings, nil
+}
+
+// createPayloadInTwoParts archives the paths under first, calls between, and
+// only then archives the rest, so what between resumes is held for the first
+// part alone. The payload stays one tar archive in one gzip file: the first
+// part goes in as a gzip member without its end-of-archive blocks, and the
+// rest, compressed by tar as before, follows as a second member. gzip, GNU tar
+// and Go all read concatenated members as one stream.
+func createPayloadInTwoParts(destination string, paths, excludes []string, first string, between func()) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, backupErrorf("No files were found for the backup payload.")
+	}
+	firstRel := strings.Trim(first, "/")
+	var head, tail []string
+	nested := false
+	for _, p := range paths {
+		rel := strings.Trim(p, "/")
+		switch {
+		case rel == firstRel || strings.HasPrefix(rel, firstRel+"/"):
+			head = append(head, p)
+		case rel == "" || strings.HasPrefix(firstRel, rel+"/"):
+			// A parent would archive first again, after between.
+			nested = true
+			tail = append(tail, p)
+		default:
+			tail = append(tail, p)
+		}
+	}
+	if len(head) == 0 {
+		between()
+		return createPayload(destination, paths, excludes)
+	}
+	if nested || len(tail) == 0 {
+		defer between()
+		return createPayload(destination, paths, excludes)
+	}
+	headTar := destination + ".first.tar"
+	restTar := destination + ".rest.tar.gz"
+	defer os.Remove(headTar)
+	defer os.Remove(restTar)
+	warnings, err := runPayloadTar("-cpf", headTar, head, excludes)
+	if err != nil {
+		between()
+		return nil, err
+	}
+	body, err := tarBodyLength(headTar)
+	between()
+	if err != nil {
+		return nil, err
+	}
+	more, err := runPayloadTar("-czpf", restTar, tail, excludes)
+	if err != nil {
+		return nil, err
+	}
+	if err := joinPayloadParts(destination, headTar, body, restTar); err != nil {
+		return nil, err
+	}
 	if err := os.Chmod(destination, 0o600); err != nil {
 		return nil, err
 	}
-	return warnings, nil
+	return append(warnings, more...), nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// tarBodyLength is the size of an uncompressed archive without its
+// end-of-archive marker: two zero blocks, which the reader consumes before it
+// reports the end. Whatever padding tar adds after them is dropped too.
+func tarBodyLength(path string) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	counter := &countingReader{r: f}
+	tr := tar.NewReader(counter)
+	for {
+		if _, err := tr.Next(); err == io.EOF {
+			break
+		} else if err != nil {
+			return 0, backupErrorf("The first part of the backup payload is not a readable archive: %v", err)
+		}
+	}
+	if counter.n < 2*512 {
+		return 0, backupErrorf("The first part of the backup payload has no end-of-archive marker.")
+	}
+	return counter.n - 2*512, nil
+}
+
+func joinPayloadParts(destination, headTar string, body int64, restTar string) (err error) {
+	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	head, err := os.Open(headTar)
+	if err != nil {
+		return err
+	}
+	defer head.Close()
+	gz := gzip.NewWriter(out)
+	if _, err := io.CopyN(gz, head, body); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	rest, err := os.Open(restTar)
+	if err != nil {
+		return err
+	}
+	defer rest.Close()
+	_, err = io.Copy(out, rest)
+	return err
 }
 
 // extractPayload extracts over "/"; with members, it extracts those exact

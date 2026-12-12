@@ -179,7 +179,18 @@ func createBackup(o backupOptions) (string, error) {
 			return err
 		}
 		defer q.exit()
-		w, err := createPayload(payload, core, backupExcludes)
+		var w []string
+		var err error
+		if o.quiesce {
+			// Authelia answers again once its own directory is copied, not
+			// after the whole archive: paused, it holds every request to a
+			// protected site until HAProxy gives up with a 503.
+			w, err = createPayloadInTwoParts(payload, core, backupExcludes, authStackPath, func() {
+				q.releaseContainers(authStackContainers...)
+			})
+		} else {
+			w, err = createPayload(payload, core, backupExcludes)
+		}
 		if err != nil {
 			return err
 		}

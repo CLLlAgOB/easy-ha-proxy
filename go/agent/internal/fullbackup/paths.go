@@ -145,6 +145,12 @@ var (
 		"certbot.timer",
 	}
 	quiesceContainers = []string{"haproxy-admin", "authelia", "authelia-redis", "mail_relay"}
+	// The sign-in stack writes its host state only under authStackPath (the
+	// relay's spool is a Docker volume and is not archived), so a backup
+	// copies that directory first and unpauses these right after. The panel
+	// writes in several places and stays paused to the end.
+	authStackContainers = []string{"authelia", "authelia-redis", "mail_relay"}
+	authStackPath       = "/opt/authelia"
 
 	// Configuration-scope restore: only sites, their runtime settings and
 	// certificates. The managed source, systemd units, secrets, Authelia

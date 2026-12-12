@@ -9,6 +9,7 @@ import (
 // works, and starts it again afterwards.
 type quiescer interface {
 	enter() error
+	releaseContainers(names ...string)
 	resumeUnits()
 	exit()
 }
@@ -18,6 +19,8 @@ type quiescer interface {
 type quiesce struct {
 	enabled, stopContainers bool
 	units, containers       []string
+	// released were unpaused early; exit still waits for their health.
+	released []string
 }
 
 // newQuiesce is replaced by the tests.
@@ -67,6 +70,30 @@ func (q *quiesce) enter() (err error) {
 	return nil
 }
 
+// releaseContainers unpauses the named containers before the rest of a
+// backup is archived. Sign-in stops answering while Authelia is paused: every
+// request to a protected site waits and ends in 503, so it stays paused only
+// while its own directory is copied. A restore stops its containers instead
+// and keeps them stopped until exit.
+func (q *quiesce) releaseContainers(names ...string) {
+	if q.stopContainers {
+		return
+	}
+	var kept, release []string
+	for _, container := range q.containers {
+		if contains(names, container) {
+			release = append(release, container)
+		} else {
+			kept = append(kept, container)
+		}
+	}
+	q.containers = kept
+	for i := len(release) - 1; i >= 0; i-- {
+		_, _ = run([]string{"docker", "unpause", release[i]}, runOptions{})
+	}
+	q.released = append(q.released, release...)
+}
+
 // resumeUnits restarts the stopped units before their state is inspected:
 // restore reconciliation runs its status check while the quiesce is still
 // open, and timers stopped here must be active again by then.
@@ -89,8 +116,9 @@ func (q *quiesce) exit() {
 		_, _ = run([]string{"docker", verb, containers[i]}, runOptions{})
 	}
 	if !q.stopContainers {
-		waitForSettledHealth(containers)
+		waitForSettledHealth(append(q.released, containers...))
 	}
+	q.released = nil
 	q.resumeUnits()
 }
 
