@@ -19,10 +19,11 @@
   <script src="{{ url_for('static', filename='js/server_time.js') }}"></script>
   <script src="{{ url_for('static', filename='js/security.js') }}"></script>
   <script defer src="{{ url_for('static', filename='js/config_state.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='js/alert_links_core.js') }}"></script>
   <script defer src="{{ url_for('static', filename='js/alerts_badge.js') }}"></script>
   <script defer src="{{ url_for('static', filename='js/nav.js') }}"></script>
 </head>
-<body class="app-body" data-page="{{ request.endpoint or '' }}">
+<body class="app-body" data-page="{{ request.endpoint or '' }}" data-ui-mode="{{ g.ui_mode }}">
   <a class="skip-link" href="#main-content">Skip to content</a>
   <aside class="sidebar" id="app-sidebar" aria-label="Main navigation">
     <div class="sidebar-brand">

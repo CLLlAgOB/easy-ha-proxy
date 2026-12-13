@@ -1132,7 +1132,14 @@
     // The inline card is driven purely by the server-reported state so it can
     // never get stuck; the live "waiting to come back" experience is the modal.
     const scheduled = ownedScheduled || externalScheduled;
-    byId("updates-reboot-card").hidden = false;
+    const card = byId("updates-reboot-card");
+    const firstShown = card.hidden;
+    card.hidden = false;
+    // A link here (the "reboot required" alert) names the card, which is
+    // hidden until the status arrives, so the browser could not scroll to it.
+    if (firstShown && window.location.hash === "#updates-reboot-card") {
+      requestAnimationFrame(() => card.scrollIntoView({block: "start"}));
+    }
     byId("updates-reboot-title").textContent = t(required ? "Server reboot required" : "Server reboot");
     byId("updates-reboot-reason").textContent = t(required
       ? "Linux requires a server reboot to activate installed updates."

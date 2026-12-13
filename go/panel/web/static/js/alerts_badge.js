@@ -38,11 +38,23 @@
     timer = window.setTimeout(refresh, POLL_INTERVAL_MS);
   }
 
+  // The header opens the page where the alert is dealt with when there is
+  // one such page (alert_links_core.js), the alerts page otherwise.
+  function point(badge, payload) {
+    if (!badge.dataset.alertsHref) badge.dataset.alertsHref = badge.getAttribute("href") || "";
+    if (!badge.dataset.alertsLabel) badge.dataset.alertsLabel = badge.getAttribute("aria-label") || "";
+    const links = window.EasyHaProxyAlertLinks;
+    const link = links ? links.headerLink(payload, document.body.dataset.uiMode) : null;
+    badge.setAttribute("href", link ? link.href : badge.dataset.alertsHref);
+    badge.setAttribute("aria-label", link ? t(link.label) : t(badge.dataset.alertsLabel));
+  }
+
   function render(badge, payload) {
     const label = document.getElementById("global-alerts-label");
     const items = (payload && payload.items) || [];
     const total = Number(payload && payload.total) || 0;
     badge.hidden = total === 0;
+    point(badge, payload);
     if (!total) return;
     badge.dataset.level = Number(payload.critical) > 0 ? "critical" : "warning";
     // One alert says what it is; several say how many.
@@ -58,6 +70,7 @@
     badge.hidden = false;
     badge.dataset.level = "unknown";
     badge.title = "";
+    point(badge, null);
     if (label) label.textContent = t("The alert service is not answering");
   }
 

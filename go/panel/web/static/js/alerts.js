@@ -139,16 +139,33 @@
     return button;
   }
 
-  // What an operator can do with an alert that fires: acknowledge it (quiet
-  // until it recovers), mute it for a while, or -- for an event, which no
-  // producer will ever report as over -- dismiss it.
+  // The page where the alert is dealt with (alert_links_core.js), as the
+  // first action of its row, in the interface mode the page was drawn in.
+  function fixLink(entry) {
+    const links = window.EasyHaProxyAlertLinks;
+    const link = links ? links.linkFor(entry, document.body.dataset.uiMode) : null;
+    if (!link) return null;
+    const anchor = document.createElement("a");
+    anchor.className = "btn btn-primary";
+    anchor.href = link.href;
+    anchor.textContent = t(link.label);
+    return anchor;
+  }
+
+  // What an operator can do with an alert that fires: go to where it is
+  // fixed, acknowledge it (quiet until it recovers), mute it for a while,
+  // or -- for an event, which no producer will ever report as over --
+  // dismiss it.
   function actionsCell(entry, kinds) {
     const td = document.createElement("td");
     td.className = "al-row-actions";
+    const fix = fixLink(entry);
     if (entry.kind !== "firing") {
-      td.textContent = "—";
+      if (fix) td.appendChild(fix);
+      else td.textContent = "—";
       return td;
     }
+    if (fix) td.appendChild(fix);
     const key = { rule: entry.rule, subject: entry.subject };
     const now = Date.now() / 1000;
     const mutedUntil = Number(entry.muted_until) || 0;

@@ -117,6 +117,18 @@
     "Adaptive protection: the week": "Адаптивная защита: неделя",
     "A UDP forward runs on its backup backend": "UDP-форвард работает через резервный бэкенд",
     "Authelia is answering": "Authelia отвечает",
-    "no notification was delivered for this incident": "об этом инциденте не было доставлено ни одного уведомления"
+    "no notification was delivered for this incident": "об этом инциденте не было доставлено ни одного уведомления",
+    "Open certificates": "Открыть сертификаты",
+    "Open server reboot": "Открыть перезагрузку сервера",
+    "Open OS security updates": "Открыть обновления безопасности ОС",
+    "Open service restarts": "Открыть перезапуск служб",
+    "Open SSH protection": "Открыть защиту SSH",
+    "Open the HAProxy configuration": "Открыть конфигурацию HAProxy",
+    "Open UDP forwards": "Открыть UDP-форварды",
+    "Open mail settings": "Открыть настройки почты",
+    "Open service status": "Открыть состояние служб",
+    "Open monitoring": "Открыть мониторинг",
+    "Open adaptive protection": "Открыть адаптивную защиту",
+    "Open the backend's charts": "Открыть графики бэкенда"
   }
 }
