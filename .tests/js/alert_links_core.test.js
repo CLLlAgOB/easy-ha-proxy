@@ -34,7 +34,7 @@ test("every rule the alert service knows opens a page the panel serves", () => {
   const rules = alertRules();
   assert.ok(rules.length >= 20, `read ${rules.length} rules from rules.go`);
   for (const rule of rules) {
-    const link = core.linkFor({rule, subject: "shop", summary: ""}, "advanced");
+    const link = core.linkFor({rule, subject: "shop", summary: ""}, "advanced", "superadmin");
     assert.ok(link, `${rule} has no page: add one to alert_links_core.js`);
     assert.ok(served(link.href), `${rule} opens ${link.href}, which the panel does not serve`);
   }
@@ -49,9 +49,9 @@ test("every label is a whole sentence in the Russian catalogue", () => {
 
 test("a site that is down opens that site, in the interface the operator uses", () => {
   const entry = {rule: "site.down", subject: "my shop"};
-  assert.equal(core.linkFor(entry, "advanced").href, "/haproxy/sites/my%20shop/edit");
-  assert.equal(core.linkFor(entry, "simple").href, "/haproxy/simple/sites/my%20shop");
-  assert.ok(served(core.linkFor(entry, "simple").href));
+  assert.equal(core.linkFor(entry, "advanced", "superadmin").href, "/haproxy/sites/my%20shop/edit");
+  assert.equal(core.linkFor(entry, "simple", "superadmin").href, "/haproxy/simple/sites/my%20shop");
+  assert.ok(served(core.linkFor(entry, "simple", "superadmin").href));
 });
 
 test("a slow or failing backend opens its charts", () => {
@@ -61,15 +61,15 @@ test("a slow or failing backend opens its charts", () => {
 
 test("a pending reboot opens the reboot card, a pending service restart the restarts", () => {
   // The daemon's own summaries (updated/migrations.go).
-  const reboot = core.linkFor({rule: "os.security_restart", subject: "host", summary: "Security updates require a server reboot"});
-  const services = core.linkFor({rule: "os.security_restart", subject: "host", summary: "Some services require a restart after security updates"});
+  const reboot = core.linkFor({rule: "os.security_restart", subject: "host", summary: "Security updates require a server reboot"}, "advanced", "superadmin");
+  const services = core.linkFor({rule: "os.security_restart", subject: "host", summary: "Some services require a restart after security updates"}, "advanced", "superadmin");
   assert.equal(reboot.href, "/system/updates/#updates-reboot-card");
   assert.equal(services.href, "/system/os-security/#oss-restarts-policy");
 });
 
 test("certificates open the certificate list", () => {
-  assert.equal(core.linkFor({rule: "certificate.expiring", subject: "shop.example.test"}).href, "/haproxy/certs");
-  assert.equal(core.linkFor({rule: "certificate.renewal_failed", subject: "shop.example.test"}).href, "/haproxy/certs");
+  assert.equal(core.linkFor({rule: "certificate.expiring", subject: "shop.example.test"}, "advanced", "superadmin").href, "/haproxy/certs");
+  assert.equal(core.linkFor({rule: "certificate.renewal_failed", subject: "shop.example.test"}, "advanced", "superadmin").href, "/haproxy/certs");
 });
 
 test("an address opens what it is doing now; anything else adaptive protection", () => {
@@ -85,9 +85,9 @@ test("an unknown rule or an empty alert has no page", () => {
 });
 
 test("a link is a copy: changing it does not change the next one", () => {
-  const first = core.linkFor({rule: "backup.failed", subject: "local"});
+  const first = core.linkFor({rule: "backup.failed", subject: "local"}, "advanced", "superadmin");
   first.href = "/elsewhere";
-  assert.equal(core.linkFor({rule: "backup.failed", subject: "local"}).href, "/system/backups/");
+  assert.equal(core.linkFor({rule: "backup.failed", subject: "local"}, "advanced", "superadmin").href, "/system/backups/");
 });
 
 /* ---------- header ---------- */
@@ -95,23 +95,62 @@ test("a link is a copy: changing it does not change the next one", () => {
 const cert = (domain) => ({rule: "certificate.expiring", subject: domain, summary: ""});
 
 test("one alert: the header opens its page", () => {
-  assert.equal(core.headerLink({total: 1, items: [cert("a.example.test")]}, "advanced").href, "/haproxy/certs");
+  assert.equal(core.headerLink({total: 1, items: [cert("a.example.test")]}, "advanced", "superadmin").href, "/haproxy/certs");
 });
 
 test("several alerts fixed on one page: the header opens that page", () => {
   const payload = {total: 3, items: [cert("a.example.test"), cert("b.example.test"), cert("c.example.test")]};
-  assert.equal(core.headerLink(payload, "advanced").href, "/haproxy/certs");
+  assert.equal(core.headerLink(payload, "advanced", "superadmin").href, "/haproxy/certs");
 });
 
 test("alerts on different pages or objects: the header opens the alerts page", () => {
-  assert.equal(core.headerLink({total: 2, items: [cert("a.example.test"), {rule: "backup.failed", subject: "local"}]}), null);
+  assert.equal(core.headerLink({total: 2, items: [cert("a.example.test"), {rule: "backup.failed", subject: "local"}]}, "advanced", "superadmin"), null);
   const sites = {total: 2, items: [{rule: "site.down", subject: "a"}, {rule: "site.down", subject: "b"}]};
-  assert.equal(core.headerLink(sites, "advanced"), null);
+  assert.equal(core.headerLink(sites, "advanced", "superadmin"), null);
 });
 
 test("the header cannot see every alert, or one has no page: the alerts page", () => {
-  assert.equal(core.headerLink({total: 7, items: [cert("a"), cert("b"), cert("c"), cert("d"), cert("e")]}), null);
-  assert.equal(core.headerLink({total: 1, items: [{rule: "something.new", subject: "x"}]}), null);
-  assert.equal(core.headerLink({total: 0, items: []}), null);
-  assert.equal(core.headerLink(null), null);
+  assert.equal(core.headerLink({total: 7, items: [cert("a"), cert("b"), cert("c"), cert("d"), cert("e")]}, "advanced", "superadmin"), null);
+  assert.equal(core.headerLink({total: 1, items: [{rule: "something.new", subject: "x"}]}, "advanced", "superadmin"), null);
+  assert.equal(core.headerLink({total: 0, items: []}, "advanced", "superadmin"), null);
+  assert.equal(core.headerLink(null, "advanced", "superadmin"), null);
+});
+
+/* ---------- roles ---------- */
+
+// The paths only a superadmin may open, as the panel itself decides.
+function serverSuperadminPrefixes() {
+  const source = fs.readFileSync(path.join(ROOT, "go/panel/internal/security/security.go"), "utf8");
+  const block = /var superadminPrefixes = \[\]string\{([\s\S]*?)\}/.exec(source);
+  assert.ok(block, "superadminPrefixes not found in security.go");
+  return Array.from(block[1].matchAll(/"([^"]+)"/g), (match) => match[1]);
+}
+
+test("the superadmin-only paths are the panel's own list", () => {
+  assert.deepEqual(core.SUPERADMIN_PREFIXES, serverSuperadminPrefixes());
+});
+
+test("an admin who is not a superadmin never gets a link to a page closed to them", () => {
+  const closed = serverSuperadminPrefixes();
+  for (const rule of alertRules()) {
+    for (const mode of ["advanced", "simple"]) {
+      const link = core.linkFor({rule, subject: "192.0.2.7", summary: "Security updates require a server reboot"}, mode, "admin");
+      if (!link) continue;
+      const pathOnly = link.href.split(/[?#]/)[0];
+      assert.ok(!closed.some((prefix) => pathOnly.startsWith(prefix)), `${rule} gives an admin ${link.href}`);
+    }
+  }
+});
+
+test("an admin keeps the pages they may open, and the alerts page for the rest", () => {
+  assert.equal(core.linkFor({rule: "response.slow", subject: "be_shop"}, "advanced", "admin").href, "/monitoring?site=be_shop");
+  assert.equal(core.linkFor({rule: "authelia.unavailable", subject: "authelia"}, "advanced", "admin").href, "/system/health");
+  assert.equal(core.linkFor({rule: "certificate.expiring", subject: "a.example.test"}, "advanced", "admin"), null);
+  assert.equal(core.linkFor({rule: "site.down", subject: "shop"}, "simple", "admin"), null);
+  assert.equal(core.headerLink({total: 1, items: [cert("a.example.test")]}, "advanced", "admin"), null);
+});
+
+test("no role known (an older page): only the pages every admin may open", () => {
+  assert.equal(core.linkFor({rule: "backup.failed", subject: "local"}, "advanced", undefined), null);
+  assert.equal(core.linkFor({rule: "monitoring.paused", subject: "metrics"}, "advanced", undefined).href, "/monitoring");
 });

@@ -64,13 +64,40 @@
     "security.hostile_ip": "adaptive"
   };
 
+  // The panel's paths only a superadmin may open (superadminPrefixes in
+  // go/panel/internal/security/security.go; a test keeps the two equal).
+  // Every admin sees the alerts, so a link there would be a 403 for most.
+  const SUPERADMIN_PREFIXES = [
+    "/haproxy",
+    "/api/haproxy/",
+    "/authelia",
+    "/system/backups",
+    "/system/updates",
+    "/system/os-security",
+    "/system/ssh-security",
+    "/system/schedule"
+  ];
+
+  function superadminOnly(href) {
+    const path = String(href).split(/[?#]/)[0];
+    return SUPERADMIN_PREFIXES.some((prefix) => path.startsWith(prefix));
+  }
+
   function text(value) {
     return String(value == null ? "" : value).trim();
   }
 
   // The page for one alert, or null. `entry` is an alert as the alert service
-  // reports it (rule, subject, summary); `uiMode` is "simple" or "advanced".
-  function linkFor(entry, uiMode) {
+  // reports it (rule, subject, summary); `uiMode` is "simple" or "advanced";
+  // `role` is "superadmin" or anything else. A page the role cannot open is
+  // no link: the alerts page stays the way in.
+  function linkFor(entry, uiMode, role) {
+    const link = pageFor(entry, uiMode);
+    if (link && role !== "superadmin" && superadminOnly(link.href)) return null;
+    return link;
+  }
+
+  function pageFor(entry, uiMode) {
     const rule = text(entry && entry.rule);
     const subject = text(entry && entry.subject);
     if (!rule) return null;
@@ -100,11 +127,11 @@
   // fixed on the same page (one alert, or three certificates), the alerts
   // page otherwise. The header gets only the first few alerts, so it must
   // have them all before it can say they share a page.
-  function headerLink(payload, uiMode) {
+  function headerLink(payload, uiMode, role) {
     const items = (payload && payload.items) || [];
     const total = Number(payload && payload.total) || 0;
     if (!total || items.length !== total) return null;
-    const links = items.map((item) => linkFor(item, uiMode));
+    const links = items.map((item) => linkFor(item, uiMode, role));
     if (links.some((link) => !link)) return null;
     const first = links[0];
     // Different pages, or one page per object (two sites down): the alerts page lists them all.
@@ -117,5 +144,5 @@
     return Array.from(all);
   }
 
-  return {linkFor, headerLink, labels};
+  return {linkFor, headerLink, labels, SUPERADMIN_PREFIXES};
 });

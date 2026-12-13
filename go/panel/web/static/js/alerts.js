@@ -140,10 +140,12 @@
   }
 
   // The page where the alert is dealt with (alert_links_core.js), as the
-  // first action of its row, in the interface mode the page was drawn in.
+  // first action of its row, in the interface mode the page was drawn in and
+  // only when the operator's role may open that page.
   function fixLink(entry) {
     const links = window.EasyHaProxyAlertLinks;
-    const link = links ? links.linkFor(entry, document.body.dataset.uiMode) : null;
+    const page = document.body.dataset;
+    const link = links ? links.linkFor(entry, page.uiMode, page.role) : null;
     if (!link) return null;
     const anchor = document.createElement("a");
     anchor.className = "btn btn-primary";

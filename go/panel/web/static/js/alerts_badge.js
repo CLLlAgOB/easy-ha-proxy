@@ -44,7 +44,8 @@
     if (!badge.dataset.alertsHref) badge.dataset.alertsHref = badge.getAttribute("href") || "";
     if (!badge.dataset.alertsLabel) badge.dataset.alertsLabel = badge.getAttribute("aria-label") || "";
     const links = window.EasyHaProxyAlertLinks;
-    const link = links ? links.headerLink(payload, document.body.dataset.uiMode) : null;
+    const page = document.body.dataset;
+    const link = links ? links.headerLink(payload, page.uiMode, page.role) : null;
     badge.setAttribute("href", link ? link.href : badge.dataset.alertsHref);
     badge.setAttribute("aria-label", link ? t(link.label) : t(badge.dataset.alertsLabel));
   }
