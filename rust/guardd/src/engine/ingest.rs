@@ -232,13 +232,34 @@ impl Engine {
         now: i64,
     ) -> Result<u64, String> {
         let known = self.db.manual_bans()?;
+        // HAProxy's start time, asked once per call and only when needed.
+        let mut started: Option<i64> = None;
         let mut ips: Vec<&String> = bans.keys().collect();
         ips.sort();
         for ip in ips {
             let fields = &bans[ip];
             if field_int(fields, "gpc0") > 0 && field_int(fields, "gpt0") == MANUAL_BAN_CODE {
                 let remaining = (field_int(fields, "exp") / 1000).max(0);
-                self.db.note_manual_ban(ip, now, now + remaining)?;
+                self.manual_seen.insert(ip.clone(), now);
+                // Written when new, when HAProxy's expiry moved it later, and
+                // every few minutes; not every cycle for every held ban.
+                // Also when HAProxy (re)started after the stored time while the
+                // ban was kept (peers carry it over a reload): if guardd then
+                // died before writing, the next start would take a ban removed
+                // since for one lost in that restart and put it back.
+                let write = match known.get(ip) {
+                    None => true,
+                    Some(r) => {
+                        now - r.seen_at >= MANUAL_SEEN_WRITE_SECONDS
+                            || (r.reasserted == 0
+                                && now + remaining > r.expires_at + MANUAL_BAN_REPLACED_MARGIN)
+                            || *started.get_or_insert_with(|| self.enforcer.started_at())
+                                > r.seen_at
+                    }
+                };
+                if write {
+                    self.db.note_manual_ban(ip, now, now + remaining)?;
+                }
                 if !known.contains_key(ip) {
                     self.db.record_decision(
                         ip,
@@ -257,9 +278,12 @@ impl Engine {
             }
         }
         let records = self.db.manual_bans()?;
-        let mut started: Option<i64> = None;
         let mut restored = 0;
-        for (ip, record) in records {
+        self.manual_seen.retain(|ip, _| records.contains_key(ip));
+        for (ip, mut record) in records {
+            if let Some(seen) = self.manual_seen.get(&ip) {
+                record.seen_at = record.seen_at.max(*seen);
+            }
             let empty = HashMap::new();
             let entry = bans.get(&ip).unwrap_or(&empty);
             let held = field_int(entry, "gpc0") > 0;
@@ -271,6 +295,7 @@ impl Engine {
                         .map_err(|e| e.to_string())?;
                 }
                 self.db.forget_manual_ban(&ip)?;
+                self.manual_seen.remove(&ip);
                 // The hand ban is over: its findings count again.
                 self.sink.queue.mark(&ip, false);
                 continue;
@@ -671,9 +696,10 @@ impl Engine {
         }
         // Written even when security.db failed: the cursor has moved past
         // these lines, and rows kept for a flush that never came piled up in
-        // memory for as long as the database kept failing.
+        // memory for as long as the database kept failing. Batched: written
+        // once the oldest waited half a minute (see REQUEST_FLUSH_SECONDS).
         if let Some(store) = &requests {
-            store.flush(now);
+            store.flush_due(now);
         }
         match failure {
             Some(e) => Err(e),

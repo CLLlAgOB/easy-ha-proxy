@@ -439,3 +439,37 @@ fn sweep_runs_forced_from_the_start_then_periodically() {
         "a mode or list change: from the start again"
     );
 }
+
+// A held manual ban is noted in the database when new and then every
+// MANUAL_SEEN_WRITE_SECONDS, not every cycle; the engine keeps the exact
+// time and writes it at shutdown.
+#[test]
+fn held_manual_bans_are_written_every_few_minutes() {
+    let shared = test_shared();
+    let mut e = shared.engine();
+    let ip = "203.0.113.50".to_string();
+    let mut fields = HashMap::new();
+    fields.insert("gpc0".to_string(), "1".to_string());
+    fields.insert("gpt0".to_string(), MANUAL_BAN_CODE.to_string());
+    fields.insert("exp".to_string(), "86400000".to_string());
+    let bans: HashMap<String, HashMap<String, String>> = [(ip.clone(), fields)].into();
+    let seen = |e: &Engine| e.db.manual_bans().unwrap()[&ip].seen_at;
+    let t = 1_000_000;
+    e.keep_manual_bans(&bans, t).unwrap();
+    assert_eq!(seen(&e), t);
+    e.keep_manual_bans(&bans, t + 10).unwrap();
+    e.keep_manual_bans(&bans, t + 20).unwrap();
+    assert_eq!(seen(&e), t, "written every cycle");
+    assert_eq!(e.manual_seen[&ip], t + 20);
+    e.keep_manual_bans(&bans, t + MANUAL_SEEN_WRITE_SECONDS)
+        .unwrap();
+    assert_eq!(seen(&e), t + MANUAL_SEEN_WRITE_SECONDS);
+    e.keep_manual_bans(&bans, t + MANUAL_SEEN_WRITE_SECONDS + 10)
+        .unwrap();
+    e.stop();
+    assert_eq!(
+        seen(&e),
+        t + MANUAL_SEEN_WRITE_SECONDS + 10,
+        "not written at shutdown"
+    );
+}

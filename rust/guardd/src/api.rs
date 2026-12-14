@@ -788,6 +788,7 @@ fn set_request_log(s: &Shared, enabled: bool) -> Result<Value, String> {
         eprintln!("[WARNING] easy-ha-proxy-guardd: Request log enabled from the web interface");
     } else if !enabled {
         if let Some(store) = slot.take() {
+            store.stop_maintenance();
             store.flush(utc_now());
             eprintln!(
                 "[WARNING] easy-ha-proxy-guardd: Request log disabled from the web interface"

@@ -404,7 +404,7 @@
       if (Number.isFinite(Number(entry.duration_ms))) {
         timing.title = `${t("The whole request")}: ${ms(entry.duration_ms)}`;
       }
-      const id = cell(tr, entry.request_id ? String(entry.request_id).slice(0, 8) : "—", "rq-path");
+      const id = cell(tr, entry.request_id ? String(entry.request_id).slice(-8) : "—", "rq-path");
       if (entry.request_id) id.title = entry.request_id;
       body.appendChild(tr);
     });

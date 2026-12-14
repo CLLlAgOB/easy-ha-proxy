@@ -871,9 +871,11 @@ impl Shared {
         // A sign-in is kept as long as events (the legacy policy's "has
         // authenticated before"), and never less than the u02 trust window.
         let sign_in_cutoff = cutoff.min(now - TRUST_AFTER_SIGN_IN_SECONDS);
-        let mut deleted = self
-            .db
-            .apply_retention(cutoff, ban_cutoff, sign_in_cutoff)?;
+        // Cooldowns last 6 h at most; a day of them is plenty.
+        let cooldown_cutoff = cutoff.max(now - crate::secdb::COOLDOWN_KEEP_SECONDS);
+        let mut deleted =
+            self.db
+                .apply_retention(cutoff, ban_cutoff, sign_in_cutoff, cooldown_cutoff)?;
         deleted.insert(
             "rate_warnings".into(),
             self.db.prune_rate_warnings(

@@ -185,7 +185,10 @@ defaults
     # One identifier per request, generated here and nowhere else. It goes into
     # the log, upstream to the application, and back to the client, so a user
     # can quote a single string and it can be found in all three places.
-    unique-id-format "%[uuid()]"
+    # UUID-shaped, but its first 8 hex digits are the Unix time: new IDs sort
+    # after old ones, so guardd's request-log index on them only appends
+    # instead of rewriting a random page for every request.
+    unique-id-format "%[date,htonl,hex,lower]%[uuid(),bytes(8)]"
     unique-id-header X-Request-ID
 {% endif %}
 

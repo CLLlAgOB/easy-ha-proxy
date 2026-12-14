@@ -23,6 +23,11 @@ use std::sync::{Mutex, MutexGuard};
 pub const SCHEMA_VERSION: i64 = 3;
 pub const MAX_PATH_LENGTH: usize = 200;
 pub const MANUAL_BAN_REPLACED_MARGIN: i64 = 120;
+/// A held manual ban's seen_at is written at most this often (the engine
+/// keeps the exact time in memory and writes it at shutdown).
+pub const MANUAL_SEEN_WRITE_SECONDS: i64 = 300;
+/// Event cooldowns are kept this long: the longest cooldown is 6 h.
+pub const COOLDOWN_KEEP_SECONDS: i64 = 86400;
 const OWN_BAN_DETAILS: [&str; 3] = ["code=40", "code=41", "code=50"];
 const SIGNATURE_EVENTS_SORTED: [&str; 3] = [
     EVENT_QUERY_INJECTION,
@@ -284,6 +289,17 @@ pub struct SecurityDatabase {
     /// The last stats() answer and when: /health is asked on every Prometheus
     /// scrape, and the counts scan the whole events table.
     stats_cache: Mutex<Option<(i64, Value)>>,
+    /// Hash of the value last written per guard_state key: a value that did
+    /// not change (the log cursor on a quiet minute, an unchanged detection
+    /// blob) is not committed again. Read and written under `conn`.
+    state_written: Mutex<HashMap<String, u64>>,
+}
+
+fn value_hash(value: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
 }
 
 /// How long a stats() answer is reused.
@@ -312,6 +328,7 @@ impl SecurityDatabase {
             conn: Mutex::new(conn),
             path: p,
             stats_cache: Mutex::new(None),
+            state_written: Mutex::new(HashMap::new()),
         };
         db.migrate()?;
         Ok(db)
@@ -382,21 +399,29 @@ impl SecurityDatabase {
         .unwrap_or_else(|| default.to_string())
     }
 
-    pub fn set_state(&self, key: &str, value: &str) -> DbResult<()> {
-        ex(
-            &self.lock(),
-            "INSERT INTO guard_state (key, value) VALUES (?1, ?2) \
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )
-        .map(|_| ())
-        .map_err(e)
+    fn written(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+        self.state_written.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub fn set_state(&self, key: &str, value: &str) -> DbResult<()> {
+        self.set_states(&[(key.to_string(), value.to_string())])
+    }
+
+    /// Write the values that changed since they were last written, in one
+    /// transaction.
     pub fn set_states(&self, values: &[(String, String)]) -> DbResult<()> {
         let mut conn = self.lock();
+        let mut written = self.written();
+        let changed: Vec<(&String, &String, u64)> = values
+            .iter()
+            .map(|(k, v)| (k, v, value_hash(v)))
+            .filter(|(k, _, h)| written.get(*k) != Some(h))
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
         let tx = conn.transaction().map_err(e)?;
-        for (k, v) in values {
+        for (k, v, _) in &changed {
             ex(
                 &tx,
                 "INSERT INTO guard_state (key, value) VALUES (?1, ?2) \
@@ -405,7 +430,11 @@ impl SecurityDatabase {
             )
             .map_err(e)?;
         }
-        tx.commit().map_err(e)
+        tx.commit().map_err(e)?;
+        for (k, _, h) in changed {
+            written.insert(k.clone(), h);
+        }
+        Ok(())
     }
 
     pub fn observe_ip(&self, ip: &str, ts: i64, verdict: &Verdict) -> DbResult<()> {
@@ -472,8 +501,9 @@ impl SecurityDatabase {
         for ip in ips {
             updated += ex(
                 &tx,
-                "UPDATE ip_state SET authenticated_at = ?1 WHERE ip = ?2",
-                params![ts, ip],
+                "UPDATE ip_state SET authenticated_at = ?1 \
+                 WHERE ip = ?2 AND authenticated_at <= ?1 - ?3",
+                params![ts, ip, SIGN_IN_REFRESH_SECONDS],
             )
             .map_err(e)?;
             // Kept for every signed-in address; rewritten at most hourly.
@@ -1206,6 +1236,7 @@ impl SecurityDatabase {
         events_before: i64,
         bans_before: i64,
         sign_ins_before: i64,
+        cooldowns_before: i64,
     ) -> DbResult<BTreeMap<String, i64>> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
@@ -1224,7 +1255,7 @@ impl SecurityDatabase {
         let cooldowns = ex(
             &tx,
             "DELETE FROM event_cooldowns WHERE last_ts < ?1",
-            params![events_before],
+            params![cooldowns_before],
         )
         .map_err(e)?;
         let addresses = ex(
@@ -1339,10 +1370,34 @@ impl SecurityDatabase {
         Ok(deleted as i64)
     }
 
+    /// Give free pages back to the filesystem, only when more than a tenth
+    /// of the file is free: in steady state new rows reuse them, and moving
+    /// pages from the file's tail every five minutes was write churn.
     pub fn incremental_vacuum(&self, pages: i64) {
-        let _ = self
-            .lock()
-            .execute_batch(&format!("PRAGMA incremental_vacuum({pages});"));
+        let conn = self.lock();
+        let get = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+        if get("PRAGMA freelist_count") * 10 <= get("PRAGMA page_count") {
+            return;
+        }
+        let _ = crate::reqlog::incremental_vacuum(&conn, pages);
+    }
+
+    /// Write the exact last-seen time of held manual bans (at shutdown).
+    pub fn touch_manual_bans(&self, seen: &HashMap<String, i64>) -> DbResult<()> {
+        if seen.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(e)?;
+        for (ip, at) in seen {
+            ex(
+                &tx,
+                "UPDATE manual_bans SET seen_at = ?2 WHERE ip = ?1 AND seen_at < ?2",
+                params![ip, at],
+            )
+            .map_err(e)?;
+        }
+        tx.commit().map_err(e)
     }
 
     // -- reporting --------------------------------------------------------------
@@ -1774,9 +1829,9 @@ mod tests {
         assert_eq!(db.ip_facts(&old)["authenticated_at"], json!(700));
         assert_eq!(db.signed_in_at(&old), 700);
 
-        let gone = db.apply_retention(0, 0, 2_000).unwrap();
+        let gone = db.apply_retention(0, 0, 2_000, 0).unwrap();
         assert_eq!(gone["sign_ins"], 0);
-        let gone = db.apply_retention(0, 0, 10_000).unwrap();
+        let gone = db.apply_retention(0, 0, 10_000, 0).unwrap();
         assert_eq!(gone["sign_ins"], 1);
         assert_eq!(db.signed_in_at("198.51.100.20"), 0);
     }
@@ -1864,6 +1919,78 @@ mod tests {
         assert_eq!(
             sorted_json(&json!({"b": 1, "a": {"d": 2.5, "c": 3.0}})),
             r#"{"a": {"c": 3.0, "d": 2.5}, "b": 1}"#
+        );
+    }
+
+    // A value already written is not committed again; a changed one is.
+    #[test]
+    fn unchanged_state_is_not_written_again() {
+        let db = temp_db("state-cache");
+        db.set_state("k", "v").unwrap();
+        ex(
+            &db.lock(),
+            "UPDATE guard_state SET value = 'x' WHERE key = 'k'",
+            [],
+        )
+        .unwrap();
+        db.set_state("k", "v").unwrap();
+        assert_eq!(
+            db.get_state("k", ""),
+            "x",
+            "the unchanged value was written"
+        );
+        db.set_states(&[("k".into(), "w".into()), ("j".into(), "1".into())])
+            .unwrap();
+        assert_eq!(db.get_state("k", ""), "w");
+        assert_eq!(db.get_state("j", ""), "1");
+    }
+
+    // ip_state.authenticated_at moves at most hourly, like sign_ins.
+    #[test]
+    fn sign_in_stamps_are_written_hourly() {
+        let db = temp_db("sign-in-hourly");
+        let ip = "198.51.100.20".to_string();
+        let v = Verdict {
+            excluded: false,
+            reason: String::new(),
+            source: String::new(),
+        };
+        db.observe_ip(&ip, 1_000, &v).unwrap();
+        let stamp = |db: &SecurityDatabase| -> i64 {
+            qr(
+                &db.lock(),
+                "SELECT authenticated_at FROM ip_state WHERE ip = ?1",
+                [&ip],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        db.record_authenticated(std::slice::from_ref(&ip), 10_000)
+            .unwrap();
+        assert_eq!(stamp(&db), 10_000);
+        db.record_authenticated(std::slice::from_ref(&ip), 10_600)
+            .unwrap();
+        assert_eq!(stamp(&db), 10_000);
+        db.record_authenticated(std::slice::from_ref(&ip), 10_000 + SIGN_IN_REFRESH_SECONDS)
+            .unwrap();
+        assert_eq!(stamp(&db), 10_000 + SIGN_IN_REFRESH_SECONDS);
+    }
+
+    // Cooldowns go after their own cutoff (a day), not the events' one.
+    #[test]
+    fn cooldowns_have_their_own_cutoff() {
+        let db = temp_db("cooldown-cutoff");
+        assert!(db.cooldown_passed("old", 1_000, 60).unwrap());
+        assert!(db.cooldown_passed("new", 90_000, 60).unwrap());
+        let gone = db.apply_retention(0, 0, 0, 50_000).unwrap();
+        assert_eq!(gone["cooldowns"], 1);
+        assert!(
+            db.cooldown_passed("old", 1_010, 60).unwrap(),
+            "the old one was kept"
+        );
+        assert!(
+            !db.cooldown_passed("new", 90_010, 60).unwrap(),
+            "the new one was dropped"
         );
     }
 }

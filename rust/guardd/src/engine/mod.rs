@@ -31,7 +31,9 @@ use crate::runtime::{
     list_tables, parse_table, read_table, runtime_command, GuardConfig, RuntimeError,
 };
 use crate::scoring::{enforceable, score_events, ExclusionModel, ScoreContribution, ScoringPolicy};
-use crate::secdb::{Decision, NewEvent, SecurityDatabase};
+use crate::secdb::{
+    Decision, NewEvent, SecurityDatabase, MANUAL_BAN_REPLACED_MARGIN, MANUAL_SEEN_WRITE_SECONDS,
+};
 use crate::shield::{shield_entries, PathShield, SHIELD_ENABLED_KEY};
 use crate::signatures::{is_asset, SignatureEngine};
 use crate::tracking::{IpActivity, IpMemory, LogCursor, SubnetCorrelator};
@@ -375,6 +377,9 @@ pub struct Engine {
     /// The queue's overflow count the last sweep saw: a rise means marks were
     /// dropped, and only a full sweep reaches those addresses.
     sweep_overflow_seen: u64,
+    /// When each held manual ban was last seen in tbl_ban, exactly; the
+    /// database copy is written at most every MANUAL_SEEN_WRITE_SECONDS.
+    pub manual_seen: HashMap<String, i64>,
     pub fast_enforcements: u64,
     pub running: Arc<AtomicBool>,
     pub lag_bytes: Arc<AtomicU64>,
@@ -553,6 +558,7 @@ impl Engine {
             sweep_forced: true,
             sweep_forced_running: false,
             sweep_overflow_seen: 0,
+            manual_seen: HashMap::new(),
             enforcement_checked: 0,
             fast_enforcements: 0,
             running: Arc::new(AtomicBool::new(false)),
@@ -616,6 +622,11 @@ impl Engine {
             "log_cursor",
             &crate::secdb::python_json(&cursor_state(&self.cursor)),
         );
+        if let Err(e) = self.db.touch_manual_bans(&self.manual_seen) {
+            log_warn(&format!(
+                "Could not save when the manual bans were seen: {e}"
+            ));
+        }
     }
 }
 

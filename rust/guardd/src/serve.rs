@@ -142,6 +142,32 @@ pub fn run(paths: Paths) -> ExitCode {
         let s = shared.clone();
         std::thread::spawn(move || engine::run(s))
     };
+    // Request-log maintenance (retention, budget, free-space pause) once a
+    // minute on its own thread: under the engine lock its deletes held up
+    // log reading and enforcement. Every half second it also writes queued
+    // rows that are due: the collector only does so when it read lines, and
+    // the last rows before a quiet spell must not wait for the next one.
+    let maintenance = {
+        let requests = shared.requests.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut ticks = 100u32; // the first pass ten seconds after start
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(500));
+                let store = requests.read().unwrap_or_else(|p| p.into_inner()).clone();
+                let Some(store) = store else {
+                    continue;
+                };
+                let now = utc_now_f() as i64;
+                store.flush_due(now);
+                ticks += 1;
+                if ticks >= 120 {
+                    ticks = 0;
+                    store.maintain(now);
+                }
+            }
+        })
+    };
     #[cfg(unix)]
     let served = guardd_core::api::serve(&paths.socket, shared.clone());
     #[cfg(not(unix))]
@@ -149,15 +175,22 @@ pub fn run(paths: Paths) -> ExitCode {
     stop.store(true, Ordering::SeqCst);
     let _ = signal_watcher.join();
     let collected = collector.join();
-    shared.engine().stop();
-    if let Some(store) = shared
+    // State first, then wait for maintenance: a long pass (the budget just
+    // lowered) must not keep the cursor and the queued rows unsaved until
+    // systemd's stop timeout kills guardd.
+    let store = shared
         .requests
         .read()
         .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-    {
+        .clone();
+    if let Some(store) = &store {
+        store.stop_maintenance();
+    }
+    shared.engine().stop();
+    if let Some(store) = &store {
         store.flush(utc_now_f() as i64);
     }
+    let _ = maintenance.join();
     eprintln!("[INFO] easy-ha-proxy-guardd: Received signal; shutting down");
     match served {
         Ok(()) if collected.is_ok() => ExitCode::SUCCESS,

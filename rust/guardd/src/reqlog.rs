@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,25 @@ pub const REQUEST_SEARCHES_AT_ONCE: usize = 2;
 pub const REQUEST_INDEXED_ROWS: i64 = 5000;
 pub const REQUEST_SUMMARY_SECONDS: f64 = 3.0;
 pub const REQUEST_SUMMARY_TOP: usize = 10;
+/// Queued rows are written once the oldest has waited this long, or once
+/// this many are queued: one commit per half minute, not per cycle or per
+/// second, is what keeps the store's flash writes down. A search writes the
+/// queue first, so it never misses them. The price: if guardd dies without
+/// stopping (power cut, SIGKILL), up to this much of the request log is lost
+/// and not read again, since the log cursor is saved every cycle. Bans and
+/// events in security.db are still written in the cycle that found them.
+pub const REQUEST_FLUSH_SECONDS: i64 = 30;
+pub const REQUEST_FLUSH_ROWS: usize = 2000;
+/// Past this many queued rows the collector waits for the writer (a
+/// maintenance step) instead of letting the queue grow further.
+pub const REQUEST_PENDING_MAX: usize = 50_000;
+/// Rows deleted per statement by maintenance, which lets go of the writer
+/// between steps so the collector's write never waits long.
+const DELETE_STEP: i64 = 5000;
+/// An agent's last_ts is rewritten only when it moved this far.
+const AGENT_STAMP_SECONDS: i64 = 3600;
+/// The WAL is cut back to this size after a checkpoint.
+const WAL_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
 const SUMMARY_BARS: i64 = 72;
 const SUMMARY_STEPS: [i64; 12] = [
     60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400,
@@ -57,7 +76,6 @@ const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS ix_requests_ts ON requests(ts)",
     "CREATE INDEX IF NOT EXISTS ix_requests_rid ON requests(request_id)",
     "CREATE INDEX IF NOT EXISTS ix_requests_client ON requests(client, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_requests_status ON requests(status, ts)",
     "CREATE TABLE IF NOT EXISTS agents (
         id      INTEGER PRIMARY KEY,
         agent   TEXT    NOT NULL UNIQUE,
@@ -443,17 +461,21 @@ impl RequestSummary {
 pub struct RequestLog {
     pub path: PathBuf,
     conn: Mutex<Connection>,
+    /// Agent text -> (id, last_ts written); locked only under `conn`.
+    agents: Mutex<HashMap<String, (i64, i64)>>,
     state: Mutex<LogState>,
     searching: AtomicUsize,
+    /// Set at shutdown: a maintenance pass stops between steps.
+    stopping: AtomicBool,
     pub config: GuardConfig,
 }
 
 struct LogState {
     pending: Vec<PendingRow>,
-    agents: HashMap<String, i64>,
+    /// When the oldest queued row was queued (0: nothing queued).
+    queued_at: i64,
     paused: bool,
     pause_reason: String,
-    last_maintenance: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -477,6 +499,15 @@ struct PendingRow {
     ban_reason: String,
     authenticated_user: String,
     agent: String,
+}
+
+/// A store dropped with rows still queued (switched off while the collector
+/// was adding a cycle's rows to it) writes them on the way out.
+impl Drop for RequestLog {
+    fn drop(&mut self) {
+        let conn = self.conn();
+        self.write_queued(conn);
+    }
 }
 
 struct SearchSlot<'a>(&'a AtomicUsize);
@@ -507,9 +538,14 @@ impl RequestLog {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
         )
         .map_err(e)?;
+        conn.execute_batch(&format!("PRAGMA journal_size_limit={WAL_LIMIT_BYTES};"))
+            .map_err(e)?;
         for stmt in SCHEMA {
             conn.execute(stmt, []).map_err(e)?;
         }
+        // No query used it; every insert paid for it.
+        conn.execute_batch("DROP INDEX IF EXISTS ix_requests_status;")
+            .map_err(e)?;
         let found: Option<i64> = conn
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
             .optional()
@@ -554,14 +590,15 @@ impl RequestLog {
         Ok(Self {
             path: p,
             conn: Mutex::new(conn),
+            agents: Mutex::new(HashMap::new()),
             state: Mutex::new(LogState {
                 pending: Vec::new(),
-                agents: HashMap::new(),
+                queued_at: 0,
                 paused: false,
                 pause_reason: String::new(),
-                last_maintenance: 0,
             }),
             searching: AtomicUsize::new(0),
+            stopping: AtomicBool::new(false),
             config: config.clone(),
         })
     }
@@ -574,7 +611,11 @@ impl RequestLog {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Queue one record; written once per cycle.
+    fn agents(&self) -> MutexGuard<'_, HashMap<String, (i64, i64)>> {
+        self.agents.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Queue one record; written by `flush_due` within REQUEST_FLUSH_SECONDS.
     pub fn add(&self, record: &ParsedRequest, ts: Option<f64>) {
         let (backend, server) = match record.backend.split_once('/') {
             Some((b, s)) => (b, s),
@@ -618,32 +659,70 @@ impl RequestLog {
             authenticated_user: record.authenticated_user.clone(),
             agent: truncate(&record.user_agent, MAX_USER_AGENT_LENGTH),
         };
-        self.state().pending.push(row);
+        let mut state = self.state();
+        if state.pending.is_empty() {
+            state.queued_at = utc_now();
+        }
+        state.pending.push(row);
     }
 
-    /// Write the queued records, then keep the store inside its budget.
-    pub fn flush(&self, now: i64) -> usize {
-        let mut state = self.state();
-        let pending = std::mem::take(&mut state.pending);
-        let mut written = 0;
-        if !pending.is_empty() && !state.paused {
-            let outcome = {
-                let mut conn = self.conn();
-                write_batch(&mut conn, &pending, &mut state.agents)
-            };
-            match outcome {
-                Ok(n) => written = n,
-                Err(err) => {
-                    eprintln!("request log write failed: {err}");
-                    state.agents.clear();
-                }
+    /// Write every queued record now: at shutdown, when the log is switched
+    /// off, and before a search.
+    pub fn flush(&self, _now: i64) -> usize {
+        let conn = self.conn();
+        self.write_queued(conn)
+    }
+
+    /// Write the queued records once they are due (the oldest waited
+    /// REQUEST_FLUSH_SECONDS or REQUEST_FLUSH_ROWS are queued). The collector
+    /// calls this every cycle: while maintenance holds the writer it moves on
+    /// and tries again next cycle, unless the queue is at its limit.
+    pub fn flush_due(&self, now: i64) -> usize {
+        let (due, full) = {
+            let state = self.state();
+            let n = state.pending.len();
+            (
+                n > 0
+                    && (n >= REQUEST_FLUSH_ROWS
+                        || now - state.queued_at >= REQUEST_FLUSH_SECONDS
+                        // The clock stepped back: do not wait for it.
+                        || now < state.queued_at),
+                n >= REQUEST_PENDING_MAX,
+            )
+        };
+        if !due {
+            return 0;
+        }
+        let conn = if full {
+            self.conn()
+        } else {
+            match self.conn.try_lock() {
+                Ok(c) => c,
+                Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return 0,
+            }
+        };
+        self.write_queued(conn)
+    }
+
+    fn write_queued(&self, mut conn: MutexGuard<'_, Connection>) -> usize {
+        let (pending, paused) = {
+            let mut state = self.state();
+            state.queued_at = 0;
+            (std::mem::take(&mut state.pending), state.paused)
+        };
+        if pending.is_empty() || paused {
+            return 0;
+        }
+        let mut agents = self.agents();
+        match write_batch(&mut conn, &pending, &mut agents) {
+            Ok(n) => n,
+            Err(err) => {
+                eprintln!("request log write failed: {err}");
+                agents.clear();
+                0
             }
         }
-        if now - state.last_maintenance >= 60 {
-            state.last_maintenance = now;
-            self.maintain(now, &mut state);
-        }
-        written
     }
 
     fn size(&self) -> u64 {
@@ -662,65 +741,175 @@ impl RequestLog {
             .sum()
     }
 
-    /// The files' size once the WAL has been folded back and cut, where no
-    /// reader holds it.
-    fn checkpointed_size(&self) -> u64 {
-        {
-            let conn = self.conn();
-            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    /// (pages in use, free pages, page size) of the database file. The pages
+    /// in use are the store's real size: free pages are filled again by new
+    /// rows, and the WAL is bounded by journal_size_limit. Measuring the
+    /// files instead needed a TRUNCATE checkpoint and a vacuum every minute.
+    fn pages(conn: &Connection) -> (i64, i64, i64) {
+        let get = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+        let total = get("PRAGMA page_count");
+        let free = get("PRAGMA freelist_count");
+        (total - free, free, get("PRAGMA page_size").max(512))
+    }
+
+    /// Delete with `sql` (it binds ?1 = bound and ?2 = step) a step at a
+    /// time, letting go of the writer between steps, while `more` says so.
+    fn delete_steps(
+        &self,
+        sql: &str,
+        bound: i64,
+        step: i64,
+        mut more: impl FnMut(&Connection) -> bool,
+    ) {
+        for _ in 0..2000 {
+            if self.stopping() {
+                return;
+            }
+            {
+                let conn = self.conn();
+                if !more(&conn) {
+                    return;
+                }
+                match conn.execute(sql, params![bound, step]) {
+                    Ok(n) if n > 0 => {}
+                    Ok(_) => return,
+                    Err(err) => {
+                        eprintln!("request log maintenance failed: {err}");
+                        return;
+                    }
+                }
+            }
+            if !self.between_steps() {
+                return;
+            }
         }
-        self.size()
+    }
+
+    /// Between two maintenance steps: write the collector's queue if it is
+    /// due (its own try_lock would keep losing to the next step) and give a
+    /// waiting search the writer. False once guardd is stopping.
+    fn between_steps(&self) -> bool {
+        self.flush_due(utc_now());
+        std::thread::sleep(Duration::from_millis(2));
+        !self.stopping()
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Stop a running maintenance pass at its next step, for good: at
+    /// shutdown, and when the log is switched off.
+    pub fn stop_maintenance(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    fn used_bytes(&self) -> u64 {
+        let (used, _, page) = Self::pages(&self.conn());
+        u64::try_from(used.saturating_mul(page)).unwrap_or(0)
     }
 
     fn free_bytes(&self) -> u64 {
         free_bytes(self.path.parent().unwrap_or(Path::new("/")))
     }
 
-    fn maintain(&self, now: i64, state: &mut LogState) {
+    /// Keep the store inside its retention and size budget, and pause it
+    /// when the disk runs low. Runs on its own thread once a minute, never
+    /// under the engine lock.
+    pub fn maintain(&self, now: i64) {
         let cutoff = now - self.config.request_log_retention_days * 86400;
-        {
-            let conn = self.conn();
-            let _ = conn.execute("DELETE FROM requests WHERE ts < ?1", params![cutoff]);
+        self.delete_steps(
+            "DELETE FROM requests WHERE id IN \
+             (SELECT id FROM requests INDEXED BY ix_requests_ts WHERE ts < ?1 LIMIT ?2)",
+            cutoff,
+            DELETE_STEP,
+            |_| true,
+        );
+        // Over the budget: the oldest rows go until a tenth is spare, so the
+        // next minutes' rows fit before it is reached again.
+        let max = i64::try_from(self.config.request_log_max_bytes).unwrap_or(i64::MAX);
+        let over = |conn: &Connection| {
+            let (used, _, page) = Self::pages(conn);
+            used.saturating_mul(page) > max
+        };
+        if self.stopping() {
+            return;
         }
-        // The budget counts the -wal file too, and SQLite keeps that file at
-        // its largest size until a TRUNCATE checkpoint. Measured without one,
-        // a WAL that a long search held open looked like a store over budget,
-        // and every pass deleted eight tenths in turn without the files
-        // shrinking. Measure after a checkpoint, and stop once deleting no
-        // longer makes the files smaller.
-        let mut size = self.checkpointed_size();
-        for _ in 0..8 {
-            if size <= self.config.request_log_max_bytes {
-                break;
+        if over(&self.conn()) {
+            let target = max / 10 * 9;
+            // A fiftieth of the rows per step, so a small store does not lose
+            // a quarter in one go.
+            let span: i64 = self
+                .conn()
+                .query_row("SELECT MAX(id) - MIN(id) FROM requests", [], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            self.delete_steps(
+                "DELETE FROM requests WHERE id IN \
+                 (SELECT id FROM requests WHERE id > ?1 ORDER BY id LIMIT ?2)",
+                0,
+                (span / 50).clamp(100, DELETE_STEP),
+                |conn| {
+                    let (used, _, page) = Self::pages(conn);
+                    used.saturating_mul(page) > target
+                },
+            );
+        }
+        // Give space back when much of the file is free, or when the file
+        // is bigger than the budget (it was lowered); in steady state new
+        // rows reuse the free pages.
+        for _ in 0..64 {
+            if self.stopping() {
+                return;
             }
             {
                 let conn = self.conn();
-                let _ = conn.execute(
-                    "DELETE FROM requests WHERE id IN (SELECT id FROM requests ORDER BY id LIMIT \
-                     (SELECT MAX(1, COUNT(*) / 10) FROM requests))",
-                    [],
-                );
-                let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
+                let (used, free, page) = Self::pages(&conn);
+                let file_over = (used + free).saturating_mul(page) > max;
+                if free == 0 || (free * 4 <= used + free && !file_over) {
+                    break;
+                }
+                if let Err(err) = incremental_vacuum(&conn, 2048) {
+                    eprintln!("request log vacuum failed: {err}");
+                    break;
+                }
+                if Self::pages(&conn).1 >= free {
+                    break;
+                }
             }
-            let after = self.checkpointed_size();
-            if after >= size {
-                break;
+            if !self.between_steps() {
+                return;
             }
-            size = after;
         }
         {
             let conn = self.conn();
-            if let Ok(gone) = conn.execute(
-                "DELETE FROM agents WHERE last_ts < (SELECT ts FROM requests ORDER BY id LIMIT 1)",
-                [],
-            ) {
-                if gone > 0 {
-                    state.agents.clear();
+            // last_ts is written at most hourly: an agent is gone only when
+            // its last use is older than the oldest row by more than that.
+            let oldest: Option<i64> = conn
+                .query_row("SELECT ts FROM requests ORDER BY id LIMIT 1", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .unwrap_or(None);
+            if let Some(oldest) = oldest {
+                let bound = oldest - AGENT_STAMP_SECONDS;
+                match conn.execute("DELETE FROM agents WHERE last_ts < ?1", params![bound]) {
+                    // Only the deleted ones leave the cache: clearing it all
+                    // made the next batch rewrite every agent's stamp.
+                    Ok(gone) if gone > 0 => {
+                        self.agents().retain(|_, (_, written)| *written >= bound);
+                    }
+                    Ok(_) => {}
+                    Err(err) => eprintln!("request log maintenance failed: {err}"),
                 }
             }
         }
         let free = self.free_bytes();
         let reserve = self.config.request_log_reserved_free_bytes;
+        let mut state = self.state();
         if free != 0 && free < reserve {
             if !state.paused {
                 state.paused = true;
@@ -779,8 +968,9 @@ impl RequestLog {
         let (since, until) = (query.since as i64, query.until as i64);
         let limit = limit.clamp(1, 500);
         let before = before.clamp(0, 1i64 << 62);
-        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
         let _slot = self.acquire()?;
+        self.flush(utc_now());
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
         let mut conn = self.reader()?;
         let index = if !query.request_id.is_empty() {
             "ix_requests_rid"
@@ -828,8 +1018,9 @@ impl RequestLog {
     pub fn summary(&self, query: &RequestQuery, seconds: f64) -> Result<Value, String> {
         let (clauses, parameters) = query.clauses();
         let where_ = where_clause(&clauses);
-        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
         let _slot = self.acquire()?;
+        self.flush(utc_now());
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.0));
         let conn = self.reader()?;
         let (low, high) = id_bounds(&conn, query.since as i64, query.until as i64)?;
         let oldest = if high >= low { ts_at(&conn, low) } else { 0 };
@@ -954,7 +1145,10 @@ impl RequestLog {
             "rows": rows,
             "oldest_ts": oldest.map(|o| o.1).unwrap_or(0),
             "newest_ts": newest.map(|n| n.1).unwrap_or(0),
-            "database_bytes": self.size(),
+            // What the budget counts (pages in use); the files also hold free
+            // pages and the WAL.
+            "database_bytes": self.used_bytes(),
+            "file_bytes": self.size(),
             "max_bytes": self.config.request_log_max_bytes,
             "retention_days": self.config.request_log_retention_days,
             "free_bytes": self.free_bytes(),
@@ -967,7 +1161,7 @@ impl RequestLog {
 fn write_batch(
     conn: &mut Connection,
     pending: &[PendingRow],
-    agents: &mut HashMap<String, i64>,
+    agents: &mut HashMap<String, (i64, i64)>,
 ) -> Result<usize, String> {
     let tx = conn.transaction().map_err(e)?;
     // Each agent of the batch once, in the order it first appears (new ids
@@ -1006,26 +1200,34 @@ fn write_batch(
             .map_err(e)?;
         }
         for (agent, _) in &unknown {
-            if let Some(id) = tx
+            // With the stamp it has, so a cache cleared or just started does
+            // not rewrite every agent it meets again.
+            if let Some(found) = tx
                 .query_row(
-                    "SELECT id FROM agents WHERE agent = ?1",
+                    "SELECT id, last_ts FROM agents WHERE agent = ?1",
                     params![agent],
-                    |r| r.get::<_, i64>(0),
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                 )
                 .optional()
                 .map_err(e)?
             {
-                agents.insert(agent.clone(), id);
+                agents.insert(agent.clone(), found);
             }
         }
     }
+    // last_ts only grows, so rewriting it every batch rewrote the row's page
+    // every batch: an hour's precision is enough to know an agent is in use.
     for (agent, stamp) in &newest {
-        if let Some(id) = agents.get(agent) {
+        if let Some((id, written)) = agents.get_mut(agent) {
+            if *stamp - *written < AGENT_STAMP_SECONDS {
+                continue;
+            }
             tx.execute(
                 "UPDATE agents SET last_ts = ?1 WHERE id = ?2 AND last_ts < ?1",
-                params![stamp, id],
+                params![stamp, *id],
             )
             .map_err(e)?;
+            *written = *stamp;
         }
     }
     {
@@ -1040,7 +1242,7 @@ fn write_batch(
             let agent_id = if r.agent.is_empty() {
                 0
             } else {
-                agents.get(&r.agent).copied().unwrap_or(0)
+                agents.get(&r.agent).map_or(0, |a| a.0)
             };
             stmt.execute(params![
                 r.ts,
@@ -1068,6 +1270,15 @@ fn write_batch(
     }
     tx.commit().map_err(e)?;
     Ok(pending.len())
+}
+
+/// Free up to `pages` pages. The pragma frees one page per result row, so it
+/// is stepped to the end: run once (as execute_batch does) it frees one.
+pub(crate) fn incremental_vacuum(conn: &Connection, pages: i64) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+    let mut rows = stmt.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
 }
 
 /// Version 1 stored HAProxy's %t (local wall clock read as UTC); move every
@@ -1542,48 +1753,209 @@ mod tests {
         }
     }
 
-    // A search held the WAL open, so deleting rows could not make the files
-    // smaller; maintenance went on deleting a tenth per round, eight rounds a
-    // minute, while the store was not over its budget at all.
-    #[test]
-    fn maintenance_stops_when_deleting_does_not_shrink_the_files() {
-        let dir = std::env::temp_dir().join(format!("guardd-reqlog-wal-{}", std::process::id()));
+    fn temp_store(tag: &str, cfg: &GuardConfig) -> (PathBuf, RequestLog) {
+        let dir = std::env::temp_dir().join(format!("guardd-reqlog-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("requests.db");
+        let log = RequestLog::open(dir.join("requests.db"), cfg).unwrap();
+        (dir, log)
+    }
+
+    fn rows(log: &RequestLog) -> i64 {
+        log.conn()
+            .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    // Rows wait in memory until the oldest is REQUEST_FLUSH_SECONDS old or
+    // REQUEST_FLUSH_ROWS are queued; a search writes them first.
+    #[test]
+    fn rows_are_written_in_batches() {
+        let (dir, log) = temp_store("batch", &GuardConfig::default());
+        let now = utc_now();
+        log.add(&sample_request("a"), Some(1000.0));
+        assert_eq!(log.flush_due(now), 0, "written at once");
+        assert_eq!(log.flush_due(now + REQUEST_FLUSH_SECONDS - 1), 0);
+        assert_eq!(log.flush_due(now + REQUEST_FLUSH_SECONDS + 1), 1);
+        assert_eq!(rows(&log), 1);
+
+        for i in 0..REQUEST_FLUSH_ROWS {
+            log.add(&sample_request(&format!("b{i}")), Some(2000.0));
+        }
+        assert_eq!(
+            log.flush_due(utc_now()),
+            REQUEST_FLUSH_ROWS,
+            "a full batch waits"
+        );
+
+        log.add(&sample_request("wanted"), Some(3000.0));
+        let query = RequestQuery {
+            request_id: "wanted".into(),
+            ..Default::default()
+        };
+        let found = log.search(&query, 0, false, 10, 3.0).unwrap();
+        assert_eq!(
+            found["requests"].as_array().unwrap().len(),
+            1,
+            "a search missed the queue"
+        );
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The budget counts the pages in use: a search holding the WAL open does
+    // not make the store look bigger (it once made maintenance delete a tenth
+    // per round, eight rounds a minute), and an over-budget store loses its
+    // oldest rows until a tenth of the budget is spare, not more.
+    #[test]
+    fn maintenance_keeps_the_store_inside_its_budget() {
         let cfg = GuardConfig::default();
-        let log = RequestLog::open(&path, &cfg).unwrap();
-        for i in 0..2000 {
+        let (dir, log) = temp_store("budget", &cfg);
+        for i in 0..20000 {
             log.add(
                 &sample_request(&format!("r{i}")),
                 Some(1000.0 + f64::from(i)),
             );
         }
-        assert_eq!(log.flush(4000), 2000);
+        assert_eq!(log.flush(0), 20000);
+        let (used, _, page) = RequestLog::pages(&log.conn());
+        let path = log.path.clone();
+        drop(log);
 
         let reader = Connection::open(&path).unwrap();
         let held = reader.unchecked_transaction().unwrap();
         let seen: i64 = held
             .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(seen, 2000);
+        assert_eq!(seen, 20000);
+
+        let mut roomy = cfg.clone();
+        roomy.request_log_max_bytes = (used * page) as u64 + 4096;
+        let log = RequestLog::open(&path, &roomy).unwrap();
+        log.maintain(25000);
+        assert_eq!(rows(&log), 20000, "deleted inside the budget");
+        drop(log);
 
         let mut tight = cfg.clone();
-        tight.request_log_max_bytes = 1;
-        let squeezed = RequestLog::open(&path, &tight).unwrap();
-        {
-            let mut state = squeezed.state();
-            squeezed.maintain(4000, &mut state);
-        }
-        let left: i64 = squeezed
+        tight.request_log_max_bytes = (used * page / 2) as u64;
+        let log = RequestLog::open(&path, &tight).unwrap();
+        log.maintain(25000);
+        let (after, _, _) = RequestLog::pages(&log.conn());
+        assert!(after * page <= used * page / 2, "still over the budget");
+        let left = rows(&log);
+        assert!((7000..10000).contains(&left), "{left} rows left of 20000");
+        let oldest: i64 = log
             .conn()
-            .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
+            .query_row("SELECT MIN(ts) FROM requests", [], |r| r.get(0))
             .unwrap();
-        assert!(
-            left >= 1800,
-            "maintenance deleted {} of 2000 rows",
-            2000 - left
-        );
+        assert!(oldest > 1000 + 20000 - left - 1, "not the oldest rows went");
         drop(held);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Retention removes rows by age, in steps, through the ts index.
+    #[test]
+    fn maintenance_drops_rows_past_retention() {
+        let cfg = GuardConfig::default();
+        let (dir, log) = temp_store("retention", &cfg);
+        let now = 100 * 86400;
+        let days = cfg.request_log_retention_days;
+        for i in 0..12000 {
+            let age = if i < 7000 { days * 86400 + 10 } else { 60 };
+            log.add(&sample_request(&format!("r{i}")), Some((now - age) as f64));
+        }
+        log.flush(now);
+        let (used, free, _) = RequestLog::pages(&log.conn());
+        assert!(free * 10 < used + free, "free pages before the test");
+        log.maintain(now);
+        assert_eq!(rows(&log), 5000);
+        // More than half the file was freed: it is given back (the vacuum
+        // pragma frees one page per step, so it has to be run to the end).
+        let (used_after, free_after, _) = RequestLog::pages(&log.conn());
+        assert!(
+            free_after * 4 <= used_after + free_after && used_after + free_after < used + free,
+            "file kept {free_after} free pages of {}",
+            used_after + free_after
+        );
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_unused_status_index_is_dropped() {
+        let (dir, log) = temp_store("index", &GuardConfig::default());
+        log.conn()
+            .execute_batch("CREATE INDEX ix_requests_status ON requests(status, ts);")
+            .unwrap();
+        let path = log.path.clone();
+        drop(log);
+        let log = RequestLog::open(&path, &GuardConfig::default()).unwrap();
+        let n: i64 = log
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'ix_requests_status'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // While maintenance holds the writer the collector does not wait: the
+    // rows stay queued for the next try. A clock stepped back does not hold
+    // them either, and a store dropped with rows queued writes them.
+    #[test]
+    fn queued_rows_wait_for_a_free_writer_and_are_not_lost() {
+        let (dir, log) = temp_store("writer", &GuardConfig::default());
+        let now = utc_now();
+        log.add(&sample_request("a"), Some(1000.0));
+        {
+            let _held = log.conn();
+            assert_eq!(log.flush_due(now + REQUEST_FLUSH_SECONDS + 1), 0);
+        }
+        assert_eq!(log.flush_due(now + REQUEST_FLUSH_SECONDS + 1), 1);
+        log.add(&sample_request("b"), Some(1001.0));
+        assert_eq!(
+            log.flush_due(now - 3600),
+            1,
+            "held after the clock stepped back"
+        );
+        log.add(&sample_request("c"), Some(1002.0));
+        let path = log.path.clone();
+        drop(log);
+        let log = RequestLog::open(&path, &GuardConfig::default()).unwrap();
+        assert_eq!(rows(&log), 3, "the dropped store lost its queue");
+        assert!(log.status()["database_bytes"].as_u64().unwrap() > 0);
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // An agent's last_ts moves only when it is an hour newer, also when the
+    // cache was cleared or guardd restarted.
+    #[test]
+    fn agent_stamps_are_written_hourly() {
+        let (dir, log) = temp_store("stamp", &GuardConfig::default());
+        let mut conn = log.conn();
+        let mut agents: HashMap<String, (i64, i64)> = HashMap::new();
+        let stamp = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT last_ts FROM agents WHERE agent = 'ua/1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        write_batch(&mut conn, &[pending(10_000, "ua/1")], &mut agents).unwrap();
+        assert_eq!(stamp(&conn), 10_000);
+        write_batch(&mut conn, &[pending(10_600, "ua/1")], &mut agents).unwrap();
+        assert_eq!(stamp(&conn), 10_000, "rewritten within the hour");
+        write_batch(&mut conn, &[pending(13_700, "ua/1")], &mut agents).unwrap();
+        assert_eq!(stamp(&conn), 13_700);
+        let mut fresh: HashMap<String, (i64, i64)> = HashMap::new();
+        write_batch(&mut conn, &[pending(14_000, "ua/1")], &mut fresh).unwrap();
+        assert_eq!(stamp(&conn), 13_700, "a cleared cache rewrote the stamp");
+        drop(conn);
+        drop(log);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1720,11 +2092,11 @@ mod tests {
         let cfg = GuardConfig::default();
         let log = RequestLog::open(dir.join("requests.db"), &cfg).unwrap();
         let mut conn = log.conn();
-        let mut agents: HashMap<String, i64> = HashMap::new();
+        let mut agents: HashMap<String, (i64, i64)> = HashMap::new();
         write_batch(&mut conn, &[pending(10, "known/1.0")], &mut agents).unwrap();
-        let known = agents["known/1.0"];
+        let known = agents["known/1.0"].0;
         for i in 0..20001 {
-            agents.insert(format!("filler-{i}"), 1_000_000 + i);
+            agents.insert(format!("filler-{i}"), (1_000_000 + i, 0));
         }
         write_batch(
             &mut conn,
