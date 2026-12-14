@@ -14,16 +14,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/ipsets"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 func (d *Daemon) ensureIpset() error {
-	for _, name := range []string{d.Opts.IpsetName, d.Opts.PageIpset} {
-		if _, err := runCmd([]string{"ipset", "create", name, "hash:ip", "family", "inet", "-exist"}, nil, ipsetTimeout*time.Second); err != nil {
-			log.Printf("Failed to ensure ipset %s: %s", name, pyErr(err))
+	for _, spec := range d.banSets() {
+		did, err := ipsets.Ensure(ipsetRun, spec)
+		if err != nil {
+			// A set that exists but could not be grown still works at its old
+			// size: keep mirroring bans rather than stop them all.
+			if _, listErr := ipsetRun("ipset", "list", "-n", spec.Name); listErr == nil {
+				log.Printf("ipset %s kept at its present size: %s", spec.Name, pyErr(err))
+				continue
+			}
+			log.Printf("Failed to ensure ipset %s: %s", spec.Name, pyErr(err))
 			return err
 		}
-		log.Printf("Ensured ipset %s exists", name)
+		log.Printf("Ensured ipset %s exists (%s)", spec.Name, did)
 	}
 	return nil
 }
@@ -329,6 +337,7 @@ func (d *Daemon) bansLoop() {
 		}
 	}
 	for {
+		guard("Unexpected ban-exemption sync error", d.syncExemptOnce)
 		guard("Unexpected ban-sync error", d.syncBansOnce)
 		guard("Unexpected auth-sync error", d.syncAuthOnce)
 		time.Sleep(time.Duration(d.Opts.Interval) * time.Second)

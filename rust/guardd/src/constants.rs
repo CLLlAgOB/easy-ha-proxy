@@ -46,8 +46,15 @@ pub const DECISION_DETAIL_LENGTH: usize = 240;
 pub const DECISION_REASON_MAX_BYTES: usize = 8192;
 pub const DECISIONS_KEEP_ROWS: i64 = 20000;
 pub const DECISION_PENDING_GRACE: i64 = 60;
-pub const DECISION_FEED_SOURCES: [&str; 7] = [
-    "adaptive", "operator", "restart", "haproxy", "policy", "expiry", "mode",
+pub const DECISION_FEED_SOURCES: [&str; 8] = [
+    "adaptive",
+    "operator",
+    "restart",
+    "haproxy",
+    "policy",
+    "expiry",
+    "mode",
+    "allow-list",
 ];
 
 pub fn decision_feed_kinds(kind: &str) -> Option<&'static [&'static str]> {

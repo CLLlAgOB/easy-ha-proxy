@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/ipsets"
 )
 
 // restoreNetwork is the tag an offline restore skips: package installs.
@@ -131,16 +132,40 @@ func dnsPlugins(b *Builder) []engine.Step {
 	}
 }
 
+// ensureIpsetStep makes a set the ban rules name: created when missing,
+// grown (by swap, members kept) when an older install made it smaller --
+// "ipset create -exist" with the new size would fail on such a host.
+func ensureIpsetStep(name string, spec ipsets.Spec) engine.Step {
+	run := func(sys *engine.System) ipsets.Runner {
+		return func(argv ...string) (string, error) { return execRunner(sys)(argv[0], argv[1:]...) }
+	}
+	return engine.Step{Name: "iptables-ban | Ensure ipset " + name + " exists",
+		Resource: &engine.Func{Desc: "ipset " + name,
+			CheckFn: func(sys *engine.System) (engine.Change, error) {
+				switch ipsets.State(run(sys), spec) {
+				case "create":
+					return engine.Change{Needed: true, Summary: "create " + name}, nil
+				case "grow":
+					return engine.Change{Needed: true, Summary: "grow " + name + " to maxelem " + fmt.Sprint(spec.MaxElem)}, nil
+				}
+				return engine.Change{}, nil
+			},
+			ApplyFn: func(sys *engine.System) error {
+				_, err := ipsets.Ensure(run(sys), spec)
+				return err
+			}}}
+}
+
 func iptablesBan(b *Builder) []engine.Step {
 	unit := "iptables-haproxy-ban"
 	return []engine.Step{
 		{Name: "iptables-ban | Install required packages", Tags: restoreNetwork,
 			Resource: &engine.Packages{Names: []string{"ipset", "iptables", "iptables-persistent"}}},
 		{Name: "iptables-ban | Ensure /etc/iptables exists", Resource: b.Dir("/etc/iptables", "root", "root", "0755")},
-		{Name: "iptables-ban | Ensure ipset haproxy_ban exists",
-			Resource: &engine.Command{Argv: []string{"ipset", "create", "haproxy_ban", "hash:ip", "family", "inet", "-exist"}}},
-		{Name: "iptables-ban | Ensure ipset haproxy_ban_page exists",
-			Resource: &engine.Command{Argv: []string{"ipset", "create", "haproxy_ban_page", "hash:ip", "family", "inet", "-exist"}}},
+		ensureIpsetStep("haproxy_ban", ipsets.Spec{Name: "haproxy_ban", Type: "hash:ip", MaxElem: ipsets.BanMaxElem}),
+		ensureIpsetStep("haproxy_ban_page", ipsets.Spec{Name: "haproxy_ban_page", Type: "hash:ip", MaxElem: ipsets.BanMaxElem}),
+		ensureIpsetStep("haproxy_ban_exempt", ipsets.Spec{Name: "haproxy_ban_exempt", Type: "hash:net"}),
+		ensureIpsetStep("haproxy_ip_auth", ipsets.Spec{Name: "haproxy_ip_auth", Type: "hash:ip", Extra: []string{"timeout", "0"}}),
 		{Name: "iptables-ban | Copy iptables rules file", Register: "rules_file",
 			Build: b.CopyFile("haproxy_ban.rules", "/etc/iptables/haproxy_ban.rules", "root", "root", "0644")},
 		{Name: "iptables-ban | Install loader systemd unit", Register: "ipt_unit",

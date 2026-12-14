@@ -483,6 +483,21 @@ pub fn read_ban_policy(path: &str) -> &'static str {
     }
 }
 
+/// Whether HAProxy lets the admin list past a ban (`!allowed_admin` on the
+/// tbl_ban checks, only with admin IPs switched on): the template says so in
+/// `# guardd-ban-exempt allow-list admin-list`. Without the marker (an older
+/// template) only the global allow list does.
+pub fn read_admin_ban_exempt(path: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let rx = re(&R, r"(?m)^\s*#\s*guardd-ban-exempt\b(?P<lists>[^\n]*)$");
+    let Some(text) = read_cfg(path) else {
+        return false;
+    };
+    rx.captures(&text)
+        .map(|c| c["lists"].split_whitespace().any(|w| w == "admin-list"))
+        .unwrap_or(false)
+}
+
 /// (mtime_ns, size) of a file, the way the Python watchers notice changes.
 pub fn file_signature(path: &str) -> Option<(i128, u64)> {
     let meta = fs::metadata(path).ok()?;
@@ -498,6 +513,21 @@ pub fn file_signature(path: &str) -> Option<(i128, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_ban_exemption_follows_the_marker() {
+        let dir = std::env::temp_dir().join(format!("guardd-exempt-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("haproxy.cfg");
+        let p = path.to_string_lossy().to_string();
+        fs::write(&path, "    # guardd-ban-exempt allow-list admin-list\n").unwrap();
+        assert!(read_admin_ban_exempt(&p));
+        fs::write(&path, "    # guardd-ban-exempt allow-list\n").unwrap();
+        assert!(!read_admin_ban_exempt(&p));
+        fs::write(&path, "    # guardd-ban-policy u02\n").unwrap();
+        assert!(!read_admin_ban_exempt(&p), "an older template: no marker");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     const CFG: &str = "\
 frontend fe

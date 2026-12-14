@@ -5,10 +5,18 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# the ipset must exist before the rules are loaded
-ExecStartPre=/usr/sbin/ipset create haproxy_ban hash:ip family inet -exist
-# First steps of adaptive bans, shown a page: the rules name this set too.
-ExecStartPre=/usr/sbin/ipset create haproxy_ban_page hash:ip family inet -exist
+# Every set the rules name must exist before they are loaded. "-" because a
+# set that exists with other options (an older, smaller haproxy_ban) makes
+# "create -exist" fail, and that must not keep the rules out: the installer
+# and controld grow such a set; here it only has to exist.
+ExecStartPre=-/usr/sbin/ipset create haproxy_ban hash:ip family inet maxelem 262144 -exist
+# First steps of adaptive bans, shown a page.
+ExecStartPre=-/usr/sbin/ipset create haproxy_ban_page hash:ip family inet maxelem 262144 -exist
+# What HAProxy never refuses for a ban -- the global allow list and the
+# admin list (controld fills it) -- and signed-in addresses (tbl_ip_auth):
+# the firewall lets them through as HAProxy does.
+ExecStartPre=-/usr/sbin/ipset create haproxy_ban_exempt hash:net family inet -exist
+ExecStartPre=-/usr/sbin/ipset create haproxy_ip_auth hash:ip family inet timeout 0 -exist
 # --noflush: only HP_BAN, the chain the file declares, is reset and refilled.
 # Without it the restore emptied the whole legacy filter table -- Docker's
 # chains and the host's own rules with it (F01, 30 October review).

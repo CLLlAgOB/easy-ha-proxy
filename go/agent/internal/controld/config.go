@@ -16,6 +16,7 @@ import (
 // Options holds what constants.py reads from the environment.
 type Options struct {
 	HAProxyAdminSocket, BanTable, IpsetName, PageIpset, AuthTable, AuthIpset string
+	ExemptIpset, WhitelistGlobalPath                                         string
 	CertsHAPDir, CertsLEDir, HAProxyCfgPath, LogTimeOrder, LogFile           string
 	LogLimit, BanDeltaSeconds                                                int
 	DebugOnEmpty, JournalUseGrep                                             bool
@@ -119,6 +120,8 @@ func OptionsFromEnv() Options {
 		PageIpset:                         env("HAPADM_BAN_PAGE_IPSET", "haproxy_ban_page"),
 		AuthTable:                         env("HAPADM_AUTH_TABLE", "tbl_ip_auth"),
 		AuthIpset:                         env("HAPADM_AUTH_IPSET", "haproxy_ip_auth"),
+		ExemptIpset:                       env("HAPADM_BAN_EXEMPT_IPSET", "haproxy_ban_exempt"),
+		WhitelistGlobalPath:               env("WHITELIST_GLOBAL_FILE", "/etc/haproxy/whitelist.ip"),
 		CertsHAPDir:                       env("HAPADM_CERTS_HAP_DIR", "/etc/haproxy/certs"),
 		CertsLEDir:                        env("HAPADM_CERTS_LE_DIR", "/etc/letsencrypt"),
 		HAProxyCfgPath:                    env("HAPROXY_CFG_PATH", "/etc/haproxy/haproxy.cfg"),
@@ -228,6 +231,10 @@ type Daemon struct {
 	logsOrder []string
 	failover  *udpFailover
 	alerts    alertSink
+	// The ban-exemption marker of haproxy.cfg, read again only when the file
+	// changes (bansLoop is its one reader).
+	exemptCfgSig string
+	exemptAdmin  bool
 }
 
 type logsCacheEntry struct {

@@ -11,6 +11,7 @@ import (
 	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"net/netip"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,15 +47,16 @@ func banLabel(code string) string {
 }
 
 var decisionLabels = map[[2]string]string{
-	{"applied", "adaptive"}: "Banned by adaptive protection",
-	{"applied", "operator"}: "Banned by hand",
-	{"restored", "restart"}: "Ban put back after HAProxy restarted",
-	{"lifted", "expiry"}:    "The ban ran out",
-	{"lifted", "mode"}:      "Lifted: enforcement was turned off",
-	{"lifted", "operator"}:  "Lifted by hand",
-	{"lifted", "policy"}:    "An old HAProxy ban, lifted by the new ban policy",
-	{"observed", "haproxy"}: "Banned by HAProxy's own rule (first seen)",
-	{"ended", "haproxy"}:    "HAProxy's own ban is no longer in force",
+	{"applied", "adaptive"}:  "Banned by adaptive protection",
+	{"applied", "operator"}:  "Banned by hand",
+	{"restored", "restart"}:  "Ban put back after HAProxy restarted",
+	{"lifted", "expiry"}:     "The ban ran out",
+	{"lifted", "mode"}:       "Lifted: enforcement was turned off",
+	{"lifted", "allow-list"}: "Lifted: the address was put on an allow list",
+	{"lifted", "operator"}:   "Lifted by hand",
+	{"lifted", "policy"}:     "An old HAProxy ban, lifted by the new ban policy",
+	{"observed", "haproxy"}:  "Banned by HAProxy's own rule (first seen)",
+	{"ended", "haproxy"}:     "HAProxy's own ban is no longer in force",
 }
 
 var readingCounters = map[string]string{"http_req_rate": "Request rate", "http_err_rate": "Error rate (4xx)"}
@@ -93,6 +95,36 @@ func networksIn(path string) []netip.Prefix {
 		}
 	}
 	return out
+}
+
+// adminAllowlistFile is where the installer writes admin_allowed_ips (the
+// allowed_admin ACL of haproxy.cfg).
+const adminAllowlistFile = "/etc/haproxy/admin.allow"
+
+// adminListExemptsBans reads the "# guardd-ban-exempt" marker of the
+// configuration HAProxy runs: "admin-list" on it means the ban checks let
+// the admin list through (admin IPs on). No marker: only the allow list.
+func adminListExemptsBans(cfgPath string) bool {
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "#")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) > 0 && fields[0] == "guardd-ban-exempt" {
+			for _, f := range fields[1:] {
+				if f == "admin-list" {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
 }
 
 func listedIn(ip string, nets []netip.Prefix) bool {

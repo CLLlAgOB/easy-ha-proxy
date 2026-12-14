@@ -288,7 +288,13 @@ impl Shared {
         let result: EResult<Value> = (|| {
             for (ip, until) in scheduled.clone() {
                 let served = until <= now;
-                if enforcing && !served {
+                // Put on the global or the admin allow list since: HAProxy no
+                // longer refuses it for the ban and the firewall lets it through
+                // (haproxy_ban_exempt), so the ban is lifted here too, with the
+                // reason recorded -- and taken out of this cycle's schedule, or
+                // the re-assertion below would write it straight back.
+                let allowed = !served && self.allow_listed(&ip);
+                if enforcing && !served && !allowed {
                     continue;
                 }
                 let taken_off = match enforcer.lift(&ip) {
@@ -314,7 +320,9 @@ impl Shared {
                         "guardd",
                         "",
                         "",
-                        if enforcing {
+                        if allowed {
+                            "allow list"
+                        } else if enforcing {
                             "expired"
                         } else {
                             "enforcement disabled"
@@ -326,7 +334,13 @@ impl Shared {
                         &ip,
                         now,
                         "lifted",
-                        if served { "expiry" } else { "mode" },
+                        if served {
+                            "expiry"
+                        } else if allowed {
+                            "allow-list"
+                        } else {
+                            "mode"
+                        },
                         "applied",
                         Decision {
                             code,
@@ -336,8 +350,12 @@ impl Shared {
                         },
                     )?;
                 }
-                if served {
+                if served || allowed {
                     self.db.clear_ban(&ip)?;
+                }
+                if allowed {
+                    scheduled.remove(&ip);
+                    codes.remove(&ip);
                 }
             }
             if !enforcing {
@@ -659,6 +677,14 @@ impl Shared {
         Ok(
             json!({"ok": true, "ip": checked, "code": MANUAL_BAN_CODE, "until": until, "remembered": remembered}),
         )
+    }
+
+    /// On a list HAProxy never refuses for a ban: the global allow list, and
+    /// the admin list when admin IPs are on (`!allowed_admin` in its rules).
+    /// Not the other exclusions (signed in, local, the GeoIP allow list under
+    /// the legacy policy): HAProxy keeps refusing those when banned.
+    pub(crate) fn allow_listed(&self, ip: &str) -> bool {
+        self.engine().sink.exclusions.exempts_from_bans(ip)
     }
 
     pub fn forget_ban(&self, ip: &str, now: Option<i64>) -> EResult<Value> {

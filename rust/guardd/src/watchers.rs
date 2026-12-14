@@ -2,8 +2,8 @@
 //! ban policy watcher (Python `guardd.watchers`).
 
 use crate::haconfig::{
-    file_signature, haproxy_config_path, normalize_host, read_ban_policy, read_hard_floor,
-    read_site_ceilings, IpNetwork, SiteCeiling, BAN_POLICY_LEGACY,
+    file_signature, haproxy_config_path, normalize_host, read_admin_ban_exempt, read_ban_policy,
+    read_hard_floor, read_site_ceilings, IpNetwork, SiteCeiling, BAN_POLICY_LEGACY,
 };
 use crate::live::live_refusal;
 use crate::parser::ParsedRequest;
@@ -508,6 +508,7 @@ pub struct BanPolicyWatch {
     pub config_path: String,
     key: Option<Option<(i128, u64)>>,
     policy: &'static str,
+    admin_exempt: bool,
 }
 
 impl Default for BanPolicyWatch {
@@ -516,6 +517,7 @@ impl Default for BanPolicyWatch {
             config_path: String::new(),
             key: None,
             policy: BAN_POLICY_LEGACY,
+            admin_exempt: false,
         }
     }
 }
@@ -535,8 +537,16 @@ impl BanPolicyWatch {
             } else {
                 BAN_POLICY_LEGACY
             };
+            self.admin_exempt = key.is_some() && read_admin_ban_exempt(&path);
         }
         self.policy
+    }
+
+    /// Whether the admin list is exempt from bans in the configuration
+    /// HAProxy runs (read with the policy, on the same file change).
+    pub fn admin_exempt(&mut self) -> bool {
+        self.current();
+        self.admin_exempt
     }
 }
 

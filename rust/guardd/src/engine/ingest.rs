@@ -329,6 +329,7 @@ impl Engine {
         let policy = self.ban_policy_watch.current();
         self.sink.ban_policy = policy;
         self.sink.exclusions.geo_trusted = policy != BAN_POLICY_U02;
+        self.sink.exclusions.admin_exempts_bans = self.ban_policy_watch.admin_exempt();
         let state = self.ban_policy_state();
         let previous = state
             .get("policy")

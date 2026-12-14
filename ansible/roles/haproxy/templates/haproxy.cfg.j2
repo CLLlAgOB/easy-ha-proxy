@@ -886,6 +886,9 @@ frontend fe_https
 
     # --- The final ban trigger ---
     # guardd-ban-policy {{ ban_policy }}
+    # Lists the ban checks below let through (!ip_whitelist, !allowed_admin):
+    # the firewall's exempt set and guardd follow it.
+    # guardd-ban-exempt allow-list{{ ' admin-list' if admin_ips_enabled else '' }}
     acl ban_trigger var(txn.ban_code) -m int gt 0
 
     # 1) An address already banned is cut off at once

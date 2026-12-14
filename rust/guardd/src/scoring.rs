@@ -306,6 +306,8 @@ pub struct ExclusionModel {
     signatures: HashMap<String, (i64, u64)>,
     authenticated: HashSet<String>,
     pub geo_trusted: bool,
+    /// The admin list lets an address past a ban (admin IPs switched on).
+    pub admin_exempts_bans: bool,
 }
 
 impl ExclusionModel {
@@ -317,6 +319,7 @@ impl ExclusionModel {
             signatures: HashMap::new(),
             authenticated: HashSet::new(),
             geo_trusted: true,
+            admin_exempts_bans: false,
         };
         model.reload_files(true);
         model
@@ -386,6 +389,20 @@ impl ExclusionModel {
 
     pub fn authenticated_count(&self) -> usize {
         self.authenticated.len()
+    }
+
+    /// On a list HAProxy never refuses for a ban: the global allow list, and
+    /// the admin list when admin IPs are on. Checked on the lists themselves,
+    /// not through `verdict`, which answers "authenticated" first and would
+    /// hide a listed address that is also signed in.
+    pub fn exempts_from_bans(&self, ip: &str) -> bool {
+        let Ok(addr) = ip.parse::<IpAddr>() else {
+            return false;
+        };
+        self.networks.iter().any(|(net, source)| {
+            (source == "whitelist" || (source == "admin" && self.admin_exempts_bans))
+                && net.contains(addr)
+        })
     }
 
     pub fn verdict(&self, ip: &str) -> Verdict {

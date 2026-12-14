@@ -339,3 +339,49 @@ fn a_stray_finding_does_not_keep_the_chain_alive() {
     // Back the next morning instead: still the same offender.
     assert_eq!(e.strike_level(ip, t + 20 * 3600).unwrap(), 1);
 }
+
+// Only the global and the admin allow lists lift a standing ban: HAProxy
+// stops refusing those (!ip_whitelist / !allowed_admin) and so does the
+// firewall. The GeoIP allow list and a sign-in do not, as in HAProxy.
+#[test]
+fn only_the_allow_lists_lift_a_ban() {
+    let dir = std::env::temp_dir().join(format!("guardd-allow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, body: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p.to_string_lossy().to_string()
+    };
+    let cfg = GuardConfig {
+        whitelist_files: vec![
+            write("whitelist.ip", "198.51.100.0/24\n"),
+            write("admin.allow", "192.0.2.10\n"),
+            write("whitelist-geo.ip", "203.0.113.0/24\n"),
+        ],
+        ..GuardConfig::default()
+    };
+    let shared = test_shared();
+    shared.engine().sink.exclusions = crate::scoring::ExclusionModel::from_config(&cfg);
+    assert!(shared.allow_listed("198.51.100.7"), "global allow list");
+    assert!(!shared.allow_listed("203.0.113.9"), "GeoIP allow list");
+    assert!(!shared.allow_listed("192.0.2.99"), "listed nowhere");
+    // The admin list only while HAProxy exempts it (admin IPs on).
+    assert!(
+        !shared.allow_listed("192.0.2.10"),
+        "admin list, admin IPs off"
+    );
+    shared.engine().sink.exclusions.admin_exempts_bans = true;
+    assert!(
+        shared.allow_listed("192.0.2.10"),
+        "admin list, admin IPs on"
+    );
+    // Signed in as well as listed: still lifted (verdict says "authenticated").
+    let mut auth = HashMap::new();
+    let mut row = HashMap::new();
+    row.insert("gpc0".to_string(), "1".to_string());
+    auth.insert("198.51.100.7".to_string(), row);
+    shared.engine().sink.exclusions.refresh_authenticated(&auth);
+    assert!(shared.allow_listed("198.51.100.7"), "listed and signed in");
+    let _ = std::fs::remove_dir_all(&dir);
+}
