@@ -3,7 +3,10 @@ use super::*;
 impl Engine {
     // -- collection -----------------------------------------------------------------
 
-    pub(super) fn read_tables(socket: &str, stop: &AtomicBool) -> Result<(Tables, BTreeSet<String>), String> {
+    pub(super) fn read_tables(
+        socket: &str,
+        stop: &AtomicBool,
+    ) -> Result<(Tables, BTreeSet<String>), String> {
         let available = list_tables(socket).map_err(|e| e.to_string())?;
         let wanted: Vec<String> = available
             .into_iter()
@@ -756,7 +759,15 @@ impl Engine {
             db,
             ..
         } = self;
-        let activity = memory.touch(ip, now);
+        // Windows run on the line's own time: after an outage the backlog of
+        // an hour is read in a few cycles, and on the cycle's clock it looked
+        // like one burst (a mass-enumeration ban for a client that made its
+        // refused requests over that hour). Events and cooldowns stay on `now`.
+        let observed_at = match stamp {
+            Some(s) => (now as f64).min(s) as i64,
+            None => now,
+        };
+        let activity = memory.touch(ip, observed_at);
         activity.requests += 1;
         check_unknown_host(
             sink,
@@ -770,17 +781,13 @@ impl Engine {
         )?;
         if request.bad_request {
             activity.bad_requests += 1;
-            note_invalid_host(sink, ip, activity, now, request, max_paths)?;
+            note_invalid_host(sink, ip, activity, observed_at, now, request, max_paths)?;
             return Ok(());
         }
         if !request.backend.ends_with("/<NOSRV>") {
             activity.reached_backend = true;
         }
         let handled = request.denied_by_gateway() && !activity.reached_backend;
-        let observed_at = match stamp {
-            Some(s) => (now as f64).min(s) as i64,
-            None => now,
-        };
         let slow_action = if observed_at >= now - 6 * 3600 {
             detection.observe_slow(request, observed_at, handled)
         } else {
@@ -831,10 +838,10 @@ impl Engine {
                         i64::from(handled)
                     )),
                 )?;
-                activity.note_category(&m.category, now, 16);
-                check_multi_category(sink, ip, activity, now)?;
+                activity.note_category(&m.category, observed_at, 16);
+                check_multi_category(sink, ip, activity, observed_at, now)?;
                 if m.id.starts_with("custom:") {
-                    check_low_and_slow(sink, ip, activity, now)?;
+                    check_low_and_slow(sink, ip, activity, observed_at, now)?;
                     check_recurring(sink, db, ip, activity, now)?;
                 }
             }
@@ -847,7 +854,7 @@ impl Engine {
             activity.errors += 1;
         }
         if !request.path.is_empty() {
-            activity.note_path(&request.path, now, max_paths);
+            activity.note_path(&request.path, observed_at, max_paths);
         }
         if !request.host.is_empty() && activity.hosts.len() < 16 {
             activity.hosts.insert(request.host.clone());
@@ -857,7 +864,7 @@ impl Engine {
             if handled {
                 activity.scanner_hits_denied += 1;
             }
-            activity.note_category(&request.query_flag, now, 16);
+            activity.note_category(&request.query_flag, observed_at, 16);
             sink.emit(
                 ip,
                 EVENT_QUERY_INJECTION,
@@ -872,12 +879,12 @@ impl Engine {
                     request.query_flag
                 )),
             )?;
-            check_multi_category(sink, ip, activity, now)?;
+            check_multi_category(sink, ip, activity, observed_at, now)?;
         }
         if permit_path_flag {
             activity.scanner_hits += 1;
             activity.scanner_hits_denied += u64::from(handled);
-            activity.note_category(&request.path_flag, now, 16);
+            activity.note_category(&request.path_flag, observed_at, 16);
             sink.emit(
                 ip,
                 EVENT_SCANNER_DECISIVE,
@@ -899,7 +906,7 @@ impl Engine {
             if handled {
                 activity.scanner_hits_denied += 1;
             }
-            activity.note_category(agent_category, now, 16);
+            activity.note_category(agent_category, observed_at, 16);
             let event = if sigs.category_is_decisive(agent_category) {
                 EVENT_SCANNER_DECISIVE
             } else {
@@ -916,7 +923,7 @@ impl Engine {
                 handled,
                 Some(format!("{ip}|ua|{agent}|{}", i64::from(handled))),
             )?;
-            check_multi_category(sink, ip, activity, now)?;
+            check_multi_category(sink, ip, activity, observed_at, now)?;
         }
         let mut category = sigs.classify_path(&request.path).to_string();
         if category.is_empty()
@@ -961,7 +968,7 @@ impl Engine {
             if handled {
                 activity.scanner_hits_denied += 1;
             }
-            activity.note_category(&category, now, 16);
+            activity.note_category(&category, observed_at, 16);
             let event = if sigs.category_is_decisive(&category) {
                 EVENT_SCANNER_DECISIVE
             } else {
@@ -978,15 +985,16 @@ impl Engine {
                 handled,
                 Some(format!("{ip}|{event}|{category}|{}", i64::from(handled))),
             )?;
-            check_multi_category(sink, ip, activity, now)?;
-            check_low_and_slow(sink, ip, activity, now)?;
+            check_multi_category(sink, ip, activity, observed_at, now)?;
+            check_low_and_slow(sink, ip, activity, observed_at, now)?;
             check_recurring(sink, db, ip, activity, now)?;
         } else if category.is_empty()
             && ENUMERATION_STATUSES.contains(&request.status)
             && !is_asset(&request.path)
         {
-            if request.status == 404 && activity.note_missing(&request.path, now, max_paths) {
-                let distinct = activity.distinct_missing(now - NOT_FOUND_WINDOW);
+            if request.status == 404 && activity.note_missing(&request.path, observed_at, max_paths)
+            {
+                let distinct = activity.distinct_missing(observed_at - NOT_FOUND_WINDOW);
                 if distinct >= NOT_FOUND_MIN_DISTINCT {
                     sink.emit(
                         ip,
@@ -1003,7 +1011,7 @@ impl Engine {
             }
             if activity.note_refused(
                 &request.path,
-                now,
+                observed_at,
                 max_paths.max(2 * WIDE_ENUM_MIN as usize),
                 WIDE_ENUM_WINDOW,
             ) {
@@ -1038,8 +1046,12 @@ impl Engine {
                 }
             }
         }
-        if request.status == 400 || request.backend.ends_with("/<NOSRV>") {
-            note_invalid_host(sink, ip, activity, now, request, max_paths)?;
+        // Requests for names HAProxy does not serve. Counting every <NOSRV>
+        // also counted the gateway's own redirects to https and to the
+        // sign-in page, and a site's 503 while its server is down: a user
+        // opening a few pages scored like a host scanner.
+        if request.status == 400 || request.refused_by_frontend() {
+            note_invalid_host(sink, ip, activity, observed_at, now, request, max_paths)?;
         }
         Ok(())
     }
@@ -1068,8 +1080,14 @@ impl Engine {
 
 // -- derived detections (free functions over the split borrows) ----------------
 
-fn check_multi_category(sink: &mut Sink, ip: &str, a: &IpActivity, now: i64) -> Result<(), String> {
-    let n = a.recent_categories(now - MULTI_CATEGORY_WINDOW).len();
+fn check_multi_category(
+    sink: &mut Sink,
+    ip: &str,
+    a: &IpActivity,
+    at: i64,
+    now: i64,
+) -> Result<(), String> {
+    let n = a.recent_categories(at - MULTI_CATEGORY_WINDOW).len();
     if n < MULTI_CATEGORY_MIN {
         return Ok(());
     }
@@ -1087,8 +1105,14 @@ fn check_multi_category(sink: &mut Sink, ip: &str, a: &IpActivity, now: i64) -> 
     Ok(())
 }
 
-fn check_low_and_slow(sink: &mut Sink, ip: &str, a: &IpActivity, now: i64) -> Result<(), String> {
-    let n = a.recent_categories(now - LOW_AND_SLOW_WINDOW).len();
+fn check_low_and_slow(
+    sink: &mut Sink,
+    ip: &str,
+    a: &IpActivity,
+    at: i64,
+    now: i64,
+) -> Result<(), String> {
+    let n = a.recent_categories(at - LOW_AND_SLOW_WINDOW).len();
     if a.scanner_hits < LOW_AND_SLOW_MIN_HITS || n < LOW_AND_SLOW_MIN_CATEGORIES {
         return Ok(());
     }
@@ -1178,13 +1202,14 @@ fn note_invalid_host(
     sink: &mut Sink,
     ip: &str,
     a: &mut IpActivity,
+    at: i64,
     now: i64,
     request: &ParsedRequest,
     max_paths: usize,
 ) -> Result<(), String> {
     let distinct = a.note_invalid_host(
         &format!("{}|{}", request.host, request.path),
-        now,
+        at,
         max_paths,
         INVALID_HOST_WINDOW,
     );

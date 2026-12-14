@@ -129,34 +129,77 @@ impl Engine {
         ladder[index] * (level + STRIKE_RETENTION_BASE_MULTIPLIER)
     }
 
+    /// How long after a ban at `level` ends a return still counts as the
+    /// same offender: the step's retention, never less than a day, so a
+    /// scanner coming back daily climbs the ladder.
+    pub fn strike_memory(&self, level: i64) -> i64 {
+        self.strike_retention(level).max(STRIKE_MEMORY_MIN_SECONDS)
+    }
+
+    /// How long a BAN_APPLIED event must be kept for the ladder: the
+    /// longest step plus its memory after the ban ends.
     pub fn longest_strike_retention(&self) -> i64 {
-        (1..=self.ban_durations.len() as i64)
-            .map(|l| self.strike_retention(l))
+        let ladder = &self.ban_durations;
+        (1..=ladder.len() as i64)
+            .map(|l| ladder[(l - 1) as usize] + self.strike_memory(l))
             .max()
             .unwrap_or(0)
     }
 
+    /// The step the next ban starts from: how many bans in a row the
+    /// address has had, each started within the previous one's memory
+    /// after it ended, and the address back within the last one's memory.
+    /// Silence is measured from the end of a ban, not from its start: from
+    /// the start, a 7-day ban's return a day after it ended broke the chain
+    /// (1 h memory), and the "still active" check read the finding being
+    /// judged, so it always passed -- returners circled at 7 days and an
+    /// address silent for a month got 7 days without the first-step page.
     pub fn strike_level(&self, ip: &str, now: i64) -> Result<i64, String> {
-        let stamps: Vec<i64> = self
+        let history: Vec<(i64, i64)> = self
             .db
-            .ban_timestamps(ip, 100)?
+            .ban_history(ip, 100)?
             .into_iter()
-            .filter(|ts| *ts >= self.ban_durations_changed_at)
+            .filter(|(ts, _)| *ts >= self.ban_durations_changed_at)
             .collect();
-        if stamps.is_empty() {
+        if history.is_empty() {
             return Ok(0);
         }
+        let ladder = &self.ban_durations;
         let mut level = 0i64;
-        let mut previous = 0i64;
-        for ts in stamps {
-            if level != 0 && ts - previous > self.strike_retention(level) {
+        let mut ended = 0i64;
+        for (ts, seconds) in history {
+            if level != 0 && ts - ended > self.strike_memory(level) {
                 level = 0;
             }
             level += 1;
-            previous = ts;
+            let given = if seconds > 0 {
+                seconds
+            } else {
+                ladder[(level - 1).min(ladder.len() as i64 - 1) as usize]
+            };
+            ended = ended.max(ts + given);
         }
-        let alive_from = previous.max(self.db.newest_finding_ts(ip));
-        if now - alive_from > self.strike_retention(level) {
+        // Still the same offender only if it never went quiet for longer than
+        // the step's memory since the last ban ended: every gap from the end
+        // of the ban through each finding to the one judged now. Only the
+        // first gap was checked before, so one stray small finding after a
+        // ban kept the chain alive for as long as events are kept. A ban
+        // still running (a page being escalated) is never silence.
+        let memory = self.strike_memory(level);
+        let mut previous = ended;
+        let findings = self
+            .db
+            .finding_times_after(ip, ended, STRIKE_GAPS_CHECKED)?;
+        // More findings than were read: the gap to now is not known, and an
+        // address that busy has not gone quiet.
+        let capped = findings.len() as i64 >= STRIKE_GAPS_CHECKED;
+        for ts in findings {
+            if ts - previous > memory {
+                return Ok(0);
+            }
+            previous = previous.max(ts);
+        }
+        if !capped && now - previous > memory {
             return Ok(0);
         }
         Ok(level)

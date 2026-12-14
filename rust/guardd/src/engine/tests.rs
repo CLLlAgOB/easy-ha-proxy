@@ -83,3 +83,259 @@ fn first_step_page_switch_goes_through_shared() {
     // The decisions lock is free again for the next ban change.
     assert!(shared.decisions.try_lock().is_ok());
 }
+
+// A user signed in yesterday; their tbl_ip_auth entry (9 h) is gone and
+// they had no finding before, so they never had an ip_state row. One
+// finding worth 60 must still meet the sign-in trust, not a ban.
+#[test]
+fn sign_in_trust_holds_for_an_address_without_earlier_findings() {
+    let shared = test_shared();
+    let ip = "198.51.100.30";
+    let now = utc_now();
+    shared
+        .db
+        .record_authenticated(&[ip.to_string()], now - 86_400)
+        .unwrap();
+    let verdict = crate::scoring::Verdict {
+        excluded: false,
+        reason: String::new(),
+        source: String::new(),
+    };
+    shared.db.observe_ip(ip, now, &verdict).unwrap();
+    shared
+        .db
+        .record_events(&[crate::secdb::NewEvent {
+            ts: now,
+            ip: ip.into(),
+            event_type: crate::constants::EVENT_SCANNER_DECISIVE.into(),
+            source: "test".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+
+    let mut e = shared.engine();
+    e.sink.ban_policy = crate::haconfig::BAN_POLICY_U02;
+    let rep = e.reputation(ip, now, None, None).unwrap();
+    assert!(rep.score >= 60, "the finding scores {}", rep.score);
+    assert_eq!(rep.authenticated_at, now - 86_400);
+    assert!(!rep.would_ban);
+    assert!(
+        rep.blockers
+            .iter()
+            .any(|b| b == "signed in within the last 7 days"),
+        "{:?}",
+        rep.blockers
+    );
+
+    // Eight days later the trust is over and the same finding bans.
+    let later = now + 8 * 86_400;
+    shared
+        .db
+        .record_events(&[crate::secdb::NewEvent {
+            ts: later,
+            ip: ip.into(),
+            event_type: crate::constants::EVENT_SCANNER_DECISIVE.into(),
+            source: "test".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+    let rep = e.reputation(ip, later, None, None).unwrap();
+    assert!(rep.blockers.is_empty(), "{:?}", rep.blockers);
+    assert!(rep.would_ban);
+}
+
+// The ladder, played out: after every ban the address comes back `gap`
+// seconds after the ban ended with a new finding, and gets the step
+// strike_level picks. Returns the lengths given, in hours.
+fn ladder_with_gap(gap: i64, bans: usize) -> Vec<i64> {
+    let shared = test_shared();
+    let e = shared.engine();
+    let ip = "203.0.113.77";
+    let ladder = e.ban_durations.clone();
+    let mut now = 1_800_000_000;
+    let mut given = Vec::new();
+    for _ in 0..bans {
+        shared
+            .db
+            .record_events(&[crate::secdb::NewEvent {
+                ts: now,
+                ip: ip.into(),
+                event_type: crate::constants::EVENT_SCANNER_DECISIVE.into(),
+                source: "test".into(),
+                ..Default::default()
+            }])
+            .unwrap();
+        let level = e.strike_level(ip, now).unwrap();
+        let seconds = ladder[(level as usize).min(ladder.len() - 1)];
+        shared
+            .db
+            .record_events(&[crate::secdb::NewEvent {
+                ts: now,
+                ip: ip.into(),
+                event_type: crate::constants::EVENT_BAN_APPLIED.into(),
+                source: "guardd".into(),
+                detail: format!("score=60 seconds={seconds} [scanner]"),
+                ..Default::default()
+            }])
+            .unwrap();
+        given.push(seconds / 3600);
+        now += seconds + gap;
+    }
+    given
+}
+
+#[test]
+fn ladder_climbs_for_returners_and_forgets_after_silence() {
+    // Back at once, or a day after each ban ended: every step is reached
+    // (it used to circle at 7 days for the daily returner).
+    assert_eq!(ladder_with_gap(60, 5), vec![1, 168, 720, 2160, 2160]);
+    assert_eq!(ladder_with_gap(20 * 3600, 5), vec![1, 168, 720, 2160, 2160]);
+    // Silent for 25 days after a 1 h ban: a new start, so the first step
+    // (and its page) again, not 7 days without warning.
+    assert_eq!(ladder_with_gap(25 * 86400, 3), vec![1, 1, 1]);
+}
+
+#[test]
+fn ladder_keeps_the_step_inside_its_memory() {
+    let shared = test_shared();
+    let e = shared.engine();
+    let ip = "203.0.113.78";
+    let t = 1_800_000_000;
+    let ev = |ts: i64, kind: &str, detail: &str| crate::secdb::NewEvent {
+        ts,
+        ip: ip.into(),
+        event_type: kind.into(),
+        source: "test".into(),
+        detail: detail.into(),
+        ..Default::default()
+    };
+    // A 7-day ban (second step) that ended 10 days ago: within its 21-day
+    // memory the next ban is the third step.
+    shared
+        .db
+        .record_events(&[
+            ev(t, crate::constants::EVENT_SCANNER_DECISIVE, ""),
+            ev(
+                t,
+                crate::constants::EVENT_BAN_APPLIED,
+                "score=60 seconds=3600 [x]",
+            ),
+            ev(t + 3700, crate::constants::EVENT_SCANNER_DECISIVE, ""),
+            ev(
+                t + 3700,
+                crate::constants::EVENT_BAN_APPLIED,
+                "score=60 seconds=604800 [x]",
+            ),
+        ])
+        .unwrap();
+    let ended = t + 3700 + 604_800;
+    let back = ended + 10 * 86400;
+    assert_eq!(e.strike_level(ip, back).unwrap(), 2);
+    // The same return 30 days after: forgotten.
+    assert_eq!(e.strike_level(ip, ended + 30 * 86400).unwrap(), 0);
+    // A ban escalated while the previous one still runs keeps its step.
+    assert_eq!(e.strike_level(ip, t + 3700 + 600).unwrap(), 2);
+}
+
+// A 30-day ban's table entry lives 168 h from its last write: written again
+// in its last hour, never while it has time left, never over another code,
+// and not when the ban ends before the entry does.
+#[test]
+fn long_bans_are_renewed_before_their_entry_expires() {
+    use super::shared::entry_needs_renewal;
+    let now = 1_800_000_000;
+    let month = now + 30 * 86400;
+    let never = 0;
+    let renew = |standing, left, code, until, renewed_at| {
+        entry_needs_renewal(standing, left, code, until, now, renewed_at)
+    };
+    assert!(renew(40, 1800, 40, month, never));
+    assert!(renew(41, 0, 41, month, never));
+    assert!(!renew(40, 7200, 40, month, never), "an hour or more left");
+    assert!(!renew(30, 1800, 40, month, never), "HAProxy's own code");
+    assert!(!renew(40, -1, 40, month, never), "expiry unknown");
+    assert!(
+        !renew(40, 1800, 40, now + 1200, never),
+        "the ban ends first"
+    );
+    // A table expire of an hour or less: every write leaves under an hour,
+    // so the half-hour pause is what stops a write on every cycle.
+    assert!(!renew(40, 3500, 40, month, now - 600), "renewed 10 min ago");
+    assert!(renew(40, 1700, 40, month, now - 1900));
+}
+
+// After an outage the backlog of an hour is read in one cycle. Windows run
+// on each line's own time, so 120 refused paths spread over an hour are not
+// a burst; the same 120 within a minute still are.
+fn enumeration_events(spread_seconds: i64) -> Vec<String> {
+    let shared = test_shared();
+    let ip = "203.0.113.90";
+    let sigs = SignatureEngine::builtin();
+    let now = 1_800_003_600;
+    let first = now - 3600;
+    let mut e = shared.engine();
+    for i in 0..120i64 {
+        let stamp = first + i * spread_seconds / 120;
+        let line = format!(
+            "2027-01-15T08:00:00+00:00 gw haproxy[1]: {ip}:40000 [15/Jan/2027:08:00:00.000] \
+             fe_https~ be_app/s1 0/0/1/2/3 404 120 ---- 1/1/0/0/0 0/0 id=r{i} host=app.example \
+             ua=curl/8.0 auth_user=- GET /missing/page-{i} HTTP/1.1"
+        );
+        let req = crate::parser::parse_access_line(&line, &sigs).expect("parse");
+        e.observe_request(&req, now, Some(stamp as f64), &sigs)
+            .unwrap();
+    }
+    shared
+        .db
+        .events_for(ip, 0, 500)
+        .unwrap()
+        .into_iter()
+        .map(|ev| ev.event_type)
+        .filter(|t| t == EVENT_WIDE_ENUM || t == EVENT_MASS_ENUM)
+        .collect()
+}
+
+#[test]
+fn a_backlog_read_late_is_not_a_burst() {
+    assert!(enumeration_events(3600).is_empty(), "spread over an hour");
+    let burst = enumeration_events(60);
+    assert!(burst.iter().any(|t| t == EVENT_MASS_ENUM), "{burst:?}");
+}
+
+// One stray small finding a few hours after a ban, then weeks of silence:
+// the address went quiet for longer than the step's memory, so it starts
+// over (the first step and its page), whatever the stray row's age.
+#[test]
+fn a_stray_finding_does_not_keep_the_chain_alive() {
+    let shared = test_shared();
+    let e = shared.engine();
+    let ip = "203.0.113.79";
+    let t = 1_800_000_000;
+    let ev = |ts: i64, kind: &str, detail: &str| crate::secdb::NewEvent {
+        ts,
+        ip: ip.into(),
+        event_type: kind.into(),
+        source: "test".into(),
+        detail: detail.into(),
+        ..Default::default()
+    };
+    shared
+        .db
+        .record_events(&[
+            ev(t, crate::constants::EVENT_SCANNER_DECISIVE, ""),
+            ev(
+                t,
+                crate::constants::EVENT_BAN_APPLIED,
+                "score=60 seconds=3600 [x]",
+            ),
+            ev(
+                t + 3 * 3600,
+                crate::constants::EVENT_INVALID_HOST,
+                "distinct=5",
+            ),
+        ])
+        .unwrap();
+    assert_eq!(e.strike_level(ip, t + 20 * 86400).unwrap(), 0);
+    // Back the next morning instead: still the same offender.
+    assert_eq!(e.strike_level(ip, t + 20 * 3600).unwrap(), 1);
+}

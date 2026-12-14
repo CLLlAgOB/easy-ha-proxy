@@ -87,19 +87,25 @@ impl Enforcer {
 
     /// Read all active bans (`gpc0 > 0`) in `tbl_ban` mapped to their `gpt0` reason code.
     pub fn active_bans(&self) -> Result<HashMap<String, i64>, RuntimeError> {
+        Ok(self
+            .active_bans_with_expiry()?
+            .into_iter()
+            .map(|(ip, (code, _))| (ip, code))
+            .collect())
+    }
+
+    /// Active bans with their code and the seconds HAProxy keeps the entry
+    /// (`exp`, milliseconds in the table; -1 when the row does not say).
+    /// An entry lives for the table's expire (168 h) from its last write, so
+    /// a 30- or 90-day ban has to be written again before that runs out.
+    pub fn active_bans_with_expiry(&self) -> Result<HashMap<String, (i64, i64)>, RuntimeError> {
         let rows = read_table(&self.haproxy_socket, "tbl_ban", "")?;
         let mut out = HashMap::new();
         for (ip, fields) in rows {
-            let gpc0 = fields
-                .get("gpc0")
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0);
-            if gpc0 > 0 {
-                let gpt0 = fields
-                    .get("gpt0")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(0);
-                out.insert(ip, gpt0);
+            let int = |name: &str| fields.get(name).and_then(|v| v.parse::<i64>().ok());
+            if int("gpc0").unwrap_or(0) > 0 {
+                let expires_in = int("exp").map(|ms| ms / 1000).unwrap_or(-1);
+                out.insert(ip, (int("gpt0").unwrap_or(0), expires_in));
             }
         }
         Ok(out)

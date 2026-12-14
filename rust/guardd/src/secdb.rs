@@ -107,7 +107,22 @@ const SCHEMA: &[&str] = &[
         reason   TEXT    NOT NULL DEFAULT '{}'
     )",
     "CREATE INDEX IF NOT EXISTS idx_ban_decisions_ip ON ban_decisions (ip, ts)",
+    // Every address seen signed in (tbl_ip_auth), with or without a finding.
+    // ip_state.authenticated_at only reached addresses that already had a
+    // row, i.e. a finding before the sign-in, so the trust after a sign-in
+    // lapsed with tbl_ip_auth's entry for everyone else. A table of its own
+    // rather than ip_state rows: those would join the enforcement sweep.
+    // Created here, not by a schema version bump, so an older guardd still
+    // opens the database after a rollback.
+    "CREATE TABLE IF NOT EXISTS sign_ins (
+        ip TEXT    PRIMARY KEY,
+        at INTEGER NOT NULL
+    ) WITHOUT ROWID",
 ];
+
+/// A signed-in address is written again only once its record is this old:
+/// the trust it gives lasts days, and the table is touched every cycle.
+pub const SIGN_IN_REFRESH_SECONDS: i64 = 3600;
 
 const RATE_WARNING_COLUMNS: [&str; 14] = [
     "ip",
@@ -434,9 +449,31 @@ impl SecurityDatabase {
                     params![ts, ip],
                 )
                 .map_err(e)?;
+            // Kept for every signed-in address; rewritten at most hourly.
+            tx.execute(
+                "INSERT INTO sign_ins (ip, at) VALUES (?1, ?2) \
+                 ON CONFLICT (ip) DO UPDATE SET at = excluded.at \
+                 WHERE sign_ins.at <= excluded.at - ?3",
+                params![ip, ts, SIGN_IN_REFRESH_SECONDS],
+            )
+            .map_err(e)?;
         }
         tx.commit().map_err(e)?;
         Ok(updated)
+    }
+
+    /// When the address was last seen signed in, 0 if never (within retention).
+    /// The engine reads it through `ip_facts`; this is for the tests.
+    #[cfg(test)]
+    pub fn signed_in_at(&self, ip: &str) -> i64 {
+        self.lock()
+            .query_row(
+                "SELECT MAX(COALESCE((SELECT authenticated_at FROM ip_state WHERE ip = ?1), 0), \
+                            COALESCE((SELECT at FROM sign_ins WHERE ip = ?1), 0))",
+                params![ip],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
     }
 
     pub fn set_ban(&self, ip: &str, until: i64, code: i64, now: i64) -> DbResult<()> {
@@ -864,13 +901,46 @@ impl SecurityDatabase {
         )
     }
 
-    pub fn ban_timestamps(&self, ip: &str, limit: i64) -> DbResult<Vec<i64>> {
+    /// Times of the findings after `after`, oldest first (at most `limit`):
+    /// how an address came back after a ban ended. Own ban bookkeeping is
+    /// not a finding.
+    pub fn finding_times_after(&self, ip: &str, after: i64, limit: i64) -> DbResult<Vec<i64>> {
+        let mut args = vec![
+            SqlValue::Text(ip.into()),
+            SqlValue::Integer(after),
+            SqlValue::Text(EVENT_BAN_APPLIED.into()),
+            SqlValue::Text(EVENT_BAN_LIFTED.into()),
+            SqlValue::Text(EVENT_LEGACY_BAN.into()),
+        ];
+        args.extend(OWN_BAN_DETAILS.iter().map(|d| SqlValue::Text((*d).into())));
+        args.push(SqlValue::Integer(limit));
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT ts FROM security_events WHERE ip = ?1 AND event_type = ?2 ORDER BY ts DESC LIMIT ?3")
+            .prepare(
+                "SELECT ts FROM security_events WHERE ip = ? AND ts > ? \
+                 AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?)) \
+                 ORDER BY ts LIMIT ?",
+            )
             .map_err(e)?;
-        let mut out: Vec<i64> = stmt
-            .query_map(params![ip, EVENT_BAN_APPLIED, limit], |r| r.get(0))
+        let out = stmt
+            .query_map(params_from_iter(args.iter()), |r| r.get::<_, i64>(0))
+            .map_err(e)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(e)?;
+        Ok(out)
+    }
+
+    /// Applied bans, oldest first, with the length each was given
+    /// ("seconds=N" in the event's detail; 0 when the detail lacks it).
+    pub fn ban_history(&self, ip: &str, limit: i64) -> DbResult<Vec<(i64, i64)>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT ts, detail FROM security_events WHERE ip = ?1 AND event_type = ?2 ORDER BY ts DESC LIMIT ?3")
+            .map_err(e)?;
+        let mut out: Vec<(i64, i64)> = stmt
+            .query_map(params![ip, EVENT_BAN_APPLIED, limit], |r| {
+                Ok((r.get::<_, i64>(0)?, ban_seconds(&r.get::<_, String>(1)?)))
+            })
             .map_err(e)?
             .collect::<Result<_, _>>()
             .map_err(e)?;
@@ -891,9 +961,17 @@ impl SecurityDatabase {
 
     pub fn ip_facts(&self, ip: &str) -> Value {
         self.rows(
-            "SELECT first_seen, last_seen, excluded, exclusion_reason, authenticated_at FROM ip_state WHERE ip = ?1",
+            "SELECT s.first_seen, s.last_seen, s.excluded, s.exclusion_reason, \
+             MAX(s.authenticated_at, COALESCE((SELECT g.at FROM sign_ins g WHERE g.ip = s.ip), 0)) \
+             AS authenticated_at FROM ip_state s WHERE s.ip = ?1",
             &[SqlValue::Text(ip.into())],
-            &["first_seen", "last_seen", "excluded", "exclusion_reason", "authenticated_at"],
+            &[
+                "first_seen",
+                "last_seen",
+                "excluded",
+                "exclusion_reason",
+                "authenticated_at",
+            ],
         )
         .ok()
         .and_then(|mut r| r.pop())
@@ -1071,6 +1149,7 @@ impl SecurityDatabase {
         &self,
         events_before: i64,
         bans_before: i64,
+        sign_ins_before: i64,
     ) -> DbResult<BTreeMap<String, i64>> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
@@ -1098,11 +1177,18 @@ impl SecurityDatabase {
                 params![events_before],
             )
             .map_err(e)?;
+        let sign_ins = tx
+            .execute(
+                "DELETE FROM sign_ins WHERE at < ?1",
+                params![sign_ins_before],
+            )
+            .map_err(e)?;
         tx.commit().map_err(e)?;
         let mut out = BTreeMap::new();
         out.insert("events".to_string(), events as i64);
         out.insert("cooldowns".to_string(), cooldowns as i64);
         out.insert("addresses".to_string(), addresses as i64);
+        out.insert("sign_ins".to_string(), sign_ins as i64);
         Ok(out)
     }
 
@@ -1233,7 +1319,9 @@ impl SecurityDatabase {
         }
         let auth_at_by_ip: HashMap<String, i64> = self
             .rows(
-                "SELECT ip, authenticated_at FROM ip_state WHERE authenticated_at > 0",
+                "SELECT ip, MAX(at) AS authenticated_at FROM ( \
+                 SELECT ip, authenticated_at AS at FROM ip_state WHERE authenticated_at > 0 \
+                 UNION ALL SELECT ip, at FROM sign_ins) GROUP BY ip",
                 &[],
                 &["ip", "authenticated_at"],
             )?
@@ -1512,6 +1600,17 @@ pub fn truncate(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// The length a ban was given, from its BAN_APPLIED detail
+/// ("score=60 seconds=3600 [...]"); 0 when the detail does not say.
+fn ban_seconds(detail: &str) -> i64 {
+    detail
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("seconds="))
+        .and_then(|n| n.parse::<i64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(0)
+}
+
 /// One event to write.
 #[derive(Debug, Clone, Default)]
 pub struct NewEvent {
@@ -1559,6 +1658,57 @@ mod tests {
             ev.iter().map(|e| e.ts).collect::<Vec<_>>(),
             vec![300, 200, 100]
         );
+    }
+
+    // A sign-in is remembered for an address with no ip_state row: the
+    // row appears only with a finding, which a signed-in address does not
+    // get while tbl_ip_auth still exempts it.
+    #[test]
+    fn sign_in_is_kept_without_a_finding_and_refreshed_hourly() {
+        let db = temp_db("signin");
+        let ip = "198.51.100.20".to_string();
+        db.record_authenticated(std::slice::from_ref(&ip), 1_000)
+            .unwrap();
+        assert_eq!(db.signed_in_at(&ip), 1_000);
+        // Every cycle sees the address again: no rewrite within the hour.
+        db.record_authenticated(
+            std::slice::from_ref(&ip),
+            1_000 + SIGN_IN_REFRESH_SECONDS - 1,
+        )
+        .unwrap();
+        assert_eq!(db.signed_in_at(&ip), 1_000);
+        db.record_authenticated(std::slice::from_ref(&ip), 1_000 + SIGN_IN_REFRESH_SECONDS)
+            .unwrap();
+        assert_eq!(db.signed_in_at(&ip), 1_000 + SIGN_IN_REFRESH_SECONDS);
+
+        // The finding comes later: its row reports the sign-in.
+        let v = Verdict {
+            excluded: false,
+            reason: String::new(),
+            source: String::new(),
+        };
+        db.observe_ip(&ip, 9_000, &v).unwrap();
+        assert_eq!(
+            db.ip_facts(&ip)["authenticated_at"],
+            json!(1_000 + SIGN_IN_REFRESH_SECONDS)
+        );
+
+        // A value only in the old column (an older guardd wrote it) still counts.
+        let old = "198.51.100.21".to_string();
+        db.observe_ip(&old, 500, &v).unwrap();
+        db.exec(
+            "UPDATE ip_state SET authenticated_at = 700 WHERE ip = ?1",
+            params![old],
+        )
+        .unwrap();
+        assert_eq!(db.ip_facts(&old)["authenticated_at"], json!(700));
+        assert_eq!(db.signed_in_at(&old), 700);
+
+        let gone = db.apply_retention(0, 0, 2_000).unwrap();
+        assert_eq!(gone["sign_ins"], 0);
+        let gone = db.apply_retention(0, 0, 10_000).unwrap();
+        assert_eq!(gone["sign_ins"], 1);
+        assert_eq!(db.signed_in_at("198.51.100.20"), 0);
     }
 
     #[test]

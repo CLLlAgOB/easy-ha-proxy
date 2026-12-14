@@ -359,9 +359,13 @@ impl Shared {
                 self.engine().apply_promotions();
                 return Ok(json!({"applied": applied, "lifted": lifted, "enforcing": false}));
             }
-            let mut standing = enforcer.active_bans()?;
+            let with_expiry = enforcer.active_bans_with_expiry()?;
+            let mut standing: HashMap<String, i64> = with_expiry
+                .iter()
+                .map(|(ip, (code, _))| (ip.clone(), *code))
+                .collect();
             for (ip, until) in &scheduled {
-                if *until <= now || standing.contains_key(ip) {
+                if *until <= now {
                     continue;
                 }
                 let code = codes
@@ -369,10 +373,41 @@ impl Shared {
                     .copied()
                     .filter(|c| *c == ADAPTIVE_BAN_CODE || *c == ADAPTIVE_PAGE_CODE)
                     .unwrap_or(ADAPTIVE_BAN_CODE);
-                if enforcer.ban(ip, code)? {
-                    log_info(&format!("Re-asserted the ban on {ip}, gone from the table"));
+                let renewed_at = self.engine().ban_renewed_at.get(ip).copied().unwrap_or(0);
+                match with_expiry.get(ip) {
+                    None => {
+                        if enforcer.ban(ip, code)? {
+                            log_info(&format!("Re-asserted the ban on {ip}, gone from the table"));
+                        }
+                    }
+                    // Our own entry about to age out of the table (168 h
+                    // from its last write) before the ban is over: write it
+                    // again now, rather than after it vanished -- the gap
+                    // opened the firewall for a pass and let HAProxy's own
+                    // codes take the key.
+                    Some((standing_code, left))
+                        if entry_needs_renewal(
+                            *standing_code,
+                            *left,
+                            code,
+                            *until,
+                            now,
+                            renewed_at,
+                        ) =>
+                    {
+                        self.engine().ban_renewed_at.insert(ip.clone(), now);
+                        if enforcer.ban(ip, code)? {
+                            log_info(&format!(
+                                "Renewed the ban on {ip} before its table entry expired"
+                            ));
+                        }
+                    }
+                    Some(_) => {}
                 }
             }
+            self.engine()
+                .ban_renewed_at
+                .retain(|ip, _| scheduled.get(ip).is_some_and(|until| *until > now));
             let (policy, pending, scan_after, mut scan_before) = {
                 let mut e = self.engine();
                 e.enforcement_checked = 0;
@@ -764,7 +799,12 @@ impl Shared {
         };
         let cutoff = now - retention_days * 86400;
         let ban_cutoff = cutoff.min(now - longest_strike);
-        let mut deleted = self.db.apply_retention(cutoff, ban_cutoff)?;
+        // A sign-in is kept as long as events (the legacy policy's "has
+        // authenticated before"), and never less than the u02 trust window.
+        let sign_in_cutoff = cutoff.min(now - TRUST_AFTER_SIGN_IN_SECONDS);
+        let mut deleted = self
+            .db
+            .apply_retention(cutoff, ban_cutoff, sign_in_cutoff)?;
         deleted.insert(
             "rate_warnings".into(),
             self.db.prune_rate_warnings(
@@ -873,6 +913,25 @@ impl Shared {
             "lifted": enforcement["lifted"].as_array().map(Vec::len).unwrap_or(0),
         }))
     }
+}
+
+/// Whether a standing tbl_ban entry of ours must be written again now: it
+/// still carries our code, HAProxy keeps it less than an hour longer
+/// (`left` seconds; -1 = unknown), the ban has longer than that to run, and
+/// it was not renewed in the last half hour (a table expire of an hour or
+/// less would otherwise renew every cycle).
+pub(crate) fn entry_needs_renewal(
+    standing: i64,
+    left: i64,
+    code: i64,
+    until: i64,
+    now: i64,
+    renewed_at: i64,
+) -> bool {
+    standing == code
+        && (0..BAN_ENTRY_RENEW_SECONDS).contains(&left)
+        && until - now > left
+        && now - renewed_at >= BAN_ENTRY_RENEW_SECONDS / 2
 }
 
 fn sleep_unless_stopped(stop: &AtomicBool, d: Duration) -> bool {

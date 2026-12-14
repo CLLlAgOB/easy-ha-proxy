@@ -102,8 +102,13 @@
 # GLOBAL
 #################################
 global
-    log /dev/log local0
-    log /dev/log local1 notice
+    # Lines up to 4 KiB: at the default 1024 bytes a request line was cut
+    # once its URI passed ~600 bytes (the fields before %r take ~380), and
+    # guardd, which needs the trailing protocol, could not read the request
+    # at all -- a long injection reached no detector. rsyslog takes 8 KiB.
+    log /dev/log len 4096 local0
+    log /dev/log len 4096 local1 notice
+    tune.http.logurilen 2048
     nbthread {{ haproxy_threads }}
     maxconn 6000
     chroot /var/lib/haproxy

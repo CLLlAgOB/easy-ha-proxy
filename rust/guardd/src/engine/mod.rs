@@ -325,6 +325,9 @@ pub struct Engine {
     burst_reported: Option<i64>,
     pub ban_durations: Vec<i64>,
     pub ban_durations_changed_at: i64,
+    /// When each long ban's tbl_ban entry was last written again (see
+    /// entry_needs_renewal): at most every half hour, whatever the table's expire.
+    pub ban_renewed_at: HashMap<String, i64>,
     pub shield: PathShield,
     pub first_step_page: bool,
     quality_cache: HashMap<i64, (i64, Value)>,
@@ -467,6 +470,7 @@ impl Engine {
             burst_reported: None,
             ban_durations,
             ban_durations_changed_at,
+            ban_renewed_at: HashMap::new(),
             quality_cache: HashMap::new(),
             detection,
             login_correlations,
@@ -548,7 +552,6 @@ impl Engine {
     pub fn take_pending_alerts(&mut self) -> Vec<PendingAlert> {
         std::mem::take(&mut self.pending_alerts)
     }
-
 
     /// Persist what a stop must not lose.
     pub fn stop(&mut self) {
