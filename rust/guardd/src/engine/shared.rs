@@ -286,6 +286,13 @@ impl Shared {
         let enforcing = enforcer.allowed();
 
         let result: EResult<Value> = (|| {
+            // Out of enforce, every scheduled ban is lifted; one read of the
+            // table says which are still in it, instead of one per ban per cycle.
+            let present: Option<HashSet<String>> = if enforcing {
+                None
+            } else {
+                Some(enforcer.adaptive_bans()?.into_keys().collect())
+            };
             for (ip, until) in scheduled.clone() {
                 let served = until <= now;
                 // Put on the global or the admin allow list since: HAProxy no
@@ -294,6 +301,18 @@ impl Shared {
                 // reason recorded -- and taken out of this cycle's schedule, or
                 // the re-assertion below would write it straight back.
                 let allowed = !served && self.allow_listed(&ip);
+                if let Some(present) = &present {
+                    if !present.contains(&ip) {
+                        if served || allowed {
+                            self.db.clear_ban(&ip)?;
+                        }
+                        if allowed {
+                            scheduled.remove(&ip);
+                            codes.remove(&ip);
+                        }
+                        continue;
+                    }
+                }
                 if enforcing && !served && !allowed {
                     continue;
                 }
@@ -471,43 +490,66 @@ impl Shared {
                 check_ip(ip, &mut scheduled, &mut codes, &mut standing, &mut applied)?;
                 self.engine().sink.queue.acknowledge(ip, *generation);
             }
-            let allowance = (ENFORCEMENT_BATCH - pending.len()) as i64;
-            let mut after = scan_after;
-            let mut addresses =
-                self.db
-                    .enforcement_addresses((after.0, &after.1), scan_before, allowance)?;
-            if addresses.is_empty() && after != (0, String::new()) {
-                after = (0, String::new());
-                scan_before = now;
-                {
+            // The sweep of known addresses: every SWEEP_EVERY_CYCLES cycles, or
+            // at once when something that can unblock an address changed.
+            let (sweep, from_start) = self.engine().sweep_now();
+            if sweep {
+                let allowance = (ENFORCEMENT_BATCH - pending.len()) as i64;
+                let active_since = now - policy.window_seconds;
+                let mut after = scan_after;
+                if from_start {
+                    // A forced pass covers every active address, not the
+                    // rest of an interrupted periodic one.
+                    after = (0, String::new());
+                    scan_before = now;
                     let mut e = self.engine();
                     e.enforcement_scan_after = after.clone();
                     e.enforcement_scan_before = scan_before;
                 }
-                addresses = self.db.enforcement_addresses((0, ""), now, allowance)?;
-            }
-            for (first_seen, ip) in &addresses {
-                if !seen.contains(ip) {
-                    self.engine().enforcement_checked += 1;
-                    check_ip(ip, &mut scheduled, &mut codes, &mut standing, &mut applied)?;
+                let mut addresses = self.db.enforcement_addresses(
+                    (after.0, &after.1),
+                    scan_before,
+                    allowance,
+                    active_since,
+                )?;
+                if addresses.is_empty() && after != (0, String::new()) {
+                    after = (0, String::new());
+                    scan_before = now;
+                    {
+                        let mut e = self.engine();
+                        e.enforcement_scan_after = after.clone();
+                        e.enforcement_scan_before = scan_before;
+                    }
+                    addresses =
+                        self.db
+                            .enforcement_addresses((0, ""), now, allowance, active_since)?;
                 }
-                after = (*first_seen, ip.clone());
-                self.engine().enforcement_scan_after = after.clone();
+                for (first_seen, ip) in &addresses {
+                    if !seen.contains(ip) {
+                        self.engine().enforcement_checked += 1;
+                        check_ip(ip, &mut scheduled, &mut codes, &mut standing, &mut applied)?;
+                    }
+                    after = (*first_seen, ip.clone());
+                    self.engine().enforcement_scan_after = after.clone();
+                }
+                if (addresses.len() as i64) < allowance {
+                    // The end of the active addresses: a forced pass that began
+                    // at the first one has judged them all.
+                    after = (0, String::new());
+                    scan_before = 0;
+                    let mut e = self.engine();
+                    e.enforcement_scan_after = after.clone();
+                    e.enforcement_scan_before = 0;
+                    e.sweep_pass_done();
+                }
+                self.db.set_state(
+                    ENFORCEMENT_CURSOR_KEY,
+                    &crate::secdb::python_json(&json!({
+                        "after": [after.0, after.1],
+                        "before": scan_before,
+                    })),
+                )?;
             }
-            if (addresses.len() as i64) < allowance {
-                after = (0, String::new());
-                scan_before = 0;
-                let mut e = self.engine();
-                e.enforcement_scan_after = after.clone();
-                e.enforcement_scan_before = 0;
-            }
-            self.db.set_state(
-                ENFORCEMENT_CURSOR_KEY,
-                &crate::secdb::python_json(&json!({
-                    "after": [after.0, after.1],
-                    "before": scan_before,
-                })),
-            )?;
             {
                 let mut e = self.engine();
                 if !applied.is_empty() {
@@ -803,6 +845,7 @@ impl Shared {
             let prev = e.enforcer.mode.clone();
             e.db.set_state("mode_override", &mode)?;
             e.enforcer.mode = mode.clone();
+            e.force_sweep();
             prev
         };
         log_warn(&format!(
@@ -887,7 +930,9 @@ impl Shared {
         let now = utc_now();
         let (from_tables, budget) = {
             let mut e = self.engine();
-            e.sink.exclusions.reload_files(false);
+            if e.sink.exclusions.reload_files(false) {
+                e.force_sweep();
+            }
             e.refresh_ban_policy(now)?;
             let (tables, unreadable) = tables?;
             e.unreadable_tables = unreadable;

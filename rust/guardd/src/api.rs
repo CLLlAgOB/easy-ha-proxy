@@ -368,8 +368,9 @@ fn get(s: &Shared, r: &Request<'_>) -> (u16, Value) {
     let now = utc_now();
     match path {
         "/api/v1/guard/health" => {
-            let e = s.engine();
-            match (e.health(), s.db.stats()) {
+            // The engine lock only for the engine's own part, not the database counts.
+            let health = s.engine().health();
+            match (health, s.db.stats()) {
                 (Ok(h), Ok(st)) => (
                     200,
                     json!({"ok": true, "ts": now, "engine": h, "database": st, "storage": s.db.storage()}),

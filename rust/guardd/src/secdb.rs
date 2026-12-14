@@ -107,6 +107,9 @@ const SCHEMA: &[&str] = &[
         reason   TEXT    NOT NULL DEFAULT '{}'
     )",
     "CREATE INDEX IF NOT EXISTS idx_ban_decisions_ip ON ban_decisions (ip, ts)",
+    // Every cycle asks for the pending ones; without this it scanned and
+    // sorted the whole table (up to 20000 rows with their reasons).
+    "CREATE INDEX IF NOT EXISTS idx_ban_decisions_pending ON ban_decisions (ts) WHERE outcome = 'pending'",
     // Every address seen signed in (tbl_ip_auth), with or without a finding.
     // ip_state.authenticated_at only reached addresses that already had a
     // row, i.e. a finding before the sign-in, so the trust after a sign-in
@@ -145,6 +148,20 @@ pub type DbResult<T> = Result<T, String>;
 
 fn e(err: rusqlite::Error) -> String {
     err.to_string()
+}
+
+// Every statement goes through the connection's prepared-statement cache:
+// the engine runs the same few dozen queries every cycle and for every
+// finding, and compiling each again cost a fifth of an idle cycle.
+fn ex(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql)?.execute(p)
+}
+
+fn qr<T, F>(conn: &Connection, sql: &str, p: impl rusqlite::Params, f: F) -> rusqlite::Result<T>
+where
+    F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+{
+    conn.prepare_cached(sql)?.query_row(p, f)
 }
 
 /// A manual ban as remembered.
@@ -264,7 +281,13 @@ fn write_py(v: &Value, out: &mut String) {
 pub struct SecurityDatabase {
     conn: Mutex<Connection>,
     pub path: PathBuf,
+    /// The last stats() answer and when: /health is asked on every Prometheus
+    /// scrape, and the counts scan the whole events table.
+    stats_cache: Mutex<Option<(i64, Value)>>,
 }
+
+/// How long a stats() answer is reused.
+pub const STATS_CACHE_SECONDS: i64 = 60;
 
 impl SecurityDatabase {
     pub fn open(path: impl AsRef<Path>) -> DbResult<Self> {
@@ -279,12 +302,16 @@ impl SecurityDatabase {
                 .map_err(e)?;
         }
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; \
+             PRAGMA cache_size=-8192;",
         )
         .map_err(e)?;
+        // About 45 distinct statements: the default of 16 would evict on every cycle.
+        conn.set_prepared_statement_cache_capacity(64);
         let db = Self {
             conn: Mutex::new(conn),
             path: p,
+            stats_cache: Mutex::new(None),
         };
         db.migrate()?;
         Ok(db)
@@ -298,15 +325,15 @@ impl SecurityDatabase {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
         for stmt in SCHEMA {
-            tx.execute(stmt, []).map_err(e)?;
+            ex(&tx, stmt, []).map_err(e)?;
         }
-        let current: Option<i64> = tx
-            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+        let current: Option<i64> = qr(&tx, "SELECT version FROM schema_version", [], |r| r.get(0))
             .optional()
             .map_err(e)?;
         match current {
             None => {
-                tx.execute(
+                ex(
+                    &tx,
                     "INSERT INTO schema_version (version) VALUES (?1)",
                     params![SCHEMA_VERSION],
                 )
@@ -336,42 +363,42 @@ impl SecurityDatabase {
                     }
                     v += 1;
                 }
-                tx.execute("UPDATE schema_version SET version = ?1", params![v])
-                    .map_err(e)?;
+                ex(&tx, "UPDATE schema_version SET version = ?1", params![v]).map_err(e)?;
             }
         }
         tx.commit().map_err(e)
     }
 
     pub fn get_state(&self, key: &str, default: &str) -> String {
-        self.lock()
-            .query_row(
-                "SELECT value FROM guard_state WHERE key = ?1",
-                params![key],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| default.to_string())
+        qr(
+            &self.lock(),
+            "SELECT value FROM guard_state WHERE key = ?1",
+            params![key],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| default.to_string())
     }
 
     pub fn set_state(&self, key: &str, value: &str) -> DbResult<()> {
-        self.lock()
-            .execute(
-                "INSERT INTO guard_state (key, value) VALUES (?1, ?2) \
+        ex(
+            &self.lock(),
+            "INSERT INTO guard_state (key, value) VALUES (?1, ?2) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                params![key, value],
-            )
-            .map(|_| ())
-            .map_err(e)
+            params![key, value],
+        )
+        .map(|_| ())
+        .map_err(e)
     }
 
     pub fn set_states(&self, values: &[(String, String)]) -> DbResult<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
         for (k, v) in values {
-            tx.execute(
+            ex(
+                &tx,
                 "INSERT INTO guard_state (key, value) VALUES (?1, ?2) \
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 params![k, v],
@@ -386,25 +413,25 @@ impl SecurityDatabase {
             return Ok(());
         };
         let family = if addr.is_ipv4() { 4 } else { 6 };
-        self.lock()
-            .execute(
-                "INSERT INTO ip_state \
+        ex(
+            &self.lock(),
+            "INSERT INTO ip_state \
                  (ip, family, enforceable, first_seen, last_seen, excluded, exclusion_reason) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
                  ON CONFLICT (ip) DO UPDATE SET last_seen = excluded.last_seen, \
                  excluded = excluded.excluded, exclusion_reason = excluded.exclusion_reason",
-                params![
-                    ip,
-                    family,
-                    i64::from(enforceable(ip)),
-                    ts,
-                    ts,
-                    i64::from(verdict.excluded),
-                    verdict.reason
-                ],
-            )
-            .map(|_| ())
-            .map_err(e)
+            params![
+                ip,
+                family,
+                i64::from(enforceable(ip)),
+                ts,
+                ts,
+                i64::from(verdict.excluded),
+                verdict.reason
+            ],
+        )
+        .map(|_| ())
+        .map_err(e)
     }
 
     /// Write events; `detail` is cut to the path limit like Python.
@@ -415,7 +442,7 @@ impl SecurityDatabase {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
         for ev in events {
-            tx.execute(
+            ex(&tx,
                 "INSERT INTO security_events (ts, ip, event_type, source, site, category, detail, handled) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -443,14 +470,15 @@ impl SecurityDatabase {
         let tx = conn.transaction().map_err(e)?;
         let mut updated = 0;
         for ip in ips {
-            updated += tx
-                .execute(
-                    "UPDATE ip_state SET authenticated_at = ?1 WHERE ip = ?2",
-                    params![ts, ip],
-                )
-                .map_err(e)?;
+            updated += ex(
+                &tx,
+                "UPDATE ip_state SET authenticated_at = ?1 WHERE ip = ?2",
+                params![ts, ip],
+            )
+            .map_err(e)?;
             // Kept for every signed-in address; rewritten at most hourly.
-            tx.execute(
+            ex(
+                &tx,
                 "INSERT INTO sign_ins (ip, at) VALUES (?1, ?2) \
                  ON CONFLICT (ip) DO UPDATE SET at = excluded.at \
                  WHERE sign_ins.at <= excluded.at - ?3",
@@ -466,14 +494,14 @@ impl SecurityDatabase {
     /// The engine reads it through `ip_facts`; this is for the tests.
     #[cfg(test)]
     pub fn signed_in_at(&self, ip: &str) -> i64 {
-        self.lock()
-            .query_row(
-                "SELECT MAX(COALESCE((SELECT authenticated_at FROM ip_state WHERE ip = ?1), 0), \
+        qr(
+            &self.lock(),
+            "SELECT MAX(COALESCE((SELECT authenticated_at FROM ip_state WHERE ip = ?1), 0), \
                             COALESCE((SELECT at FROM sign_ins WHERE ip = ?1), 0))",
-                params![ip],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
+            params![ip],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
     }
 
     pub fn set_ban(&self, ip: &str, until: i64, code: i64, now: i64) -> DbResult<()> {
@@ -491,7 +519,7 @@ impl SecurityDatabase {
     }
 
     fn exec(&self, sql: &str, p: impl rusqlite::Params) -> DbResult<()> {
-        self.lock().execute(sql, p).map(|_| ()).map_err(e)
+        ex(&self.lock(), sql, p).map(|_| ()).map_err(e)
     }
 
     // -- ban decisions ------------------------------------------------------
@@ -511,7 +539,8 @@ impl SecurityDatabase {
             text = sorted_json(&json!({"truncated": true}));
         }
         let conn = self.lock();
-        conn.execute(
+        ex(
+            &conn,
             "INSERT INTO ban_decisions \
              (ts, ip, action, source, code, until, strike, score, policy, outcome, reason) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
@@ -541,18 +570,20 @@ impl SecurityDatabase {
     ) -> DbResult<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
-        tx.execute(
+        ex(
+            &tx,
             "UPDATE ip_state SET banned_until = ?1, ban_code = ?2, last_seen = ?3 WHERE ip = ?4",
             params![until, code, now, ip],
         )
         .map_err(e)?;
-        tx.execute(
+        ex(&tx,
             "INSERT INTO security_events (ts, ip, event_type, source, site, category, detail, handled) \
              VALUES (?1, ?2, ?3, 'guardd', '', '', ?4, 0)",
             params![now, ip, EVENT_BAN_APPLIED, truncate(detail, MAX_PATH_LENGTH)],
         )
         .map_err(e)?;
-        tx.execute(
+        ex(
+            &tx,
             "UPDATE ban_decisions SET outcome = 'applied' WHERE id = ?1 AND outcome = 'pending'",
             params![decision_id],
         )
@@ -571,7 +602,7 @@ impl SecurityDatabase {
 
     fn rows(&self, sql: &str, args: &[SqlValue], names: &[&str]) -> DbResult<Vec<Value>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(sql).map_err(e)?;
+        let mut stmt = conn.prepare_cached(sql).map_err(e)?;
         let mapped = stmt
             .query_map(params_from_iter(args.iter()), |r| row_object(r, names))
             .map_err(e)?;
@@ -579,13 +610,12 @@ impl SecurityDatabase {
     }
 
     fn scalar_i64(&self, sql: &str, args: &[SqlValue]) -> i64 {
-        self.lock()
-            .query_row(sql, params_from_iter(args.iter()), |r| {
-                r.get::<_, Option<i64>>(0)
-            })
-            .ok()
-            .flatten()
-            .unwrap_or(0)
+        qr(&self.lock(), sql, params_from_iter(args.iter()), |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(0)
     }
 
     const DECISION_COLUMNS: [&'static str; 12] = [
@@ -681,10 +711,21 @@ impl SecurityDatabase {
             }
             where_.push(')');
         }
-        let total = self.scalar_i64(
-            &format!("SELECT COUNT(*) FROM ban_decisions WHERE {where_}"),
-            &values,
-        );
+        // Built text (sort, direction, a term count): run without the
+        // statement cache, which these one-off shapes would flush.
+        let total = self
+            .lock()
+            .prepare(&format!(
+                "SELECT COUNT(*) FROM ban_decisions WHERE {where_}"
+            ))
+            .and_then(|mut st| {
+                st.query_row(params_from_iter(values.iter()), |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(0);
         let mut page = values.clone();
         page.push(SqlValue::Integer(limit));
         page.push(SqlValue::Integer(offset));
@@ -692,11 +733,15 @@ impl SecurityDatabase {
             "SELECT id, ts, ip, until, strike, score, reason FROM ban_decisions \
              WHERE {where_} ORDER BY {column} {direction}, id {direction} LIMIT ? OFFSET ?"
         );
-        let mut rows = self.rows(
-            &sql,
-            &page,
-            &["id", "ts", "ip", "until", "strike", "score", "reason"],
-        )?;
+        let mut rows = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(&sql).map_err(e)?;
+            let names = ["id", "ts", "ip", "until", "strike", "score", "reason"];
+            let mapped = stmt
+                .query_map(params_from_iter(page.iter()), |r| row_object(r, &names))
+                .map_err(e)?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(e)?
+        };
         for row in rows.iter_mut() {
             let obj = row.as_object_mut().expect("row object");
             let reason = obj
@@ -756,19 +801,19 @@ impl SecurityDatabase {
         let now = if now != 0 { now } else { utc_now() };
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
-        let mut deleted = tx
-            .execute(
-                "DELETE FROM ban_decisions WHERE ts < ?1 AND until <= ?2",
-                params![before, now],
-            )
-            .map_err(e)?;
-        deleted += tx
-            .execute(
-                "DELETE FROM ban_decisions WHERE until <= ?1 AND id NOT IN \
+        let mut deleted = ex(
+            &tx,
+            "DELETE FROM ban_decisions WHERE ts < ?1 AND until <= ?2",
+            params![before, now],
+        )
+        .map_err(e)?;
+        deleted += ex(
+            &tx,
+            "DELETE FROM ban_decisions WHERE until <= ?1 AND id NOT IN \
                  (SELECT id FROM ban_decisions ORDER BY ts DESC, id DESC LIMIT ?2)",
-                params![now, keep],
-            )
-            .map_err(e)?;
+            params![now, keep],
+        )
+        .map_err(e)?;
         tx.commit().map_err(e)?;
         Ok(deleted as i64)
     }
@@ -778,7 +823,9 @@ impl SecurityDatabase {
     pub fn manual_bans(&self) -> DbResult<BTreeMap<String, ManualBan>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT ip, placed_at, expires_at, seen_at, reasserted FROM manual_bans")
+            .prepare_cached(
+                "SELECT ip, placed_at, expires_at, seen_at, reasserted FROM manual_bans",
+            )
             .map_err(e)?;
         let rows = stmt
             .query_map([], |r| {
@@ -832,10 +879,13 @@ impl SecurityDatabase {
     }
 
     pub fn forget_manual_ban(&self, ip: &str) -> DbResult<bool> {
-        self.lock()
-            .execute("DELETE FROM manual_bans WHERE ip = ?1", params![ip])
-            .map(|n| n > 0)
-            .map_err(e)
+        ex(
+            &self.lock(),
+            "DELETE FROM manual_bans WHERE ip = ?1",
+            params![ip],
+        )
+        .map(|n| n > 0)
+        .map_err(e)
     }
 
     pub fn scheduled_bans(&self) -> DbResult<BTreeMap<String, i64>> {
@@ -848,7 +898,7 @@ impl SecurityDatabase {
 
     fn ip_pairs(&self, sql: &str) -> DbResult<BTreeMap<String, i64>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(sql).map_err(e)?;
+        let mut stmt = conn.prepare_cached(sql).map_err(e)?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
             .map_err(e)?;
@@ -873,8 +923,7 @@ impl SecurityDatabase {
     }
 
     pub fn last_ban_detail(&self, ip: &str) -> String {
-        self.lock()
-            .query_row(
+        qr(&self.lock(),
                 "SELECT detail FROM security_events WHERE ip = ?1 AND event_type = ?2 ORDER BY ts DESC LIMIT 1",
                 params![ip, EVENT_BAN_APPLIED],
                 |r| r.get::<_, Option<String>>(0),
@@ -916,7 +965,7 @@ impl SecurityDatabase {
         args.push(SqlValue::Integer(limit));
         let conn = self.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT ts FROM security_events WHERE ip = ? AND ts > ? \
                  AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?)) \
                  ORDER BY ts LIMIT ?",
@@ -935,7 +984,7 @@ impl SecurityDatabase {
     pub fn ban_history(&self, ip: &str, limit: i64) -> DbResult<Vec<(i64, i64)>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT ts, detail FROM security_events WHERE ip = ?1 AND event_type = ?2 ORDER BY ts DESC LIMIT ?3")
+            .prepare_cached("SELECT ts, detail FROM security_events WHERE ip = ?1 AND event_type = ?2 ORDER BY ts DESC LIMIT ?3")
             .map_err(e)?;
         let mut out: Vec<(i64, i64)> = stmt
             .query_map(params![ip, EVENT_BAN_APPLIED, limit], |r| {
@@ -979,16 +1028,16 @@ impl SecurityDatabase {
     }
 
     pub fn last_applied_ban(&self, ip: &str) -> Option<(i64, i64)> {
-        self.lock()
-            .query_row(
-                "SELECT code, until FROM ban_decisions WHERE ip = ?1 AND action = 'applied' \
+        qr(
+            &self.lock(),
+            "SELECT code, until FROM ban_decisions WHERE ip = ?1 AND action = 'applied' \
                  AND outcome = 'applied' ORDER BY ts DESC, id DESC LIMIT 1",
-                params![ip],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
+            params![ip],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
     }
 
     pub fn signature_paths_since(&self, ip: &str, since: i64) -> i64 {
@@ -1025,7 +1074,7 @@ impl SecurityDatabase {
     pub fn events_for(&self, ip: &str, since: i64, limit: i64) -> DbResult<Vec<StoredEvent>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT ts, event_type, source, site, category, detail, handled \
                  FROM security_events WHERE ip = ?1 AND ts >= ?2 ORDER BY ts DESC, id DESC LIMIT ?3",
             )
@@ -1070,7 +1119,7 @@ impl SecurityDatabase {
     pub fn active_addresses(&self, since: i64, limit: i64) -> DbResult<Vec<String>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT ip, COUNT(*) AS hits FROM security_events WHERE ts >= ?1 GROUP BY ip ORDER BY hits DESC LIMIT ?2")
+            .prepare_cached("SELECT ip, COUNT(*) AS hits FROM security_events WHERE ts >= ?1 GROUP BY ip ORDER BY hits DESC LIMIT ?2")
             .map_err(e)?;
         let rows = stmt
             .query_map(params![since, limit], |r| r.get::<_, String>(0))
@@ -1078,23 +1127,29 @@ impl SecurityDatabase {
         rows.collect::<Result<Vec<_>, _>>().map_err(e)
     }
 
+    /// Known addresses for the sweep, in (first_seen, ip) order after the
+    /// cursor, seen since `active_since`: an address with no finding inside
+    /// the scoring window scores nothing, so judging it again is wasted work
+    /// (~4% of the table had events in a day on a production gateway).
     pub fn enforcement_addresses(
         &self,
         after: (i64, &str),
         before: i64,
         limit: i64,
+        active_since: i64,
     ) -> DbResult<Vec<(i64, String)>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT first_seen, ip FROM ip_state WHERE (first_seen, ip) > (?1, ?2) AND first_seen <= ?3 \
-                 ORDER BY first_seen, ip LIMIT ?4",
+                 AND last_seen >= ?5 ORDER BY first_seen, ip LIMIT ?4",
             )
             .map_err(e)?;
         let rows = stmt
-            .query_map(params![after.0, after.1, before, limit], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_map(
+                params![after.0, after.1, before, limit, active_since],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
             .map_err(e)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(e)
     }
@@ -1102,7 +1157,7 @@ impl SecurityDatabase {
     pub fn recent_findings(&self, limit: i64) -> DbResult<Vec<(String, i64, String, bool)>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT ip, ts, event_type, handled FROM security_events ORDER BY id DESC LIMIT ?1",
             )
             .map_err(e)?;
@@ -1122,20 +1177,21 @@ impl SecurityDatabase {
     pub fn cooldown_passed(&self, fingerprint: &str, ts: i64, window: i64) -> DbResult<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
-        let last: Option<i64> = tx
-            .query_row(
-                "SELECT last_ts FROM event_cooldowns WHERE fingerprint = ?1",
-                params![fingerprint],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(e)?;
+        let last: Option<i64> = qr(
+            &tx,
+            "SELECT last_ts FROM event_cooldowns WHERE fingerprint = ?1",
+            params![fingerprint],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(e)?;
         if let Some(last) = last {
             if ts - last < window {
                 return Ok(false);
             }
         }
-        tx.execute(
+        ex(
+            &tx,
             "INSERT INTO event_cooldowns (fingerprint, last_ts) VALUES (?1, ?2) \
              ON CONFLICT (fingerprint) DO UPDATE SET last_ts = excluded.last_ts",
             params![fingerprint, ts],
@@ -1153,36 +1209,36 @@ impl SecurityDatabase {
     ) -> DbResult<BTreeMap<String, i64>> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
-        let mut events = tx
-            .execute(
-                "DELETE FROM security_events WHERE ts < ?1 AND event_type NOT IN (?2, ?3)",
-                params![events_before, EVENT_BAN_APPLIED, EVENT_BAN_LIFTED],
-            )
-            .map_err(e)?;
-        events += tx
-            .execute(
-                "DELETE FROM security_events WHERE ts < ?1 AND event_type IN (?2, ?3)",
-                params![bans_before, EVENT_BAN_APPLIED, EVENT_BAN_LIFTED],
-            )
-            .map_err(e)?;
-        let cooldowns = tx
-            .execute(
-                "DELETE FROM event_cooldowns WHERE last_ts < ?1",
-                params![events_before],
-            )
-            .map_err(e)?;
-        let addresses = tx
-            .execute(
-                "DELETE FROM ip_state WHERE last_seen < ?1 AND banned_until = 0",
-                params![events_before],
-            )
-            .map_err(e)?;
-        let sign_ins = tx
-            .execute(
-                "DELETE FROM sign_ins WHERE at < ?1",
-                params![sign_ins_before],
-            )
-            .map_err(e)?;
+        let mut events = ex(
+            &tx,
+            "DELETE FROM security_events WHERE ts < ?1 AND event_type NOT IN (?2, ?3)",
+            params![events_before, EVENT_BAN_APPLIED, EVENT_BAN_LIFTED],
+        )
+        .map_err(e)?;
+        events += ex(
+            &tx,
+            "DELETE FROM security_events WHERE ts < ?1 AND event_type IN (?2, ?3)",
+            params![bans_before, EVENT_BAN_APPLIED, EVENT_BAN_LIFTED],
+        )
+        .map_err(e)?;
+        let cooldowns = ex(
+            &tx,
+            "DELETE FROM event_cooldowns WHERE last_ts < ?1",
+            params![events_before],
+        )
+        .map_err(e)?;
+        let addresses = ex(
+            &tx,
+            "DELETE FROM ip_state WHERE last_seen < ?1 AND banned_until = 0",
+            params![events_before],
+        )
+        .map_err(e)?;
+        let sign_ins = ex(
+            &tx,
+            "DELETE FROM sign_ins WHERE at < ?1",
+            params![sign_ins_before],
+        )
+        .map_err(e)?;
         tx.commit().map_err(e)?;
         let mut out = BTreeMap::new();
         out.insert("events".to_string(), events as i64);
@@ -1206,7 +1262,8 @@ impl SecurityDatabase {
             vec!["?"; RATE_WARNING_COLUMNS.len()].join(", ")
         );
         for ep in episodes {
-            tx.execute(
+            ex(
+                &tx,
                 &sql,
                 params![
                     ep.ip,
@@ -1267,14 +1324,13 @@ impl SecurityDatabase {
     pub fn prune_rate_warnings(&self, before: i64, keep: i64) -> DbResult<i64> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;
-        let mut deleted = tx
-            .execute(
-                "DELETE FROM rate_warnings WHERE ended < ?1",
-                params![before],
-            )
-            .map_err(e)?;
-        deleted += tx
-            .execute(
+        let mut deleted = ex(
+            &tx,
+            "DELETE FROM rate_warnings WHERE ended < ?1",
+            params![before],
+        )
+        .map_err(e)?;
+        deleted += ex(&tx,
                 "DELETE FROM rate_warnings WHERE id NOT IN (SELECT id FROM rate_warnings ORDER BY id DESC LIMIT ?1)",
                 params![keep.max(0)],
             )
@@ -1346,8 +1402,7 @@ impl SecurityDatabase {
             for ban in &bans {
                 let ip = ban["ip"].as_str().unwrap_or("");
                 let ts = ban["ts"].as_i64().unwrap_or(0);
-                let (first_ts, findings): (Option<i64>, i64) = conn
-                    .query_row(
+                let (first_ts, findings): (Option<i64>, i64) = qr(&conn,
                         "SELECT MIN(ts), COUNT(*) FROM security_events \
                          WHERE ip = ?1 AND ts BETWEEN ?2 AND ?3 AND event_type NOT IN (?4,?5,?6,?7)",
                         params![ip, ts - 86400, ts + 5, quiet[0], quiet[1], quiet[2], quiet[3]],
@@ -1373,15 +1428,15 @@ impl SecurityDatabase {
                 }
                 seen.insert(ip.clone());
                 ended += 1;
-                let again: Option<i64> = conn
-                    .query_row(
-                        "SELECT 1 FROM security_events WHERE ip = ?1 AND ts > ?2 \
+                let again: Option<i64> = qr(
+                    &conn,
+                    "SELECT 1 FROM security_events WHERE ip = ?1 AND ts > ?2 \
                          AND event_type NOT IN (?3,?4,?5,?6) LIMIT 1",
-                        params![ip, until, quiet[0], quiet[1], quiet[2], quiet[3]],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(e)?;
+                    params![ip, until, quiet[0], quiet[1], quiet[2], quiet[3]],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(e)?;
                 came_back += i64::from(again.is_some());
             }
         }
@@ -1514,28 +1569,42 @@ impl SecurityDatabase {
     }
 
     pub fn stats(&self) -> DbResult<Value> {
+        let now = utc_now();
+        let mut cache = self.stats_cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, value)) = cache.as_ref() {
+            if now - at < STATS_CACHE_SECONDS && now >= *at {
+                return Ok(value.clone());
+            }
+        }
+        let value = self.stats_uncached()?;
+        *cache = Some((now, value.clone()));
+        Ok(value)
+    }
+
+    fn stats_uncached(&self) -> DbResult<Value> {
         let conn = self.lock();
-        let version: Option<i64> = conn
-            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
-            .optional()
-            .map_err(e)?;
-        let (rows, oldest, newest): (i64, Option<i64>, Option<i64>) = conn
-            .query_row(
-                "SELECT COUNT(*), MIN(ts), MAX(ts) FROM security_events",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(e)?;
-        let (arows, excluded, unenf): (i64, Option<i64>, Option<i64>) = conn
-            .query_row(
-                "SELECT COUNT(*), SUM(CASE WHEN excluded = 1 THEN 1 ELSE 0 END), \
+        let version: Option<i64> = qr(&conn, "SELECT version FROM schema_version", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(e)?;
+        let (rows, oldest, newest): (i64, Option<i64>, Option<i64>) = qr(
+            &conn,
+            "SELECT COUNT(*), MIN(ts), MAX(ts) FROM security_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(e)?;
+        let (arows, excluded, unenf): (i64, Option<i64>, Option<i64>) = qr(
+            &conn,
+            "SELECT COUNT(*), SUM(CASE WHEN excluded = 1 THEN 1 ELSE 0 END), \
                  SUM(CASE WHEN enforceable = 0 THEN 1 ELSE 0 END) FROM ip_state",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(e)?;
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(e)?;
         let mut stmt = conn
-            .prepare("SELECT event_type, COUNT(*) AS value FROM security_events GROUP BY event_type ORDER BY value DESC LIMIT 20")
+            .prepare_cached("SELECT event_type, COUNT(*) AS value FROM security_events GROUP BY event_type ORDER BY value DESC LIMIT 20")
             .map_err(e)?;
         let mut by_type = Map::new();
         let rows_iter = stmt
@@ -1588,6 +1657,7 @@ fn add_column(
     if existing.iter().any(|c| c == column) {
         return Ok(());
     }
+    // Built text, run once: not for the statement cache.
     tx.execute(
         &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
         [],
@@ -1709,6 +1779,54 @@ mod tests {
         let gone = db.apply_retention(0, 0, 10_000).unwrap();
         assert_eq!(gone["sign_ins"], 1);
         assert_eq!(db.signed_in_at("198.51.100.20"), 0);
+    }
+
+    // The sweep reads only addresses seen inside the scoring window; the
+    // rest score nothing however long they stay in ip_state.
+    #[test]
+    fn sweep_reads_only_recently_active_addresses() {
+        let db = temp_db("sweep");
+        let v = Verdict {
+            excluded: false,
+            reason: String::new(),
+            source: String::new(),
+        };
+        db.observe_ip("203.0.113.1", 100, &v).unwrap(); // seen long ago
+        db.observe_ip("203.0.113.2", 100, &v).unwrap();
+        db.observe_ip("203.0.113.2", 9_000, &v).unwrap(); // seen again lately
+        db.observe_ip("203.0.113.3", 9_500, &v).unwrap();
+        let got: Vec<String> = db
+            .enforcement_addresses((0, ""), 10_000, 100, 8_000)
+            .unwrap()
+            .into_iter()
+            .map(|(_, ip)| ip)
+            .collect();
+        assert_eq!(
+            got,
+            vec!["203.0.113.2".to_string(), "203.0.113.3".to_string()]
+        );
+    }
+
+    // /health's counts are reused for a minute.
+    #[test]
+    fn stats_are_cached_for_a_minute() {
+        let db = temp_db("stats");
+        let first = db.stats().unwrap();
+        db.record_events(&[NewEvent {
+            ts: 1,
+            ip: "203.0.113.9".into(),
+            event_type: "X".into(),
+            source: "t".into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        assert_eq!(db.stats().unwrap(), first, "cached answer");
+        *db.stats_cache.lock().unwrap() = None;
+        assert_ne!(
+            db.stats().unwrap(),
+            first,
+            "recounted once the cache is gone"
+        );
     }
 
     #[test]

@@ -385,3 +385,57 @@ fn only_the_allow_lists_lift_a_ban() {
     assert!(shared.allow_listed("198.51.100.7"), "listed and signed in");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// An address whose sign-in lapses is queued at once, not left to the
+// periodic sweep (which now runs every few cycles).
+#[test]
+fn a_lapsed_sign_in_is_queued_for_judgement() {
+    let shared = test_shared();
+    let row = |gpc0: &str| {
+        let mut f = HashMap::new();
+        f.insert("gpc0".to_string(), gpc0.to_string());
+        f
+    };
+    let mut e = shared.engine();
+    let mut both = HashMap::new();
+    both.insert("192.0.2.31".to_string(), row("1"));
+    both.insert("192.0.2.32".to_string(), row("1"));
+    assert!(e.sink.exclusions.refresh_authenticated(&both).is_empty());
+    let mut one = HashMap::new();
+    one.insert("192.0.2.32".to_string(), row("1"));
+    one.insert("192.0.2.33".to_string(), row("0"));
+    assert_eq!(
+        e.sink.exclusions.refresh_authenticated(&one),
+        vec!["192.0.2.31".to_string()]
+    );
+}
+
+// The sweep: a forced pass from the first address at start, then every
+// SWEEP_EVERY_CYCLES cycles; a queue overflow forces a new pass from the start.
+#[test]
+fn sweep_runs_forced_from_the_start_then_periodically() {
+    let shared = test_shared();
+    let mut e = shared.engine();
+    assert_eq!(
+        e.sweep_now(),
+        (true, true),
+        "start: forced, from the first address"
+    );
+    assert_eq!(e.sweep_now(), (true, false), "the forced pass continues");
+    e.sweep_pass_done();
+    let due: Vec<bool> = (0..12).map(|_| e.sweep_now().0).collect();
+    assert_eq!(due.iter().filter(|d| **d).count(), 2, "{due:?}");
+    e.sink.queue.overflowed += 1;
+    assert_eq!(
+        e.sweep_now(),
+        (true, true),
+        "marks were dropped: a full pass"
+    );
+    e.sweep_pass_done();
+    e.force_sweep();
+    assert_eq!(
+        e.sweep_now(),
+        (true, true),
+        "a mode or list change: from the start again"
+    );
+}

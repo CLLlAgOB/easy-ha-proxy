@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub type Tables = HashMap<String, HashMap<String, HashMap<String, String>>>;
 
@@ -42,12 +42,58 @@ fn threshold_re() -> &'static Regex {
     )
 }
 
+/// A value read out of a configuration file, kept until the file changes
+/// (path, modification time and size). guardd asks for the thresholds and
+/// the shield lists every cycle; reading and regex-scanning a 145 KB
+/// haproxy.cfg twice per cycle for a file that changes on an apply was
+/// most of the per-cycle read volume.
+/// What a cache holds: the path, its signature when read, and the value.
+type ConfigSlot<T> = Option<(String, Option<(i128, u64)>, T)>;
+
+pub struct ConfigCache<T> {
+    slot: Mutex<ConfigSlot<T>>,
+}
+
+impl<T: Clone> Default for ConfigCache<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone> ConfigCache<T> {
+    pub const fn new() -> Self {
+        Self {
+            slot: Mutex::new(None),
+        }
+    }
+
+    pub fn get(&self, path: &str, read: impl FnOnce(&str) -> T) -> T {
+        let p = if path.is_empty() {
+            haproxy_config_path()
+        } else {
+            path.to_string()
+        };
+        let sig = file_signature(&p);
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_path, cached_sig, value)) = slot.as_ref() {
+            if *cached_path == p && *cached_sig == sig && sig.is_some() {
+                return value.clone();
+            }
+        }
+        let value = read(&p);
+        *slot = Some((p, sig, value.clone()));
+        value
+    }
+}
+
 /// Map each counter table to the value HAProxy treats as too much.
 pub fn read_thresholds(path: &str) -> HashMap<String, i64> {
-    let Some(text) = read_cfg(path) else {
-        return HashMap::new();
-    };
-    threshold_thresholds_from(&text)
+    static CACHE: ConfigCache<HashMap<String, i64>> = ConfigCache::new();
+    CACHE.get(path, |p| {
+        read_cfg(p)
+            .map(|text| threshold_thresholds_from(&text))
+            .unwrap_or_default()
+    })
 }
 
 fn threshold_thresholds_from(text: &str) -> HashMap<String, i64> {
@@ -513,6 +559,28 @@ pub fn file_signature(path: &str) -> Option<(i128, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_reads_are_cached_until_the_file_changes() {
+        let dir = std::env::temp_dir().join(format!("guardd-cfgcache-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("haproxy.cfg");
+        let p = path.to_string_lossy().to_string();
+        let cache: ConfigCache<usize> = ConfigCache::new();
+        let reads = std::cell::Cell::new(0);
+        let read = |q: &str| {
+            reads.set(reads.get() + 1);
+            fs::read_to_string(q).map(|t| t.len()).unwrap_or(0)
+        };
+        fs::write(&path, "abc").unwrap();
+        assert_eq!(cache.get(&p, read), 3);
+        assert_eq!(cache.get(&p, read), 3);
+        assert_eq!(reads.get(), 1, "unchanged file: read once");
+        fs::write(&path, "abcdef").unwrap();
+        assert_eq!(cache.get(&p, read), 6);
+        assert_eq!(reads.get(), 2, "changed file: read again");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn admin_ban_exemption_follows_the_marker() {

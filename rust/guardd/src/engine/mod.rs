@@ -23,7 +23,7 @@ use crate::livebuf::{
     ENFORCEMENT_QUEUE_LIMIT, ENFORCEMENT_RECOVERY_EVENTS, ENFORCEMENT_SWEEP_RESERVE,
     FAST_REACTION_TICK_SECONDS, LIVE_BUDGET_MAX_MIB, LIVE_BUDGET_MAX_SECONDS, LIVE_BUDGET_MIN_MIB,
     LIVE_BUDGET_STATE_KEY, LIVE_BUDGET_STEP_MIB, LIVE_FAST_TICK_SECONDS, LIVE_REFILL_BYTES,
-    LIVE_REFILL_CHUNK_BYTES, LIVE_REFILL_FULL, MIB,
+    LIVE_REFILL_CHUNK_BYTES, LIVE_REFILL_FULL, MIB, SWEEP_EVERY_CYCLES,
 };
 use crate::parser::{parse_access_line, ParsedRequest};
 use crate::reqlog::RequestLog;
@@ -365,6 +365,16 @@ pub struct Engine {
     enforcement_scan_after: (i64, String),
     enforcement_scan_before: i64,
     enforcement_checked: usize,
+    /// Cycles since start; the periodic sweep runs every SWEEP_EVERY_CYCLES.
+    sweep_cycle: u64,
+    /// A full sweep is owed now: start, enforce switched on, a new ban policy,
+    /// changed exclusion lists -- anything that can unblock a waiting address.
+    pub sweep_forced: bool,
+    /// The forced pass under way started from the first address.
+    sweep_forced_running: bool,
+    /// The queue's overflow count the last sweep saw: a rise means marks were
+    /// dropped, and only a full sweep reaches those addresses.
+    sweep_overflow_seen: u64,
     pub fast_enforcements: u64,
     pub running: Arc<AtomicBool>,
     pub lag_bytes: Arc<AtomicU64>,
@@ -375,6 +385,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Engine {
+    /// Owe a full sweep, from the first address: something changed that can
+    /// unblock an address anywhere in the table.
+    pub fn force_sweep(&mut self) {
+        self.sweep_forced = true;
+        self.sweep_forced_running = false;
+    }
+
+    /// Whether this cycle sweeps, and whether it starts a forced pass from
+    /// the first address (the caller resets its cursor then).
+    pub(super) fn sweep_now(&mut self) -> (bool, bool) {
+        self.sweep_cycle += 1;
+        if self.sink.queue.overflowed > self.sweep_overflow_seen {
+            self.sweep_overflow_seen = self.sink.queue.overflowed;
+            self.force_sweep();
+        }
+        if self.sweep_forced && !self.sweep_forced_running {
+            self.sweep_forced_running = true;
+            return (true, true);
+        }
+        (
+            self.sweep_forced || self.sweep_cycle.is_multiple_of(SWEEP_EVERY_CYCLES),
+            false,
+        )
+    }
+
+    /// A pass reached the end of the active addresses.
+    pub(super) fn sweep_pass_done(&mut self) {
+        if self.sweep_forced_running {
+            self.sweep_forced = false;
+            self.sweep_forced_running = false;
+        }
+    }
+
     pub fn new(
         config: GuardConfig,
         db: Arc<SecurityDatabase>,
@@ -506,6 +549,10 @@ impl Engine {
             excluded_observations: 0,
             enforcement_scan_after: scan_after,
             enforcement_scan_before: scan_before,
+            sweep_cycle: 0,
+            sweep_forced: true,
+            sweep_forced_running: false,
+            sweep_overflow_seen: 0,
             enforcement_checked: 0,
             fast_enforcements: 0,
             running: Arc::new(AtomicBool::new(false)),

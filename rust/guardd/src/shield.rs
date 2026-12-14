@@ -4,7 +4,7 @@
 
 use crate::constants::MODE_ENFORCE;
 use crate::context::RuleException;
-use crate::haconfig::haproxy_config_path;
+use crate::haconfig::ConfigCache;
 use crate::runtime::{runtime_command, RuntimeError};
 use crate::signatures::SignatureEngine;
 use regex::Regex;
@@ -42,20 +42,18 @@ pub fn read_shield_files(path: &str) -> Option<BTreeMap<String, String>> {
         &R,
         r"(?m)^\s*# guardd-shield segments=(?P<segments>\S+) paths=(?P<paths>\S+) exempt=(?P<exempt>\S+)\s*$",
     );
-    let p = if path.is_empty() {
-        haproxy_config_path()
-    } else {
-        path.to_string()
-    };
-    let text = fs::read(&p)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).into_owned())?;
-    let c = marker.captures(&text)?;
-    let mut out = BTreeMap::new();
-    for k in ["segments", "paths", "exempt"] {
-        out.insert(k.to_string(), c[k].to_string());
-    }
-    Some(out)
+    static CACHE: ConfigCache<Option<BTreeMap<String, String>>> = ConfigCache::new();
+    CACHE.get(path, |p| {
+        let text = fs::read(p)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())?;
+        let c = marker.captures(&text)?;
+        let mut out = BTreeMap::new();
+        for k in ["segments", "paths", "exempt"] {
+            out.insert(k.to_string(), c[k].to_string());
+        }
+        Some(out)
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

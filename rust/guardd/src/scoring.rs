@@ -370,8 +370,13 @@ impl ExclusionModel {
         true
     }
 
-    pub fn refresh_authenticated(&mut self, rows: &HashMap<String, HashMap<String, String>>) {
-        self.authenticated.clear();
+    /// Replace the signed-in set from tbl_ip_auth; returns the addresses that
+    /// left it (their exemption is over, so their findings count again).
+    pub fn refresh_authenticated(
+        &mut self,
+        rows: &HashMap<String, HashMap<String, String>>,
+    ) -> Vec<String> {
+        let previous = std::mem::take(&mut self.authenticated);
         for (ip, fields) in rows {
             let gpc0 = fields
                 .get("gpc0")
@@ -381,6 +386,9 @@ impl ExclusionModel {
                 self.authenticated.insert(ip.clone());
             }
         }
+        let mut left: Vec<String> = previous.difference(&self.authenticated).cloned().collect();
+        left.sort();
+        left
     }
 
     pub fn network_count(&self) -> usize {

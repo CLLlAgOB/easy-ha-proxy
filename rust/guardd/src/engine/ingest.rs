@@ -102,6 +102,8 @@ impl Engine {
                 continue;
             }
             self.legacy_observed.retain(|(i, _)| *i != ip);
+            // HAProxy's own ban is over: adaptive protection may act now.
+            self.sink.queue.mark(&ip, false);
             self.db.record_decision(
                 &ip,
                 now,
@@ -141,7 +143,12 @@ impl Engine {
         if !self.unreadable_tables.contains("tbl_ip_auth") {
             let empty = HashMap::new();
             let auth_rows = tables.get("tbl_ip_auth").unwrap_or(&empty);
-            self.sink.exclusions.refresh_authenticated(auth_rows);
+            // An address leaving tbl_ip_auth is judged again now. Its recorded
+            // sign-in still protects it (legacy: always; u02: 7 days), so this
+            // mostly confirms that; trust running out is left to the sweep.
+            for ip in self.sink.exclusions.refresh_authenticated(auth_rows) {
+                self.sink.queue.mark(&ip, false);
+            }
             let mut authenticated: Vec<String> = auth_rows
                 .iter()
                 .filter(|(_, f)| field_int(f, "gpc0") > 0)
@@ -186,6 +193,9 @@ impl Engine {
             });
             let verdict = self.sink.exclusions.verdict(ip);
             self.db.observe_ip(ip, now, &verdict)?;
+            // Weighed under the legacy policy: judged now (it was only ever
+            // reached by the periodic sweep, which no longer runs every cycle).
+            self.sink.queue.mark(ip, false);
         }
         if active != self.known_bans {
             let list: Vec<&String> = active.iter().take(KNOWN_BANS_MAX).collect();
@@ -261,6 +271,8 @@ impl Engine {
                         .map_err(|e| e.to_string())?;
                 }
                 self.db.forget_manual_ban(&ip)?;
+                // The hand ban is over: its findings count again.
+                self.sink.queue.mark(&ip, false);
                 continue;
             }
             if held || record.seen_at >= now {
@@ -339,6 +351,7 @@ impl Engine {
         if previous == policy {
             return Ok(policy);
         }
+        self.force_sweep();
         let mut record = json!({"policy": policy, "since": now, "previous": previous});
         if policy == BAN_POLICY_U02 {
             match self.snapshot_bans(now) {
@@ -442,6 +455,8 @@ impl Engine {
             if code == 0 {
                 continue;
             }
+            // Its legacy ban was all that stood in the way of an adaptive one.
+            self.sink.queue.mark(ip, false);
             lifted += 1;
             let key = code.to_string();
             let left = self.legacy_bans.get(&key).copied().unwrap_or(0) - 1;

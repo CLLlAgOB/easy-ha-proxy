@@ -51,6 +51,12 @@ pub const ENFORCEMENT_SWEEP_RESERVE: usize = 50;
 pub const ENFORCEMENT_QUEUE_LIMIT: usize = 4096;
 pub const ENFORCEMENT_RECOVERY_EVENTS: i64 = 1000;
 pub const ENFORCEMENT_CURSOR_KEY: &str = "enforcement_scan_after";
+/// The sweep of known addresses runs every this many cycles (~1 min), not
+/// every cycle. Findings, legacy bans ending or lifted, hand bans running out
+/// and sign-ins lapsing queue an address at once; a full pass is forced on a
+/// mode or policy switch, changed exclusion lists and a queue overflow. What
+/// is left to the sweep is u02 trust running out, a minute late at most.
+pub const SWEEP_EVERY_CYCLES: u64 = 6;
 
 /// A user agent as the log template writes it: every character outside
 /// `[a-z0-9./;:_-]` made "_" (the input is already lower case).
