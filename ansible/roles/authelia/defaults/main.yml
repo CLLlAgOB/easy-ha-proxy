@@ -92,7 +92,7 @@ mail_subject: "[Authelia] {title}"
 authelia_notification_language: "en"
 
 # Relay image.
-mail_relay_image: "juanluisbaptiste/postfix:1.11.0"
+mail_relay_image: "juanluisbaptiste/postfix:1.12.0"
 authelia_redis_image: "redis:8.12.2-alpine"
 
 # Docker network for Authelia and related services.

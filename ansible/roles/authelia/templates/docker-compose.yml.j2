@@ -37,7 +37,7 @@ services:
 {% endif %}
 
   mail_relay:
-    image: {{ mail_relay_image | default('juanluisbaptiste/postfix:1.11.0') }}
+    image: {{ mail_relay_image | default('juanluisbaptiste/postfix:1.12.0') }}
     container_name: mail_relay
 {% if not relay_enabled %}
     # Keep the trusted service definition available for web-managed mode
