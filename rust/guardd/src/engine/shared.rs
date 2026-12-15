@@ -1158,11 +1158,12 @@ pub fn run(shared: Arc<Shared>) {
         })
     };
     let mut next_maintenance = Instant::now() + Duration::from_secs_f64(maintenance_every);
+    let mut counters: Option<(i64, i64)> = None;
+    let mut counters_read: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
         crate::watchdog::beat();
         let started = Instant::now();
         let tables = Engine::read_tables(&shared.config.haproxy_socket, &shared.stop);
-        let counters = crate::runtime::request_counters(&shared.config.haproxy_socket);
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
@@ -1183,6 +1184,15 @@ pub fn run(shared: Arc<Shared>) {
         crate::watchdog::beat();
         shared.engine().report_failing();
         shared.flush_alerts();
+        // HAProxy's request count for the blind-log check, read after the
+        // cycle (the next one judges with it) and at most every half
+        // minute: the check works in minutes.
+        if !shared.stop.load(Ordering::SeqCst)
+            && counters_read.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
+        {
+            counters = crate::runtime::request_counters(&shared.config.haproxy_socket);
+            counters_read = Some(Instant::now());
+        }
         if Instant::now() >= next_maintenance {
             if let Err(err) = shared.run_maintenance() {
                 log_warn(&format!("Maintenance pass failed: {err}"));

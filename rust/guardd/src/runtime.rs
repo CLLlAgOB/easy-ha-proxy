@@ -318,8 +318,21 @@ pub fn connect_unix(path: &str, timeout: Duration) -> io::Result<UnixStream> {
 /// bounded by `RUNTIME_MAX_BYTES`.
 #[cfg(unix)]
 pub fn runtime_command(socket_path: &str, command: &str) -> Result<String, RuntimeError> {
-    let mut stream = connect_unix(socket_path, Duration::from_secs(RUNTIME_TIMEOUT_SECONDS))?;
-    let timeout = Duration::from_secs(RUNTIME_TIMEOUT_SECONDS);
+    runtime_command_within(
+        socket_path,
+        command,
+        Duration::from_secs(RUNTIME_TIMEOUT_SECONDS),
+    )
+}
+
+/// `runtime_command` with its own time limit (connect, write and answer).
+#[cfg(unix)]
+pub fn runtime_command_within(
+    socket_path: &str,
+    command: &str,
+    timeout: Duration,
+) -> Result<String, RuntimeError> {
+    let mut stream = connect_unix(socket_path, timeout)?;
     stream.set_write_timeout(Some(timeout))?;
 
     let mut payload = Vec::with_capacity(command.len() + 1);
@@ -353,6 +366,15 @@ pub fn runtime_command(socket_path: &str, command: &str) -> Result<String, Runti
 }
 
 #[cfg(not(unix))]
+pub fn runtime_command_within(
+    socket_path: &str,
+    command: &str,
+    _timeout: Duration,
+) -> Result<String, RuntimeError> {
+    runtime_command(socket_path, command)
+}
+
+#[cfg(not(unix))]
 pub fn runtime_command(_socket_path: &str, _command: &str) -> Result<String, RuntimeError> {
     Err(RuntimeError::Io(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -366,12 +388,15 @@ pub fn runtime_command(_socket_path: &str, _command: &str) -> Result<String, Run
 /// every connection to this admin socket counts there too, so guardd's own
 /// table reads looked like traffic on a gateway nobody visits.
 pub fn request_counters(socket_path: &str) -> Option<(i64, i64)> {
-    let info = runtime_command(socket_path, "show info").ok()?;
+    // Short: a slow answer only skips one reading, and a stop must not
+    // wait for it.
+    let limit = Duration::from_secs(2);
+    let info = runtime_command_within(socket_path, "show info", limit).ok()?;
     let pid = info
         .lines()
         .find_map(|l| l.strip_prefix("Pid:"))
         .and_then(|v| v.trim().parse().ok())?;
-    let stat = runtime_command(socket_path, "show stat -1 1 -1").ok()?;
+    let stat = runtime_command_within(socket_path, "show stat -1 1 -1", limit).ok()?;
     Some((pid, frontend_requests(&stat)?))
 }
 
