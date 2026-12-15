@@ -771,3 +771,35 @@ fn a_cursor_that_resumes_from_the_rotated_file_keeps_its_backlog() {
     let last = crate::livebuf::line_epoch(&line_at(2, "203.0.113.7", "/", 200)).unwrap();
     assert_eq!(e.replay_before, Some(last));
 }
+
+// A manual ban cleared by hand while the cycle worked on a table read
+// before is not taken for a new one placed by hand; a ban nobody cleared is.
+#[test]
+fn a_manual_ban_cleared_meanwhile_is_not_taken_on_again() {
+    let shared = test_shared();
+    let now = utc_now();
+    let mut bans: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for ip in ["198.51.100.31", "198.51.100.32"] {
+        let fields: HashMap<String, String> = [
+            ("gpt0".to_string(), MANUAL_BAN_CODE.to_string()),
+            ("gpc0".to_string(), "1".to_string()),
+            ("exp".to_string(), "600000".to_string()),
+        ]
+        .into();
+        bans.insert(ip.to_string(), fields);
+    }
+    let mut e = shared.engine();
+    e.touched_by_hand
+        .insert("198.51.100.31".to_string(), now - 5);
+    e.keep_manual_bans(&bans, now).unwrap();
+    drop(e);
+    let known = shared.db.manual_bans().unwrap();
+    assert!(
+        !known.contains_key("198.51.100.31"),
+        "cleared by hand meanwhile"
+    );
+    assert!(
+        known.contains_key("198.51.100.32"),
+        "placed by hand and kept"
+    );
+}

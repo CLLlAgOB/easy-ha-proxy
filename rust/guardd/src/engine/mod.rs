@@ -94,7 +94,7 @@ impl From<RuntimeError> for EngineError {
 
 pub type EResult<T> = Result<T, EngineError>;
 
-fn log_warn(msg: &str) {
+pub(crate) fn log_warn(msg: &str) {
     eprintln!("[WARNING] easy-ha-proxy-guardd: {msg}");
 }
 
@@ -399,6 +399,13 @@ pub struct Engine {
     /// Addresses with a finding read late (STALE_LINE_SECONDS), and that
     /// finding's time: their next ban decision scores them as of then.
     pub late_findings: HashMap<String, i64>,
+    /// Addresses whose ban was placed or cleared by hand lately, and when:
+    /// the manual-ban check works on a table read at the start of the cycle,
+    /// and took a ban cleared since for a new one placed by hand, or dropped
+    /// the record of one placed since as gone from the table.
+    pub touched_by_hand: HashMap<String, i64>,
+    /// When the cycle's tables were read (0: unknown, the cycle's clock).
+    pub tables_read_at: i64,
     pub fast_enforcements: u64,
     pub running: Arc<AtomicBool>,
     pub lag_bytes: Arc<AtomicU64>,
@@ -638,6 +645,8 @@ impl Engine {
             sweep_overflow_seen: 0,
             manual_seen: HashMap::new(),
             late_findings: HashMap::new(),
+            touched_by_hand: HashMap::new(),
+            tables_read_at: 0,
             enforcement_checked: 0,
             fast_enforcements: 0,
             running: Arc::new(AtomicBool::new(false)),

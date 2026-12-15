@@ -652,6 +652,16 @@ impl Shared {
                 }
                 e.apply_promotions();
             }
+            let new_bans: HashMap<String, i64> = applied
+                .iter()
+                .map(|ip| {
+                    (
+                        ip.clone(),
+                        codes.get(ip).copied().unwrap_or(ADAPTIVE_BAN_CODE),
+                    )
+                })
+                .collect();
+            cut_tcp_sessions(&enforcer, &new_bans);
             Ok(json!({"applied": applied, "lifted": lifted, "enforcing": true}))
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
@@ -712,6 +722,16 @@ impl Shared {
                 e.fast_enforcements += applied.len() as u64;
                 e.check_burst(applied.len(), now);
             }
+            let new_bans: HashMap<String, i64> = applied
+                .iter()
+                .map(|ip: &String| {
+                    (
+                        ip.clone(),
+                        codes.get(ip).copied().unwrap_or(ADAPTIVE_BAN_CODE),
+                    )
+                })
+                .collect();
+            cut_tcp_sessions(&enforcer, &new_bans);
             Ok(json!({"applied": applied, "enforcing": true}))
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
@@ -723,6 +743,14 @@ impl Shared {
     }
 
     pub fn place_manual_ban(&self, ip: &str, now: Option<i64>) -> EResult<Value> {
+        let marked = ip.trim().to_string();
+        self.engine().mark_touched_by_hand(&marked);
+        let result = self.place_manual_ban_now(ip, now);
+        self.engine().mark_touched_by_hand(&marked);
+        result
+    }
+
+    fn place_manual_ban_now(&self, ip: &str, now: Option<i64>) -> EResult<Value> {
         let now = now.unwrap_or_else(utc_now);
         let checked = ip.trim().to_string();
         if !enforceable(&checked) {
@@ -786,6 +814,10 @@ impl Shared {
                 "HAProxy refused the ban on {checked}"
             )));
         }
+        cut_tcp_sessions(
+            &enforcer,
+            &[(checked.clone(), MANUAL_BAN_CODE)].into_iter().collect(),
+        );
         let mut until = now + MANUAL_BAN_DEFAULT_SECONDS;
         if let Ok(rows) = read_table(&haproxy_socket, "tbl_ban", &format!("key {checked}")) {
             if let Some(fields) = rows.get(&checked) {
@@ -834,6 +866,14 @@ impl Shared {
     }
 
     pub fn forget_ban(&self, ip: &str, now: Option<i64>) -> EResult<Value> {
+        let marked = ip.trim().to_string();
+        self.engine().mark_touched_by_hand(&marked);
+        let result = self.forget_ban_now(ip, now);
+        self.engine().mark_touched_by_hand(&marked);
+        result
+    }
+
+    fn forget_ban_now(&self, ip: &str, now: Option<i64>) -> EResult<Value> {
         let now = now.unwrap_or_else(utc_now);
         let checked = ip.trim().to_string();
         if checked.is_empty() {
@@ -989,6 +1029,22 @@ impl Shared {
         let mut deleted =
             self.db
                 .apply_retention(cutoff, ban_cutoff, sign_in_cutoff, cooldown_cutoff)?;
+        // Rows a late finding can still be scored against stay: the window
+        // and the decay before it.
+        let (window, decay) = {
+            let e = self.engine();
+            (e.sink.policy.window_seconds, e.sink.policy.decay_seconds)
+        };
+        let (events, addresses) =
+            self.db
+                .cap_rows(EVENTS_MAX_ROWS, ADDRESSES_MAX_ROWS, now - window - decay)?;
+        if events + addresses > 0 {
+            log_warn(&format!(
+                "security.db over its row limit: {events} old findings and {addresses} old addresses deleted"
+            ));
+            *deleted.entry("events".into()).or_insert(0) += events;
+            *deleted.entry("addresses".into()).or_insert(0) += addresses;
+        }
         deleted.insert(
             "rate_warnings".into(),
             self.db.prune_rate_warnings(
@@ -1048,11 +1104,13 @@ impl Shared {
         &self,
         tables: Result<(Tables, BTreeSet<String>), String>,
         counters: Option<(i64, i64)>,
+        read_at: i64,
     ) -> Result<Value, String> {
         let now = utc_now();
         let mut problems: Vec<String> = Vec::new();
         let (from_tables, budget) = {
             let mut e = self.engine();
+            e.tables_read_at = read_at;
             if e.sink.exclusions.reload_files(false) {
                 e.force_sweep();
             }
@@ -1163,6 +1221,27 @@ impl Shared {
     }
 }
 
+/// Close the open sessions of newly banned addresses (address -> code) on
+/// the TCP proxies that check bans (see Enforcer::cut_sessions).
+fn cut_tcp_sessions(enforcer: &Enforcer, targets: &HashMap<String, i64>) {
+    if targets.is_empty() {
+        return;
+    }
+    let frontends = crate::haconfig::read_ban_checked_tcp_frontends("");
+    let cut = enforcer.cut_sessions(targets, &frontends);
+    if cut > 0 {
+        let mut who: Vec<&String> = targets.keys().collect();
+        who.sort();
+        log_info(&format!(
+            "Closed {cut} open TCP proxy session(s) of {}, banned now",
+            who.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+}
+
 /// Whether a standing tbl_ban entry of ours must be written again now: it
 /// still carries our code, HAProxy keeps it less than an hour longer
 /// (`left` seconds; -1 = unknown), the ban has longer than that to run, and
@@ -1242,11 +1321,12 @@ pub fn run(shared: Arc<Shared>) {
     while !shared.stop.load(Ordering::SeqCst) {
         crate::watchdog::beat();
         let started = Instant::now();
+        let read_at = utc_now();
         let tables = Engine::read_tables(&shared.config.haproxy_socket, &shared.stop);
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
-        match shared.poll_cycle(tables, counters) {
+        match shared.poll_cycle(tables, counters, read_at) {
             Ok(_) => {}
             Err(err) => {
                 let n = {

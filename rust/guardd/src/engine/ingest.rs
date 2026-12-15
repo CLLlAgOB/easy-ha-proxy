@@ -226,6 +226,20 @@ impl Engine {
         Ok(written + self.ingest_rate_tables(tables, now)?)
     }
 
+    /// Placed or cleared by hand since a minute before the tables were read
+    /// (the mark can come before the read while the change comes after it).
+    /// A mark from the future (a clock stepped back) does not count.
+    fn touched_lately(&self, ip: &str, now: i64) -> bool {
+        let read_at = if self.tables_read_at > 0 {
+            self.tables_read_at.min(now)
+        } else {
+            now
+        };
+        self.touched_by_hand
+            .get(ip)
+            .is_some_and(|at| *at > read_at - FORGET_HOLD_SECONDS && *at <= now + 5)
+    }
+
     pub fn keep_manual_bans(
         &mut self,
         bans: &HashMap<String, HashMap<String, String>>,
@@ -237,6 +251,9 @@ impl Engine {
         let mut ips: Vec<&String> = bans.keys().collect();
         ips.sort();
         for ip in ips {
+            if self.touched_lately(ip, now) {
+                continue;
+            }
             let fields = &bans[ip];
             if field_int(fields, "gpc0") > 0 && field_int(fields, "gpt0") == MANUAL_BAN_CODE {
                 let remaining = (field_int(fields, "exp") / 1000).max(0);
@@ -281,6 +298,9 @@ impl Engine {
         let mut restored = 0;
         self.manual_seen.retain(|ip, _| records.contains_key(ip));
         for (ip, mut record) in records {
+            if self.touched_lately(&ip, now) {
+                continue;
+            }
             if let Some(seen) = self.manual_seen.get(&ip) {
                 record.seen_at = record.seen_at.max(*seen);
             }

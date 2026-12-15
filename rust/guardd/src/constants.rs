@@ -96,6 +96,15 @@ pub const CATCH_UP_SLICE_MS: u64 = 250;
 /// window then counts only what really happened lately, and the step
 /// ladder sees when it happened.
 pub const STALE_LINE_SECONDS: i64 = 900;
+/// Row limits of security.db (see SecurityDatabase::cap_rows).
+pub const EVENTS_MAX_ROWS: i64 = 300_000;
+pub const ADDRESSES_MAX_ROWS: i64 = 200_000;
+/// At most this many rows are deleted for the limits in one maintenance
+/// pass (the first after an update may find a large excess).
+pub const CAP_ROWS_PER_PASS: i64 = 50_000;
+/// A ban cleared by hand is left alone by the manual-ban check this long:
+/// longer than a cycle, whose table was read before the clearing.
+pub const FORGET_HOLD_SECONDS: i64 = 60;
 /// At most this many addresses wait with a late finding (see late_findings).
 pub const LATE_FINDINGS_MAX: usize = 20_000;
 

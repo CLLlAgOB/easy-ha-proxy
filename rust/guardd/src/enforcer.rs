@@ -1,10 +1,11 @@
 //! HAProxy stick-table ban enforcer and bounded two-tier enforcement queue.
 
+use crate::haconfig::TcpBanCheck;
 use crate::runtime::{read_table, runtime_command, GuardConfig, RuntimeError, MODE_ENFORCE};
 use crate::scoring::enforceable;
 use hashlink::LinkedHashMap;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const ADAPTIVE_BAN_CODE: i64 = 40;
 pub const ADAPTIVE_PAGE_CODE: i64 = 41;
@@ -165,6 +166,75 @@ impl Enforcer {
         }
         self.clear_entry(ip)?;
         Ok(true)
+    }
+
+    /// Close the established sessions of newly banned addresses (`targets`:
+    /// address -> ban code) on the TCP proxies that check bans. HAProxy
+    /// refuses their new connections there, but a session opened before the
+    /// ban -- a remote desktop, a shell -- lived on until it closed. What a
+    /// frontend's rule lets through (a first-step page, a signed-in address)
+    /// is left alone. One `show sess` for all of them; how many were closed.
+    pub fn cut_sessions(
+        &self,
+        targets: &HashMap<String, i64>,
+        frontends: &BTreeMap<String, TcpBanCheck>,
+    ) -> usize {
+        if targets.is_empty() || frontends.is_empty() {
+            return 0;
+        }
+        let signed_in: HashSet<String> = targets
+            .keys()
+            .filter(|ip| {
+                read_table(&self.haproxy_socket, "tbl_ip_auth", &format!("key {ip}"))
+                    .ok()
+                    .and_then(|rows| rows.get(ip.as_str()).map(|f| field_i64(f, "gpc0") > 0))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        let out = match runtime_command(&self.haproxy_socket, "show sess") {
+            Ok(out) => out,
+            Err(e) => {
+                crate::engine::log_warn(&format!(
+                    "Could not list HAProxy sessions to close those of new bans: {e}"
+                ));
+                return 0;
+            }
+        };
+        let mut cut = 0;
+        for line in out.lines() {
+            // 0x55f1c0e4d000: proto=tcpv4 src=198.51.100.9:41234 fe=fe_tcp_x be=...
+            let Some((ptr, rest)) = line.split_once(": ") else {
+                continue;
+            };
+            if !ptr.starts_with("0x") {
+                continue;
+            }
+            let (mut src, mut fe) = (None, None);
+            for token in rest.split_whitespace() {
+                if let Some(v) = token.strip_prefix("src=") {
+                    src = Some(v);
+                } else if let Some(v) = token.strip_prefix("fe=") {
+                    fe = Some(v);
+                }
+            }
+            let (Some(src), Some(fe)) = (src, fe) else {
+                continue;
+            };
+            let host = src.rsplit_once(':').map_or(src, |(h, _)| h);
+            let (Some(code), Some(check)) = (targets.get(host), frontends.get(fe)) else {
+                continue;
+            };
+            if (*code == ADAPTIVE_PAGE_CODE && check.page_passes)
+                || (check.signed_in_passes && signed_in.contains(host))
+            {
+                continue;
+            }
+            if runtime_command(&self.haproxy_socket, &format!("shutdown session {ptr}")).is_ok() {
+                cut += 1;
+            }
+        }
+        cut
     }
 
     /// When the running HAProxy process started; 0 if it cannot be told.
@@ -437,6 +507,66 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_secs(2),
             "enforcement queue operations at {limit} took {elapsed:?}"
+        );
+    }
+
+    // The open sessions of a newly banned address on the TCP proxies that
+    // check bans are closed; its sessions elsewhere, and other addresses',
+    // are left alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_ban_closes_open_tcp_proxy_sessions() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("guardd-cut-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("admin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..3 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 256];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                if cmd.starts_with("show table tbl_ip_auth") {
+                    let _ = s.write_all(b"# table: tbl_ip_auth, type: ip, size:1024, used:0\n");
+                } else if cmd == "show sess" {
+                    let _ = s.write_all(
+                        b"0x1a: proto=tcpv4 src=198.51.100.9:40000 fe=fe_tcp_rdp be=be_tcp_rdp srv=s1 ts=00\n\
+                          0x1b: proto=tcpv4 src=198.51.100.9:40001 fe=fe_https be=be_app srv=s1 ts=00\n\
+                          0x1c: proto=tcpv4 src=198.51.100.10:40002 fe=fe_tcp_rdp be=be_tcp_rdp srv=s1 ts=00\n",
+                    );
+                }
+                asked.push(cmd);
+            }
+            asked
+        });
+        let config = GuardConfig {
+            haproxy_socket: sock.to_string_lossy().into_owned(),
+            ..GuardConfig::default()
+        };
+        let enforcer = Enforcer::new(&config, Some("enforce"));
+        let frontends: BTreeMap<String, crate::haconfig::TcpBanCheck> = [(
+            "fe_tcp_rdp".to_string(),
+            crate::haconfig::TcpBanCheck::default(),
+        )]
+        .into();
+        let targets: HashMap<String, i64> = [("198.51.100.9".to_string(), 40)].into();
+        let cut = enforcer.cut_sessions(&targets, &frontends);
+        let asked = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cut, 1);
+        assert_eq!(
+            asked,
+            [
+                "show table tbl_ip_auth key 198.51.100.9",
+                "show sess",
+                "shutdown session 0x1a"
+            ]
         );
     }
 }

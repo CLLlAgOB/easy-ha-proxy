@@ -25,6 +25,15 @@ impl Engine {
             .unwrap_or(now)
     }
 
+    /// A ban on `ip` is being placed or cleared by hand now (see
+    /// touched_by_hand); marks older than the hold go.
+    pub fn mark_touched_by_hand(&mut self, ip: &str) {
+        let t = utc_now();
+        self.touched_by_hand
+            .retain(|_, at| (0..FORGET_HOLD_SECONDS * 3).contains(&(t - *at)));
+        self.touched_by_hand.insert(ip.to_string(), t);
+    }
+
     /// A decision was made for `ip` scoring it at `at`: its late finding is
     /// done with, unless a newer one came in meanwhile.
     pub(super) fn judged(&mut self, ip: &str, at: i64) {

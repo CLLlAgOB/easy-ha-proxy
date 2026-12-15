@@ -1256,6 +1256,80 @@ impl SecurityDatabase {
         Ok(true)
     }
 
+    /// Keep security_events and ip_state under a row limit: a scan from
+    /// hundreds of thousands of addresses grew them without bound for the
+    /// whole retention time. Only rows older than `keep_after` go, oldest
+    /// first, down to 90% of the limit and at most CAP_ROWS_PER_PASS a pass.
+    /// Kept: ban events and every finding of an address that was ever banned
+    /// (the step ladder and the quality report read them); signature
+    /// findings go only when the rest was not enough (they let a returning
+    /// scanner be recognised); addresses with a sign-in. Returns (events,
+    /// addresses) deleted.
+    pub fn cap_rows(
+        &self,
+        max_events: i64,
+        max_addresses: i64,
+        keep_after: i64,
+    ) -> DbResult<(i64, i64)> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(e)?;
+        let count = |tx: &rusqlite::Transaction, sql: &str| -> DbResult<i64> {
+            qr(tx, sql, [], |r| r.get(0)).map_err(e)
+        };
+        let cap = crate::constants::CAP_ROWS_PER_PASS;
+        let mut events = 0i64;
+        if count(&tx, "SELECT count(*) FROM security_events")? > max_events {
+            for signatures in [false, true] {
+                let total = count(&tx, "SELECT count(*) FROM security_events")?;
+                // Signature findings only while still over the limit itself.
+                if signatures && total <= max_events {
+                    break;
+                }
+                let limit = (total - max_events * 9 / 10).min(cap - events);
+                if limit <= 0 {
+                    break;
+                }
+                let kinds = if signatures { "IN" } else { "NOT IN" };
+                let sql = format!(
+                    "DELETE FROM security_events WHERE id IN (SELECT id FROM security_events \
+                     WHERE ts < ?1 AND event_type NOT IN (?2, ?3) \
+                     AND event_type {kinds} (?4, ?5, ?6) \
+                     AND NOT EXISTS (SELECT 1 FROM ban_decisions d \
+                     WHERE d.ip = security_events.ip AND d.action = 'applied') \
+                     ORDER BY ts LIMIT ?7)"
+                );
+                events += tx
+                    .execute(
+                        &sql,
+                        params![
+                            keep_after,
+                            EVENT_BAN_APPLIED,
+                            EVENT_BAN_LIFTED,
+                            EVENT_SCANNER_PATH,
+                            EVENT_SCANNER_DECISIVE,
+                            EVENT_QUERY_INJECTION,
+                            limit
+                        ],
+                    )
+                    .map_err(e)? as i64;
+            }
+        }
+        let mut addresses = 0i64;
+        let total = count(&tx, "SELECT count(*) FROM ip_state")?;
+        if total > max_addresses {
+            addresses = ex(
+                &tx,
+                "DELETE FROM ip_state WHERE ip IN (SELECT ip FROM ip_state \
+                 WHERE last_seen < ?1 AND banned_until = 0 AND authenticated_at = 0 \
+                 ORDER BY last_seen LIMIT ?2)",
+                params![keep_after, (total - max_addresses * 9 / 10).min(cap)],
+            )
+            .map_err(e)? as i64;
+        }
+        tx.commit().map_err(e)?;
+        Ok((events, addresses))
+    }
+
     pub fn apply_retention(
         &self,
         events_before: i64,
@@ -1944,6 +2018,64 @@ mod tests {
         assert_eq!(
             sorted_json(&json!({"b": 1, "a": {"d": 2.5, "c": 3.0}})),
             r#"{"a": {"c": 3.0, "d": 2.5}, "b": 1}"#
+        );
+    }
+
+    // Over the row limit, the oldest rows outside the kept window go first;
+    // ban events stay.
+    #[test]
+    fn rows_over_the_limit_are_trimmed_oldest_first() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let mut events = Vec::new();
+        for i in 0..100i64 {
+            events.push(NewEvent {
+                ts: 1000 + i,
+                ip: format!("198.51.100.{}", i % 50),
+                event_type: if i == 0 {
+                    EVENT_BAN_APPLIED.into()
+                } else if i % 2 == 0 {
+                    "NOT_FOUND_ENUMERATION".into()
+                } else {
+                    "SCANNER_PATH".into()
+                },
+                source: "test".into(),
+                category: String::new(),
+                site: String::new(),
+                detail: String::new(),
+                handled: false,
+            });
+        }
+        db.record_events(&events).unwrap();
+        let (deleted, _) = db.cap_rows(50, 1_000_000, 1090).unwrap();
+        let left: i64 = db
+            .lock()
+            .query_row("SELECT count(*) FROM security_events", [], |r| r.get(0))
+            .unwrap();
+        let ban_left: i64 = db
+            .lock()
+            .query_row(
+                "SELECT count(*) FROM security_events WHERE event_type = ?1",
+                [EVENT_BAN_APPLIED],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted, 55);
+        assert_eq!(left, 45);
+        assert_eq!(ban_left, 1);
+        let old_plain: i64 = db
+            .lock()
+            .query_row(
+                "SELECT count(*) FROM security_events \
+                 WHERE event_type = 'NOT_FOUND_ENUMERATION' AND ts < 1090",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_plain, 0, "plain findings go before signature ones");
+        assert_eq!(
+            db.cap_rows(50, 1_000_000, 1090).unwrap(),
+            (0, 0),
+            "under the limit now"
         );
     }
 

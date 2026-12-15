@@ -104,6 +104,67 @@ fn threshold_thresholds_from(text: &str) -> HashMap<String, i64> {
     out
 }
 
+/// What a TCP-mode frontend's ban check lets through anyway.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TcpBanCheck {
+    /// A first step of an adaptive ban (code 41) passes (fe_tls_router sends
+    /// it on to the page).
+    pub page_passes: bool,
+    /// A signed-in address (`!ip_auth_ok`) passes.
+    pub signed_in_passes: bool,
+}
+
+/// The TCP-mode frontends that refuse a banned address's connections (a
+/// `tcp-request connection reject` on `src_get_gpc0(tbl_ban)`), with what
+/// their rule lets through anyway.
+pub fn read_ban_checked_tcp_frontends(path: &str) -> BTreeMap<String, TcpBanCheck> {
+    static CACHE: ConfigCache<BTreeMap<String, TcpBanCheck>> = ConfigCache::new();
+    CACHE.get(path, |p| {
+        read_cfg(p)
+            .map(|text| ban_checked_tcp_frontends_from(&text))
+            .unwrap_or_default()
+    })
+}
+
+pub fn ban_checked_tcp_frontends_from(text: &str) -> BTreeMap<String, TcpBanCheck> {
+    let mut out = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut tcp = false;
+    let mut check: Option<TcpBanCheck> = None;
+    let mut finish = |name: Option<String>, tcp: bool, check: Option<TcpBanCheck>| {
+        if let (Some(name), true, Some(check)) = (name, tcp, check) {
+            out.insert(name, check);
+        }
+    };
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            finish(current.take(), tcp, check.take());
+            tcp = false;
+            let mut words = t.split_whitespace();
+            if matches!(words.next(), Some("frontend" | "listen")) {
+                current = words.next().map(str::to_string);
+            }
+            continue;
+        }
+        if current.is_some() {
+            tcp |= t == "mode tcp";
+            if t.starts_with("tcp-request connection reject") && t.contains("src_get_gpc0(tbl_ban)")
+            {
+                check = Some(TcpBanCheck {
+                    page_passes: t.contains("src_get_gpt0(tbl_ban) eq 41"),
+                    signed_in_passes: t.contains("!ip_auth_ok"),
+                });
+            }
+        }
+    }
+    finish(current, tcp, check);
+    out
+}
+
 /// Every name the gateway serves, from its own valid_host ACL.
 pub fn read_site_names(path: &str) -> HashSet<String> {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -634,5 +695,25 @@ backend tbl_rate_site1
         assert_eq!(haproxy_seconds("10s"), 10);
         assert_eq!(haproxy_seconds("1500"), 1);
         assert_eq!(haproxy_seconds("1m"), 60);
+    }
+
+    #[test]
+    fn tcp_proxies_with_the_ban_check_are_found() {
+        let cfg = "frontend fe_https\n    mode http\n    http-request deny if { src_get_gpc0(tbl_ban) gt 0 }\n\
+frontend fe_tcp_rdp\n    mode tcp\n    bind ipv4@*:3389\n    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !ip_whitelist\n\
+frontend fe_tcp_open\n    mode tcp\n    bind ipv4@*:2222\n\
+backend be_tcp_rdp\n    mode tcp\n";
+        let found = ban_checked_tcp_frontends_from(cfg);
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["fe_tcp_rdp"]);
+        assert_eq!(found["fe_tcp_rdp"], TcpBanCheck::default());
+        let router = "frontend fe_tls_router\n    mode tcp\n    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !{ src_get_gpt0(tbl_ban) eq 41 } !ip_whitelist !ip_auth_ok\n";
+        let found = ban_checked_tcp_frontends_from(router);
+        assert_eq!(
+            found["fe_tls_router"],
+            TcpBanCheck {
+                page_passes: true,
+                signed_in_passes: true
+            }
+        );
     }
 }
