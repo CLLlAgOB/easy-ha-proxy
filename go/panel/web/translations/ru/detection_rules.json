@@ -81,6 +81,7 @@
     "invalid HTTP protocol": "Недопустимая версия протокола HTTP.",
     "24 distinct missing paths, 90% failures, three half-hour windows within six hours": "24 разных отсутствующих пути, от 90% неудачных запросов, не менее трёх получасовых окон за шесть часов",
     "Ten different usernames from one IP within fifteen minutes; warning only": "Десять разных имён пользователей с одного IP за пятнадцать минут; только предупреждение",
+    "Ten different usernames from one IP within fifteen minutes; observation by default, can count towards bans": "Десять разных имён пользователей с одного IP за пятнадцать минут; по умолчанию наблюдение, можно засчитывать в баны",
     "Ten different IPs target one username within fifteen minutes; warning only": "Десять разных IP обращаются к одному имени пользователя за пятнадцать минут; только предупреждение",
     "Twenty failed first-factor logins from one IP within fifteen minutes; warning only": "Двадцать неудачных попыток первого фактора с одного IP за пятнадцать минут; только предупреждение",
     "Log unavailable": "Журнал недоступен",

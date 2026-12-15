@@ -34,6 +34,12 @@ pub const DETECTION_SLOW_KEY: &str = "detection_slow_v1";
 pub const DETECTION_MAX_RULES: usize = 128;
 pub const DETECTION_MAX_EXCEPTIONS: usize = 128;
 pub const DETECTION_MAX_TRACKED: usize = 256;
+/// (address, host) pairs the slow-enumeration tracker follows: a pair takes
+/// a place only with its first missing page (404/410), so ordinary visitors
+/// no longer pushed patient scanners out of 256 places shared by everyone.
+pub const DETECTION_SLOW_TRACKED: usize = 4096;
+/// The tracker is saved at most this often (it changes with every miss).
+pub const DETECTION_SLOW_SAVE_SECONDS: i64 = 300;
 pub const DETECTION_MAX_STATS: usize = 128;
 pub const DETECTION_TTL: i64 = 24 * 3600;
 pub const LOGIN_CORRELATIONS_KEY: &str = "detection_login_correlations_v1";
@@ -71,7 +77,7 @@ pub const DETECTION_NEW_RULES: [(&str, &str); 7] = [
 pub const DETECTION_WARNING_RULES: [(&str, &str); 3] = [
     (
         "auth:credential-spray",
-        "Ten different usernames from one IP within fifteen minutes; warning only",
+        "Ten different usernames from one IP within fifteen minutes; observation by default, can count towards bans",
     ),
     (
         "auth:distributed-login",
@@ -98,8 +104,12 @@ fn is_new_rule(name: &str) -> bool {
     DETECTION_NEW_RULES.iter().any(|(n, _)| *n == name)
 }
 
+/// The login correlation that may count towards bans when the operator
+/// says so; the other two stay warnings (a busy office NAT can reach them).
+pub const ENFORCEABLE_LOGIN_RULE: &str = "auth:credential-spray";
+
 fn is_warning_rule(name: &str) -> bool {
-    DETECTION_WARNING_RULES.iter().any(|(n, _)| *n == name)
+    name != ENFORCEABLE_LOGIN_RULE && DETECTION_WARNING_RULES.iter().any(|(n, _)| *n == name)
 }
 
 fn rx(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
@@ -486,10 +496,10 @@ pub fn validate_detection_config(
         }
         mode_map.insert(k.clone(), v.as_str().unwrap_or("observe").to_string());
     }
-    if mode_map
-        .iter()
-        .any(|(k, v)| v == "enforce" && (is_warning_rule(k) || k.starts_with("auth:")))
-    {
+    if mode_map.iter().any(|(k, v)| {
+        v == "enforce"
+            && (is_warning_rule(k) || (k.starts_with("auth:") && k != ENFORCEABLE_LOGIN_RULE))
+    }) {
         return Err("login correlations are warning-only".into());
     }
     let mut exclusions = Vec::new();
@@ -634,7 +644,8 @@ impl DetectionMatch {
 pub struct DetectionContext {
     pub config: DetectionSettings,
     stats: Vec<(String, StatRow)>,
-    slow: Vec<((String, String), SlowEntry)>,
+    slow: LinkedHashMap<SlowKey, SlowEntry>,
+    slow_saved: i64,
     pub evictions: u64,
     pub state_errors: u64,
     pub last_saved: i64,
@@ -645,7 +656,8 @@ impl DetectionContext {
         let mut ctx = Self {
             config: DetectionSettings::default(),
             stats: Vec::new(),
-            slow: Vec::new(),
+            slow: LinkedHashMap::new(),
+            slow_saved: 0,
             evictions: 0,
             state_errors: 0,
             last_saved: 0,
@@ -669,9 +681,11 @@ impl DetectionContext {
                 Err(()) => ctx.state_errors += 1,
             }
         }
-        for row in ctx.saved_rows(database, DETECTION_SLOW_KEY, DETECTION_MAX_TRACKED) {
+        for row in ctx.saved_rows(database, DETECTION_SLOW_KEY, DETECTION_SLOW_TRACKED) {
             match restore_slow(&row, now) {
-                Ok(Some((key, entry))) => ctx.slow.push((key, entry)),
+                Ok(Some((key, entry))) => {
+                    ctx.slow.insert(key, entry);
+                }
                 Ok(None) => {}
                 Err(()) => ctx.state_errors += 1,
             }
@@ -960,26 +974,24 @@ impl DetectionContext {
         let host: String = request.host.chars().take(253).collect();
         let key = (request.client_ip.clone(), host);
         let slot = now.div_euclid(1800);
-        let pos = self.slow.iter().position(|(k, _)| *k == key);
-        let mut entry = match pos {
-            Some(p) => self.slow.remove(p).1,
-            None => SlowEntry {
-                last: now,
-                buckets: BTreeMap::new(),
-            },
-        };
+        let miss = request.status == 404 || request.status == 410;
+        if !miss && !self.slow.contains_key(&key) {
+            return String::new();
+        }
+        let entry = self.slow.entry(key.clone()).or_insert_with(|| SlowEntry {
+            last: now,
+            buckets: BTreeMap::new(),
+        });
         entry.last = entry.last.max(now);
         let newest = entry.last.div_euclid(1800);
         if slot < newest - 11 {
-            // Put it back where it was: Python returns before move_to_end.
-            let at = pos.unwrap_or(self.slow.len()).min(self.slow.len());
-            self.slow.insert(at, (key, entry));
+            // Too old for its windows: left where it was.
             return String::new();
         }
         entry.buckets.retain(|&b, _| b >= newest - 11);
         let bucket = entry.buckets.entry(slot).or_default();
         bucket.total += 1;
-        if request.status == 404 || request.status == 410 {
+        if miss {
             bucket.missing += 1;
             let digest = address_key(&request.path);
             if bucket.paths.len() < 32 && !bucket.paths.contains(&digest) {
@@ -1000,9 +1012,9 @@ impl DetectionContext {
             .values()
             .filter(|b| !b.paths.is_empty())
             .count();
-        self.slow.push((key, entry));
-        while self.slow.len() > DETECTION_MAX_TRACKED {
-            self.slow.remove(0);
+        self.slow.to_back(&key);
+        while self.slow.len() > DETECTION_SLOW_TRACKED {
+            self.slow.pop_front();
             self.evictions += 1;
         }
         if missing < 24 || missing * 10 < total * 9 {
@@ -1027,15 +1039,33 @@ impl DetectionContext {
             return Ok(());
         }
         self.stats.retain(|(_, v)| v.last >= now - DETECTION_TTL);
-        self.slow.retain(|(_, v)| v.last >= now - 6 * 3600);
+        self.slow.retain(|_, v| v.last >= now - 6 * 3600);
         let stats: Vec<Value> = self
             .stats
             .iter()
             .map(|(name, v)| stat_json(name, v, true))
             .collect();
+        let mut states = vec![(
+            DETECTION_STATS_KEY.to_string(),
+            Value::from(stats).to_string(),
+        )];
+        // The tracker changes with every miss: saved every few minutes, and
+        // only the pairs that missed something (a place a restart can lose
+        // without harm otherwise).
+        if force || now - self.slow_saved >= DETECTION_SLOW_SAVE_SECONDS {
+            self.slow_saved = now;
+            states.push((DETECTION_SLOW_KEY.to_string(), self.slow_json().to_string()));
+        }
+        database.set_states(&states)?;
+        self.last_saved = now;
+        Ok(())
+    }
+
+    fn slow_json(&self) -> Value {
         let slow: Vec<Value> = self
             .slow
             .iter()
+            .filter(|(_, v)| v.buckets.values().any(|b| b.missing > 0))
             .map(|((ip, host), v)| {
                 let buckets: Vec<Value> = v
                     .buckets
@@ -1049,18 +1079,7 @@ impl DetectionContext {
                 json!([[ip, host], v.last, buckets])
             })
             .collect();
-        database.set_states(&[
-            (
-                DETECTION_STATS_KEY.to_string(),
-                Value::from(stats).to_string(),
-            ),
-            (
-                DETECTION_SLOW_KEY.to_string(),
-                Value::from(slow).to_string(),
-            ),
-        ])?;
-        self.last_saved = now;
-        Ok(())
+        Value::from(slow)
     }
 
     pub fn summary(&self, sigs: &SignatureEngine) -> Value {
@@ -1071,7 +1090,11 @@ impl DetectionContext {
         {
             new_rules.insert((*k).into(), json!(v));
         }
-        let mut warning: Vec<&str> = DETECTION_WARNING_RULES.iter().map(|(k, _)| *k).collect();
+        let mut warning: Vec<&str> = DETECTION_WARNING_RULES
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| *k != ENFORCEABLE_LOGIN_RULE)
+            .collect();
         warning.sort_unstable();
         let stats: Vec<Value> = self
             .stats
@@ -1102,7 +1125,7 @@ impl DetectionContext {
             "warning_only": warning,
             "stats": stats,
             "limits": {
-                "tracked": DETECTION_MAX_TRACKED,
+                "tracked": DETECTION_SLOW_TRACKED,
                 "tracked_now": self.slow.len(),
                 "evictions": self.evictions,
                 "window_hours": 24,
@@ -1375,6 +1398,12 @@ type LoginBuckets = BTreeMap<i64, (i64, Vec<u32>)>;
 #[derive(Debug)]
 pub struct LoginCorrelations {
     entries: Vec<(String, LoginBuckets)>,
+    /// Addresses auth:credential-spray matched in "count towards bans" mode;
+    /// the engine records their findings (it owns the event sink).
+    pub enforced: Vec<String>,
+    /// The name an address just tried that does not exist: Authelia logs it
+    /// on a line of its own and the failed attempt after it with user ''.
+    unknown_names: HashMap<String, (String, i64)>,
     pub cursor: LogCursor,
     pub enabled: bool,
     pub dropped: u64,
@@ -1389,6 +1418,8 @@ impl LoginCorrelations {
         let cursor = cursor_from_state(path, saved.get("cursor"));
         let mut lc = Self {
             entries: Vec::new(),
+            enforced: Vec::new(),
+            unknown_names: HashMap::new(),
             cursor,
             enabled: !path.is_empty(),
             dropped: 0,
@@ -1461,7 +1492,26 @@ impl LoginCorrelations {
             return;
         }
         static MSG: OnceLock<Regex> = OnceLock::new();
+        static UNKNOWN: OnceLock<Regex> = OnceLock::new();
         let msg = obj.get("msg").map(value_text).unwrap_or_default();
+        // A name that does not exist: Authelia names it here only, and the
+        // failed attempt that follows says user ''. Spraying made-up names,
+        // the common case, counted as one nameless address before.
+        if let Some(m) = rx(&UNKNOWN, r"with username input '([^']{1,256})'").captures(&msg) {
+            let seen = (|| -> Option<(String, i64)> {
+                let ip: std::net::IpAddr =
+                    obj.get("remote_ip").and_then(Value::as_str)?.parse().ok()?;
+                let stamp = parse_iso_time(obj.get("time").map(value_text)?.as_str())?;
+                Some((ip.to_string(), stamp))
+            })();
+            if let Some((ip, stamp)) = seen {
+                if self.unknown_names.len() >= 1024 {
+                    self.unknown_names.clear();
+                }
+                self.unknown_names.insert(ip, (m[1].to_string(), stamp));
+            }
+            return;
+        }
         let Some(m) = rx(
             &MSG,
             r"^Unsuccessful 1FA authentication attempt by user '([^']{0,256})'",
@@ -1473,7 +1523,7 @@ impl LoginCorrelations {
             let ip: std::net::IpAddr =
                 obj.get("remote_ip").and_then(Value::as_str)?.parse().ok()?;
             let stamp = parse_iso_time(obj.get("time").map(value_text)?.as_str())?;
-            let username: String = obj
+            let mut username: String = obj
                 .get("username")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
@@ -1481,6 +1531,13 @@ impl LoginCorrelations {
                 .chars()
                 .take(256)
                 .collect();
+            if username.is_empty() {
+                if let Some((name, at)) = self.unknown_names.remove(&ip.to_string()) {
+                    if (stamp - at).abs() <= 5 {
+                        username = name;
+                    }
+                }
+            }
             Some((ip.to_string(), stamp, username))
         })();
         let Some((ip, stamp, username)) = parsed else {
@@ -1545,6 +1602,9 @@ impl LoginCorrelations {
                     let (mut action, _) = context.action(rule, &request, now, "observe");
                     if action != "excepted" && exclusions.verdict(&ip).excluded {
                         action = "trusted".into();
+                    }
+                    if action == "enforce" && rule == ENFORCEABLE_LOGIN_RULE {
+                        self.enforced.push(ip.to_string());
                     }
                     context.note(rule, &request, now, &action);
                 }
@@ -2051,6 +2111,99 @@ impl UnknownHosts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request_for(ip: &str, path: &str, status: u16) -> ParsedRequest {
+        static SIGS: OnceLock<SignatureEngine> = OnceLock::new();
+        let sigs = SIGS.get_or_init(SignatureEngine::builtin);
+        crate::parser::parse_access_line(
+            &format!(
+                "2027-01-15T08:00:00+00:00 gw haproxy[1]: {ip}:40000 [15/Jan/2027:08:00:00.000] \
+                 fe_https~ be_app/s1 0/0/1/2/3 {status} 120 ---- 1/1/0/0/0 0/0 id=r1 host=app.example \
+                 ua=curl/8.0 auth_user=- GET {path} HTTP/1.1"
+            ),
+            sigs,
+        )
+        .expect("parse")
+    }
+
+    // Ordinary visitors take no place in the slow-enumeration tracker: only
+    // a missing page does, so patient scanners are not pushed out by them.
+    #[test]
+    fn only_misses_take_a_place_in_the_slow_tracker() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let sigs = SignatureEngine::builtin();
+        let mut ctx = DetectionContext::new(&db, &sigs, 1000);
+        for i in 0..5000 {
+            ctx.observe_slow(
+                &request_for(&format!("198.51.{}.{}", i / 250, i % 250), "/page", 200),
+                1000,
+                false,
+            );
+        }
+        assert_eq!(ctx.slow.len(), 0, "served pages take no place");
+        ctx.observe_slow(&request_for("203.0.113.5", "/missing", 404), 1000, false);
+        ctx.observe_slow(&request_for("203.0.113.5", "/page", 200), 1001, false);
+        assert_eq!(ctx.slow.len(), 1);
+        for i in 0..(DETECTION_SLOW_TRACKED as i64) {
+            ctx.observe_slow(
+                &request_for(&format!("198.51.{}.{}", i / 250, i % 250), "/missing", 404),
+                1002,
+                false,
+            );
+        }
+        assert_eq!(ctx.slow.len(), DETECTION_SLOW_TRACKED);
+        assert!(
+            !ctx.slow
+                .contains_key(&("203.0.113.5".to_string(), "app.example".to_string())),
+            "the least recent pair goes first"
+        );
+    }
+
+    // Made-up names: Authelia names them on their own line and logs the
+    // failed attempt after it with user ''. Twelve of them from one address
+    // are a credential spray, counted towards bans when set so.
+    #[test]
+    fn spraying_made_up_names_is_seen() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let sigs = SignatureEngine::builtin();
+        let now = 1_800_000_000;
+        let mut ctx = DetectionContext::new(&db, &sigs, now);
+        let mut config = ctx.config.to_json();
+        config["modes"] = json!({"auth:credential-spray": "enforce"});
+        ctx.replace(&config, &db, &sigs).unwrap();
+        let mut lc = LoginCorrelations::new("/nonexistent/authelia.log", &db, now);
+        let exclusions = ExclusionModel::from_config(&crate::runtime::GuardConfig::default());
+        let time = "2027-01-15T08:00:00Z";
+        let stamp = parse_iso_time(time).unwrap();
+        for i in 0..12 {
+            for msg in [
+                format!("Error occurred getting details for user with username input 'nobody{i}' which usually indicates they do not exist"),
+                "Unsuccessful 1FA authentication attempt by user ''".to_string(),
+            ] {
+                let line = json!({"error": "user not found", "level": "error", "method": "POST",
+                    "msg": msg, "path": "/api/firstfactor", "remote_ip": "203.0.113.77", "time": time});
+                lc.observe(&line.to_string(), stamp, &exclusions, &mut ctx);
+            }
+        }
+        assert!(
+            lc.enforced.iter().any(|ip| ip == "203.0.113.77"),
+            "{:?}",
+            lc.enforced
+        );
+    }
+
+    // auth:credential-spray may count towards bans; the other login
+    // correlations stay warnings.
+    #[test]
+    fn only_credential_spray_may_count_towards_bans() {
+        let sigs = SignatureEngine::builtin();
+        let ok = json!({"version": 1, "modes": {"auth:credential-spray": "enforce"}});
+        assert!(validate_detection_config(&ok, &sigs).is_ok());
+        for rule in ["auth:distributed-login", "auth:failed-login-burst"] {
+            let bad = json!({"version": 1, "modes": {rule: "enforce"}});
+            assert!(validate_detection_config(&bad, &sigs).is_err(), "{rule}");
+        }
+    }
 
     #[test]
     fn candidates_refresh_order_and_drop_previously_served_paths() {

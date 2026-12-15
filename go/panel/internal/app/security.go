@@ -22,12 +22,12 @@ var (
 	adaptiveEventTypes = []string{"SCANNER_PATH", "SCANNER_PATH_DECISIVE", "QUERY_INJECTION", "SCANNER_MULTI_CATEGORY",
 		"LOW_AND_SLOW_SCANNER", "NOT_FOUND_ENUMERATION", "WIDE_ENUMERATION", "MASS_ENUMERATION", "RECURRING_SCANNER",
 		"INVALID_HOST_ACTIVITY", "NOSNI_PROBING", "RATE_EXCEEDED", "ERROR_RATE_EXCEEDED", "LEGACY_HAPROXY_BAN",
-		"HARD_FLOOR_EPISODE", "SUBNET_CAMPAIGN"}
+		"HARD_FLOOR_EPISODE", "SUBNET_CAMPAIGN", "CREDENTIAL_SPRAY"}
 	limitForEvent = map[string][3]string{
 		"RATE_EXCEEDED":       {"max_req_rate", "rate_window", "requests"},
 		"ERROR_RATE_EXCEEDED": {"err_limit", "err_window", "errors"},
 	}
-	hostileMarkers = []string{"SCANNER", "QUERY_INJECTION", "SUBNET_CAMPAIGN", "INVALID_HOST", "NOSNI",
+	hostileMarkers = []string{"SCANNER", "QUERY_INJECTION", "SUBNET_CAMPAIGN", "CREDENTIAL_SPRAY", "INVALID_HOST", "NOSNI",
 		"LEGACY_HAPROXY_BAN", "WIDE_ENUMERATION", "MASS_ENUMERATION"}
 	requestFilters = []string{"since", "until", "client", "status", "host", "backend", "request_id", "method", "path",
 		"limit", "before", "count", "hide_admin", "refused", "slower", "agent"}

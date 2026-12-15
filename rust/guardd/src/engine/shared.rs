@@ -1163,6 +1163,7 @@ impl Shared {
         }
         self.sync_shield_locked(&decisions, now);
         drop(decisions);
+        let sprayed: bool;
         {
             let mut e = self.engine();
             e.weekly_summary_tick(Some(now));
@@ -1175,6 +1176,23 @@ impl Shared {
             } = &mut *e;
             if let Err(err) = login_correlations.poll(now, &sink.exclusions, detection, db) {
                 problems.push(err);
+            }
+            // auth:credential-spray set to count towards bans: a finding.
+            sprayed = !login_correlations.enforced.is_empty();
+            for ip in std::mem::take(&mut login_correlations.enforced) {
+                if let Err(err) = sink.emit(
+                    &ip,
+                    EVENT_CREDENTIAL_SPRAY,
+                    now,
+                    "authelia",
+                    "auth",
+                    "",
+                    "ten or more usernames tried within fifteen minutes",
+                    false,
+                    Some(format!("{ip}|{EVENT_CREDENTIAL_SPRAY}")),
+                ) {
+                    problems.push(err);
+                }
             }
             if let Err(err) = detection.persist(now, false, db) {
                 problems.push(err);
@@ -1207,6 +1225,12 @@ impl Shared {
                 e.last_poll_ts = Some(now);
                 e.consecutive_failures = 0;
                 e.last_error = None;
+            }
+        }
+        // A credential spray found now is banned now, not a cycle later.
+        if sprayed {
+            if let Err(err) = self.apply_urgent_enforcement(Some(now)) {
+                problems.push(err.to_string());
             }
         }
         if !problems.is_empty() {

@@ -803,3 +803,37 @@ fn a_manual_ban_cleared_meanwhile_is_not_taken_on_again() {
         "placed by hand and kept"
     );
 }
+
+// A decisive signature on content the site served is marked in the
+// evidence; the same path with and without the mark counts once.
+#[test]
+fn a_served_decisive_finding_is_marked() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let mut e = shared.engine();
+    for status in [200, 404] {
+        let req = crate::parser::parse_access_line(
+            &line_at(3, "203.0.113.61", "/.git/config", status),
+            &sigs,
+        )
+        .expect("parse");
+        e.observe_request(&req, now + i64::from(status), Some(now as f64), &sigs)
+            .unwrap();
+    }
+    drop(e);
+    let details: Vec<String> = shared
+        .db
+        .events_for("203.0.113.61", 0, 50)
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.event_type == EVENT_SCANNER_DECISIVE)
+        .map(|ev| ev.detail)
+        .collect();
+    assert!(
+        details.contains(&"/.git/config [answered 200]".to_string()),
+        "{details:?}"
+    );
+    assert!(details.contains(&"/.git/config".to_string()), "{details:?}");
+    assert_eq!(shared.db.signature_paths_since("203.0.113.61", 0), 1);
+}

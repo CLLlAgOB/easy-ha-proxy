@@ -1098,7 +1098,10 @@ impl SecurityDatabase {
                 .map(|s| SqlValue::Text((*s).into())),
         );
         self.scalar_i64(
-            "SELECT COUNT(DISTINCT detail) FROM security_events WHERE ip = ? AND ts > ? AND event_type IN (?,?,?)",
+            // A path counts once, with or without the " [answered NNN]" mark.
+            "SELECT COUNT(DISTINCT CASE WHEN instr(detail, ' [answered ') > 0 \
+             THEN substr(detail, 1, instr(detail, ' [answered ') - 1) ELSE detail END) \
+             FROM security_events WHERE ip = ? AND ts > ? AND event_type IN (?,?,?)",
             &args,
         )
     }

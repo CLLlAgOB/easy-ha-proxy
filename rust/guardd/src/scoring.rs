@@ -24,6 +24,9 @@ pub const EVENT_LEGACY_BAN: &str = "LEGACY_HAPROXY_BAN";
 pub const EVENT_HARD_FLOOR: &str = "HARD_FLOOR_EPISODE";
 pub const EVENT_HARD_FLOOR_TRUSTED: &str = "HARD_FLOOR_TRUSTED";
 pub const EVENT_SUBNET_CAMPAIGN: &str = "SUBNET_CAMPAIGN";
+/// Ten different usernames from one address within fifteen minutes, when the
+/// operator lets auth:credential-spray count towards bans.
+pub const EVENT_CREDENTIAL_SPRAY: &str = "CREDENTIAL_SPRAY";
 
 pub const DEFAULT_CATEGORY_CAP: i64 = 25;
 pub const DEFAULT_SCORE_WINDOW_SECONDS: i64 = 24 * 3600;
@@ -57,6 +60,7 @@ impl Default for ScoringPolicy {
             (EVENT_LEGACY_BAN, 30),
             (EVENT_HARD_FLOOR, 0),
             (EVENT_SUBNET_CAMPAIGN, 25),
+            (EVENT_CREDENTIAL_SPRAY, 60),
         ];
         Self {
             weights: pairs.iter().map(|&(k, v)| (k.to_string(), v)).collect(),

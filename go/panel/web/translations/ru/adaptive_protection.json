@@ -210,6 +210,7 @@
     "HAProxy rule": "Правило HAProxy",
     "Hard protection threshold": "Жёсткий порог защиты",
     "Decisive scanner signature": "Решающая сигнатура сканера",
+    "Many usernames tried from one address": "Перебор многих имён пользователей с одного адреса",
     "Query injection": "Инъекция в параметрах запроса",
     "Coordinated /24 subnet campaign": "Скоординированная атака из подсети /24",
     "Browser User-Agent over HTTP/1.0": "Браузерный User-Agent поверх HTTP/1.0",

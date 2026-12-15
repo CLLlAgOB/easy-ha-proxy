@@ -223,7 +223,8 @@
     MASS_ENUMERATION: "Mass path enumeration", RECURRING_SCANNER: "Repeated scanning",
     INVALID_HOST_ACTIVITY: "Unknown host probes", NOSNI_PROBING: "Requests without a server name",
     RATE_EXCEEDED: "Request rate exceeded", ERROR_RATE_EXCEEDED: "Error rate exceeded",
-    LEGACY_HAPROXY_BAN: "HAProxy rule", HARD_FLOOR_EPISODE: "Hard protection threshold"
+    LEGACY_HAPROXY_BAN: "HAProxy rule", HARD_FLOOR_EPISODE: "Hard protection threshold",
+    CREDENTIAL_SPRAY: "Many usernames tried from one address", auth: "Many usernames tried from one address"
   };
   function banReason(value, label = identity) { return label(BAN_REASONS[value] || value || "Unknown reason"); }
   function banSearchTerms(query, label = identity) {

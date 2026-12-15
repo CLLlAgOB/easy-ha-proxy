@@ -1121,6 +1121,17 @@ impl Engine {
             } else {
                 EVENT_SCANNER_PATH
             };
+            // A decisive signature on content the site served: marked in the
+            // evidence, so a ban for a file the site really has (an example
+            // config, a CI file) shows as such.
+            let detail = if event == EVENT_SCANNER_DECISIVE && is_served(request.status) {
+                // The mark survives the stored length limit: the path gives way.
+                let mark = format!(" [answered {}]", request.status);
+                let keep = crate::secdb::MAX_PATH_LENGTH.saturating_sub(mark.chars().count());
+                format!("{}{mark}", crate::secdb::truncate(&request.path, keep))
+            } else {
+                request.path.clone()
+            };
             sink.emit(
                 ip,
                 event,
@@ -1128,7 +1139,7 @@ impl Engine {
                 "haproxy-log",
                 &category,
                 &request.host,
-                &request.path,
+                &detail,
                 handled,
                 Some(format!("{ip}|{event}|{category}|{}", i64::from(handled))),
             )?;
