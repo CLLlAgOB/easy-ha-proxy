@@ -323,6 +323,9 @@ pub struct Engine {
     pub sink: Sink,
     pub enforcer: Enforcer,
     failing_reported: bool,
+    /// The clear owed at start has not gone out yet (see report_failing).
+    startup_clear: bool,
+    started_at: i64,
     burst_bans: VecDeque<i64>,
     burst_reported: Option<i64>,
     pub ban_durations: Vec<i64>,
@@ -350,6 +353,17 @@ pub struct Engine {
     pub trap_hosts: BTreeSet<String>,
     site_names: SiteNames,
     pub cursor: LogCursor,
+    /// The newest line stamp read from the log (0 = none yet); saved with
+    /// the cursor.
+    pub newest_line_ts: f64,
+    /// Set at start when the log at the path is not the file the saved
+    /// cursor points to: lines older than the newest one read before are
+    /// skipped until the end of the file. A full restore puts yesterday's
+    /// log back as a new file, and reading it again from the top fed a day
+    /// of old requests to detection under today's clock.
+    replay_before: Option<f64>,
+    pub replay_skipped: u64,
+    log_watch: LogWatch,
     pub live: Option<Arc<Mutex<LiveBuffer>>>,
     pub live_budget: Value,
     refill_resume: Option<(u64, u64, f64)>,
@@ -358,6 +372,8 @@ pub struct Engine {
     known_bans: BTreeSet<String>,
     legacy_observed: Vec<(String, i64)>,
     pub last_poll_ts: Option<i64>,
+    /// The last cycle that ran to its end, failed or not.
+    pub last_cycle_ts: Option<i64>,
     pub last_error: Option<String>,
     pub consecutive_failures: u64,
     pub polls_total: u64,
@@ -390,6 +406,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Engine {
+    /// The log cursor as saved in security.db, with the newest line stamp
+    /// read (older binaries ignore the extra key).
+    pub(super) fn cursor_json(&self) -> String {
+        let mut state = cursor_state(&self.cursor);
+        if self.newest_line_ts > 0.0 {
+            state["newest"] = json!(self.newest_line_ts);
+        }
+        crate::secdb::python_json(&state)
+    }
+
+    /// How far behind the log's newest line the engine reads, in seconds:
+    /// the age of the newest line read while more is waiting, else 0.
+    pub fn lag_seconds(&self, now: i64) -> i64 {
+        if self.cursor.lag_bytes == 0 || self.newest_line_ts <= 0.0 {
+            return 0;
+        }
+        (now - self.newest_line_ts as i64).max(0)
+    }
+
     /// Owe a full sweep, from the first address: something changed that can
     /// unblock an address anywhere in the table.
     pub fn force_sweep(&mut self) {
@@ -458,6 +493,19 @@ impl Engine {
         let cursor_state: Value =
             serde_json::from_str(&db.get_state("log_cursor", "{}")).unwrap_or(json!({}));
         let cursor = cursor_from_state(&config.log_file, Some(&cursor_state));
+        // A cursor saved without it (an older guardd, or no line read since
+        // it started): the stamp of the last line before the saved offset,
+        // while that file is still at the path.
+        let saved_newest = cursor_state
+            .get("newest")
+            .and_then(Value::as_f64)
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .or_else(|| last_stamp_before(&config.log_file, cursor.inode, cursor.offset))
+            .unwrap_or(0.0);
+        let replay_before = (saved_newest > 0.0
+            && cursor.inode != 0
+            && stat_inode_size(&config.log_file).map(|(i, _)| i) != Some(cursor.inode))
+        .then_some(saved_newest);
         let live = if config.live_buffer_records > 0 {
             Some(Arc::new(Mutex::new(LiveBuffer::new(
                 config.live_buffer_records,
@@ -513,7 +561,12 @@ impl Engine {
             pending_alerts: Vec::new(),
             sink,
             enforcer,
-            failing_reported: false,
+            // As if reported: the first healthy cycle of a process clears an
+            // engine_failing alert left open by the one before it (a crash,
+            // a watchdog restart, a database that would not open).
+            failing_reported: true,
+            startup_clear: true,
+            started_at: 0,
             burst_bans: VecDeque::new(),
             burst_reported: None,
             ban_durations,
@@ -538,6 +591,10 @@ impl Engine {
                 checked: None,
             },
             cursor,
+            newest_line_ts: saved_newest,
+            replay_before,
+            replay_skipped: 0,
+            log_watch: LogWatch::default(),
             live,
             live_budget: json!({"budget_mib": 0, "revision": 0, "changed_at": 0}),
             refill_resume: None,
@@ -546,6 +603,7 @@ impl Engine {
             known_bans,
             legacy_observed,
             last_poll_ts: None,
+            last_cycle_ts: None,
             last_error: None,
             consecutive_failures: 0,
             polls_total: 0,
@@ -618,10 +676,7 @@ impl Engine {
         if let Err(e) = self.login_correlations.persist(now, &self.db) {
             log_warn(&format!("Could not save login correlations: {e}"));
         }
-        let _ = self.db.set_state(
-            "log_cursor",
-            &crate::secdb::python_json(&cursor_state(&self.cursor)),
-        );
+        let _ = self.db.set_state("log_cursor", &self.cursor_json());
         if let Err(e) = self.db.touch_manual_bans(&self.manual_seen) {
             log_warn(&format!(
                 "Could not save when the manual bans were seen: {e}"
@@ -698,6 +753,71 @@ pub fn dismiss_candidate(
         &crate::secdb::python_json(&json!(dismissed)),
     )?;
     Ok(json!({"dismissed": dismissed}))
+}
+
+/// Whether the log stopped reaching the engine: no line read for
+/// LOG_BLIND_SECONDS while HAProxy answered requests all along (its CumReq,
+/// counted per process: a reload starts the count again).
+#[derive(Debug, Default)]
+pub(crate) struct LogWatch {
+    lines_seen: u64,
+    quiet_since: i64,
+    base: Option<(i64, i64)>,
+}
+
+impl LogWatch {
+    pub(crate) fn check(
+        &mut self,
+        now: i64,
+        lines_read: u64,
+        counters: Option<(i64, i64)>,
+        cursor_error: Option<&str>,
+        path: &str,
+    ) -> Option<String> {
+        if lines_read != self.lines_seen || self.quiet_since == 0 || now < self.quiet_since {
+            self.lines_seen = lines_read;
+            self.quiet_since = now;
+            self.base = counters;
+            return None;
+        }
+        let (pid, requests) = counters?;
+        let base = match self.base {
+            Some((p, r)) if p == pid && r <= requests => r,
+            _ => {
+                self.base = Some((pid, requests));
+                return None;
+            }
+        };
+        let served = requests - base;
+        let quiet = now - self.quiet_since;
+        if quiet < LOG_BLIND_SECONDS || served < LOG_BLIND_MIN_REQUESTS {
+            return None;
+        }
+        Some(format!(
+            "HAProxy answered {served} requests in the last {} min, but no line reached {path}{}",
+            quiet / 60,
+            cursor_error.map(|e| format!(" ({e})")).unwrap_or_default()
+        ))
+    }
+}
+
+/// The stamp of the last whole line before `offset` in the file at `path`,
+/// if that file is still `inode`.
+fn last_stamp_before(path: &str, inode: u64, offset: u64) -> Option<f64> {
+    if inode == 0 || offset == 0 || stat_inode_size(path).map(|(i, _)| i) != Some(inode) {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let start = offset.saturating_sub(16 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = vec![0u8; (offset - start) as usize];
+    file.read_exact(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.trim_end_matches('\n')
+        .rsplit('\n')
+        .next()
+        .and_then(line_epoch)
+        .filter(|t| t.is_finite() && *t > 0.0)
 }
 
 #[cfg(unix)]

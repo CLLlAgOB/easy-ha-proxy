@@ -439,6 +439,7 @@ type Collector struct {
 	thresholdsMTime  *time.Time
 	thresholds       map[string]int64
 	guarddSocket     string
+	guardd           guarddWatch
 	digestsAvailable any
 	lastDigestPull   time.Time
 	lastPollTS       any
@@ -564,6 +565,7 @@ func (c *Collector) run() {
 			c.lastDigestPull = time.Now()
 			_, _ = c.pullDigests(utcNow())
 		}
+		c.watchGuardd(utcNow())
 		if !time.Now().Before(nextMaintenance) {
 			func() {
 				defer func() {

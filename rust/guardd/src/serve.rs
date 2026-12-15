@@ -4,15 +4,40 @@ use guardd_core::alerts::AlertClient;
 use guardd_core::api::{
     apply_overrides, load_overrides, load_shipped_signatures, request_log_wanted,
 };
-use guardd_core::constants::{utc_now_f, MODE_OFF};
+use guardd_core::constants::{utc_now_f, ENGINE_FAILING_RULE, MODE_OFF};
 use guardd_core::engine::{self, Engine, Shared};
 use guardd_core::reqlog::RequestLog;
 use guardd_core::runtime::load_config;
 use guardd_core::secdb::SecurityDatabase;
+use guardd_core::watchdog;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often a database that would not open is tried again.
+const DATABASE_RETRY: Duration = Duration::from_secs(30);
+
+/// Set while guardd has told systemd it is up but its keeper does not run
+/// yet (READY went out early, for a database that would not open): the
+/// start that follows gets pings for up to the unit's start allowance.
+static EARLY_PINGS: AtomicBool = AtomicBool::new(false);
+
+fn ping_until_the_keeper_runs() {
+    if EARLY_PINGS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let started = Instant::now();
+        while EARLY_PINGS.load(Ordering::SeqCst)
+            && !STOP.load(Ordering::SeqCst)
+            && started.elapsed() < Duration::from_secs(300)
+        {
+            watchdog::notify("WATCHDOG=1");
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
 
 pub struct Paths {
     pub config: String,
@@ -46,20 +71,91 @@ fn install_signal_handlers() {
 #[cfg(not(unix))]
 fn install_signal_handlers() {}
 
+/// Wait in small steps until `deadline`, pinging systemd's watchdog;
+/// true when a stop signal came first.
+fn wait_with_pings(deadline: Instant) -> bool {
+    while Instant::now() < deadline {
+        if STOP.load(Ordering::SeqCst) {
+            return true;
+        }
+        watchdog::notify("WATCHDOG=1");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    STOP.load(Ordering::SeqCst)
+}
+
+/// Open security.db, or keep trying: a database that will not open (a full
+/// disk, a damaged file, a permission) no longer ends the process for
+/// systemd to start it again every few seconds without anyone told. guardd
+/// says it is up, raises engine_failing and tries every half minute; it
+/// touches no ban in the meantime. None when stopped while waiting.
+fn open_database(path: &str, alerts: Option<&AlertClient>) -> Option<SecurityDatabase> {
+    let mut failed = 0u64;
+    loop {
+        match SecurityDatabase::open(path) {
+            Ok(db) => {
+                if failed > 0 {
+                    // READY went out already: the start that follows has no
+                    // start allowance, only the watchdog's.
+                    ping_until_the_keeper_runs();
+                    eprintln!("[INFO] easy-ha-proxy-guardd: security database {path} opened");
+                    if let Some(a) = alerts {
+                        a.clear(
+                            ENGINE_FAILING_RULE,
+                            "guardd",
+                            "The security database opened",
+                        );
+                    }
+                }
+                return Some(db);
+            }
+            Err(e) => {
+                failed += 1;
+                if failed == 1 || failed.is_multiple_of(120) {
+                    eprintln!(
+                        "[ERROR] easy-ha-proxy-guardd: cannot open security database {path}: {e}; trying again every {}s",
+                        DATABASE_RETRY.as_secs()
+                    );
+                }
+                if failed == 1 {
+                    watchdog::notify("READY=1");
+                }
+                if let Some(a) = alerts {
+                    let detail: String = e.chars().take(200).collect();
+                    a.observe(
+                        ENGINE_FAILING_RULE,
+                        "guardd",
+                        Some(true),
+                        "Adaptive protection cannot open its database",
+                        &format!("{path}: {detail}. No ban is placed or lifted until it opens."),
+                    );
+                }
+                if wait_with_pings(Instant::now() + DATABASE_RETRY) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Marks the collector gone when its thread ends, by return or by panic.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn run(paths: Paths) -> ExitCode {
     install_signal_handlers();
     let shipped = load_shipped_signatures(&paths.signatures);
     let config = load_config(&paths.config);
-    let db = match SecurityDatabase::open(&paths.database) {
-        Ok(d) => Arc::new(d),
-        Err(e) => {
-            eprintln!(
-                "[ERROR] easy-ha-proxy-guardd: cannot open security database {}: {e}",
-                paths.database
-            );
-            return ExitCode::FAILURE;
-        }
+    let alerts = AlertClient::from_env().map(Arc::new);
+    let Some(db) = open_database(&paths.database, alerts.as_deref()) else {
+        return ExitCode::SUCCESS;
     };
+    let db = Arc::new(db);
     let overrides = load_overrides(&db);
     let merged = Arc::new(apply_overrides(&shipped, &overrides));
     let want_requests = request_log_wanted(&db, &config);
@@ -68,8 +164,15 @@ pub fn run(paths: Paths) -> ExitCode {
             "[INFO] easy-ha-proxy-guardd: Adaptive protection is off in {}; idling",
             paths.config
         );
+        watchdog::notify("READY=1");
+        EARLY_PINGS.store(false, Ordering::SeqCst);
+        // Switched off on purpose: an engine_failing alert left by an
+        // earlier run no longer applies.
+        if let Some(a) = &alerts {
+            a.clear(ENGINE_FAILING_RULE, "guardd", "Adaptive protection is off");
+        }
         while !STOP.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(500));
+            wait_with_pings(Instant::now() + Duration::from_secs(5));
         }
         return ExitCode::SUCCESS;
     }
@@ -86,7 +189,6 @@ pub fn run(paths: Paths) -> ExitCode {
     };
     let requests = Arc::new(RwLock::new(requests));
     let sigs = Arc::new(RwLock::new(merged));
-    let alerts = AlertClient::from_env().map(Arc::new);
     let engine = Engine::new(
         config.clone(),
         db.clone(),
@@ -138,10 +240,61 @@ pub fn run(paths: Paths) -> ExitCode {
             }
         })
     };
+    watchdog::beat();
+    let collector_alive = Arc::new(AtomicBool::new(true));
     let collector = {
         let s = shared.clone();
-        std::thread::spawn(move || engine::run(s))
+        let alive = Alive(collector_alive.clone());
+        std::thread::spawn(move || {
+            let _alive = alive;
+            engine::run(s)
+        })
     };
+    // The collector's keeper: pings systemd's watchdog while the collector
+    // beats, and stops the service when the collector is gone. Before, a
+    // panicked collector left the API answering running=true with nothing
+    // read, banned or lifted until someone restarted guardd by hand.
+    let crashed = Arc::new(AtomicBool::new(false));
+    let keeper = {
+        let stop = stop.clone();
+        let alive = collector_alive.clone();
+        let crashed = crashed.clone();
+        std::thread::spawn(move || {
+            let every = watchdog::interval()
+                .map(|i| (i / 3).clamp(Duration::from_secs(1), Duration::from_secs(10)));
+            let mut pinged: Option<Instant> = None;
+            let mut stalled = false;
+            while !stop.load(Ordering::SeqCst) {
+                if !alive.load(Ordering::SeqCst) {
+                    if !stop.load(Ordering::SeqCst) {
+                        crashed.store(true, Ordering::SeqCst);
+                        eprintln!("[ERROR] easy-ha-proxy-guardd: the collector stopped; exiting for systemd to start guardd again");
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                    break;
+                }
+                let quiet = watchdog::since_beat();
+                if quiet < watchdog::STALL_LIMIT {
+                    stalled = false;
+                    if let Some(every) = every {
+                        if pinged.is_none_or(|p| p.elapsed() >= every) {
+                            watchdog::notify("WATCHDOG=1");
+                            pinged = Some(Instant::now());
+                        }
+                    }
+                } else if !stalled {
+                    stalled = true;
+                    eprintln!(
+                        "[ERROR] easy-ha-proxy-guardd: the collector has not moved for {}s; the watchdog will restart guardd",
+                        quiet.as_secs()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        })
+    };
+    watchdog::notify("READY=1");
+    EARLY_PINGS.store(false, Ordering::SeqCst);
     // Request-log maintenance (retention, budget, free-space pause) once a
     // minute on its own thread: under the engine lock its deletes held up
     // log reading and enforcement. Every half second it also writes queued
@@ -173,7 +326,9 @@ pub fn run(paths: Paths) -> ExitCode {
     #[cfg(not(unix))]
     let served: Result<(), String> = Err("serve requires Unix sockets".into());
     stop.store(true, Ordering::SeqCst);
+    watchdog::notify("STOPPING=1");
     let _ = signal_watcher.join();
+    let _ = keeper.join();
     let collected = collector.join();
     // State first, then wait for maintenance: a long pass (the budget just
     // lowered) must not keep the cursor and the queued rows unsaved until
@@ -193,9 +348,9 @@ pub fn run(paths: Paths) -> ExitCode {
     let _ = maintenance.join();
     eprintln!("[INFO] easy-ha-proxy-guardd: Received signal; shutting down");
     match served {
-        Ok(()) if collected.is_ok() => ExitCode::SUCCESS,
+        Ok(()) if collected.is_ok() && !crashed.load(Ordering::SeqCst) => ExitCode::SUCCESS,
         Ok(()) => {
-            eprintln!("[ERROR] easy-ha-proxy-guardd: collector panicked");
+            eprintln!("[ERROR] easy-ha-proxy-guardd: collector ended unexpectedly");
             ExitCode::FAILURE
         }
         Err(e) => {

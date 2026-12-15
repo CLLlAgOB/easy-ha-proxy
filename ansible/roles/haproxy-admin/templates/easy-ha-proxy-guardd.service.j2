@@ -9,7 +9,14 @@ Wants=network.target
 # (SO_PEERCRED): the panel container runs as app_user, like for every other
 # helper socket.
 Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
-Type=simple
+# guardd says READY once it serves and pings the watchdog while its
+# collector keeps moving: a collector that hangs (a socket that never
+# answers, a stopped process) is restarted, one that died ends the process.
+# The start allowance covers a large state file on a slow card.
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+TimeoutStartSec=300
 User=root
 Group={{ app_group | default('hadmin') }}
 

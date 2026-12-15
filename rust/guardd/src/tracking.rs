@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Stable 32-bit FNV-1a hash for compact path/key tracking inside `IpActivity`.
 #[inline]
@@ -547,6 +548,10 @@ impl SubnetCorrelator {
 }
 
 /// Incremental log-file reader tracking `(inode, offset)` across rotations and truncations.
+///
+/// The file being read stays open: when it is renamed away (rotation), the
+/// lines written to it after the last read are still read to its end before
+/// the new file at the path is started -- reopening by path lost them.
 #[derive(Debug, Clone)]
 pub struct LogCursor {
     pub path: PathBuf,
@@ -556,6 +561,31 @@ pub struct LogCursor {
     pub lag_bytes: u64,
     pub last_error: Option<String>,
     skipping_line: bool,
+    file: Option<Arc<File>>,
+    /// The last read came from a file no longer at the path (rotated away).
+    old_file: bool,
+}
+
+/// The rotated file a restart may still have to finish: logrotate's first
+/// generation (`haproxy.log.1`, compressed only a day later).
+fn rotated_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Whether an open file no longer has a name (deleted after a rotation).
+fn unlinked(file: &File) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().is_ok_and(|m| m.nlink() == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        false
+    }
 }
 
 impl LogCursor {
@@ -568,7 +598,14 @@ impl LogCursor {
             lag_bytes: 0,
             last_error: None,
             skipping_line: false,
+            file: None,
+            old_file: false,
         }
+    }
+
+    /// Whether the last read came from the file rotated away from the path.
+    pub fn reading_old_file(&self) -> bool {
+        self.old_file
     }
 
     fn inode_size(meta: std::fs::Metadata) -> (u64, u64) {
@@ -582,8 +619,31 @@ impl LogCursor {
         (inode, meta.len())
     }
 
+    /// What is at the path now: a regular file's `(inode, size)`, or why not.
+    /// A directory opens fine on Linux and reads as empty, so it is named
+    /// as the error it is (a compose bind mount can leave one there).
+    fn at_path(&self) -> Result<(u64, u64), String> {
+        match std::fs::metadata(&self.path) {
+            Ok(m) if m.is_file() => Ok(Self::inode_size(m)),
+            Ok(_) => Err(format!("{} is not a regular file", self.path.display())),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
+    }
+
+    /// The open file this cursor reads, if it is still the one at `inode`.
+    fn held(&self) -> Option<(Arc<File>, u64)> {
+        let file = self.file.clone()?;
+        let (inode, size) = Self::inode_size(file.metadata().ok()?);
+        (inode == self.inode).then_some((file, size))
+    }
+
     pub fn has_pending(&self) -> bool {
-        let Ok((inode, size)) = std::fs::metadata(&self.path).map(Self::inode_size) else {
+        if let Some((_, size)) = self.held() {
+            if size > self.offset {
+                return true;
+            }
+        }
+        let Ok((inode, size)) = self.at_path() else {
             return false;
         };
         if self.inode == 0 {
@@ -597,23 +657,78 @@ impl LogCursor {
         if max_bytes == 0 {
             return Vec::new();
         }
-        let (mut file, inode, size) = match File::open(&self.path).and_then(|file| {
-            let (inode, size) = Self::inode_size(file.metadata()?);
-            Ok((file, inode, size))
-        }) {
-            Ok(v) => {
-                self.last_error = None;
-                v
+        self.old_file = false;
+        let current = self.at_path();
+        let moved = self.inode != 0 && current.as_ref().ok().map(|c| c.0) != Some(self.inode);
+        if moved {
+            // After a restart nothing is held yet: the file read last may be
+            // logrotate's first generation by now.
+            if self.file.is_none() {
+                let rotated = rotated_path(&self.path);
+                if let Ok(file) = File::open(&rotated) {
+                    if file
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && Self::inode_size(m).0 == self.inode)
+                    {
+                        self.file = Some(Arc::new(file));
+                    }
+                }
             }
+            // The rest of the file read so far comes first. The logger
+            // writes to it until it reopens the path (rsyslog on its HUP),
+            // and writes nothing to the new file before: the old file is
+            // final only once the new one has data.
+            if let Some((file, size)) = self.held() {
+                let new_size = current.as_ref().map(|c| c.1).unwrap_or(0);
+                if size > self.offset {
+                    let before = self.offset;
+                    let lines = self.read_from(&file, size, max_bytes);
+                    if !lines.is_empty() || self.offset != before {
+                        self.lag_bytes += new_size;
+                        self.old_file = true;
+                        return lines;
+                    }
+                    // Only an unfinished last line is left: wait for its
+                    // end while the logger may still write it, drop it
+                    // once the logger has moved on.
+                    if new_size == 0 {
+                        if let Err(e) = &current {
+                            self.last_error = Some(e.clone());
+                            if unlinked(&file) {
+                                self.file = None;
+                            }
+                        }
+                        return lines;
+                    }
+                } else if current.is_ok() && new_size == 0 {
+                    self.lag_bytes = 0;
+                    return Vec::new();
+                }
+            }
+        }
+        let (inode, size) = match current {
+            Ok(v) => v,
             Err(e) => {
-                self.last_error = Some(e.to_string());
+                // Keep the file read so far: until the logger moves to the
+                // new one, its lines still land in it -- unless it is read
+                // to its end and deleted, when holding it only pins its
+                // disk space.
+                if let Some((file, size)) = self.held() {
+                    if size <= self.offset && unlinked(&file) {
+                        self.file = None;
+                    }
+                }
+                self.last_error = Some(e);
+                self.lag_bytes = 0;
                 return Vec::new();
             }
         };
+        self.last_error = None;
 
         if self.inode == 0 {
             self.inode = inode;
             self.offset = size;
+            self.file = None;
             return Vec::new();
         }
         if inode != self.inode {
@@ -621,6 +736,7 @@ impl LogCursor {
             self.offset = 0;
             self.rotations += 1;
             self.skipping_line = false;
+            self.file = None;
         } else if size < self.offset {
             self.offset = 0;
             self.rotations += 1;
@@ -631,16 +747,39 @@ impl LogCursor {
             self.lag_bytes = 0;
             return Vec::new();
         }
+        let file = match self.held() {
+            Some((file, _)) => file,
+            None => match File::open(&self.path) {
+                Ok(file) => {
+                    // Renamed between the look at the path and the open: the
+                    // next read starts over.
+                    if file.metadata().map(|m| Self::inode_size(m).0).ok() != Some(inode) {
+                        self.file = None;
+                        return Vec::new();
+                    }
+                    let file = Arc::new(file);
+                    self.file = Some(file.clone());
+                    file
+                }
+                Err(e) => {
+                    self.last_error = Some(format!("{}: {e}", self.path.display()));
+                    return Vec::new();
+                }
+            },
+        };
+        self.read_from(&file, size, max_bytes)
+    }
 
-        let remaining = size - self.offset;
+    fn read_from(&mut self, file: &File, size: u64, max_bytes: usize) -> Vec<String> {
+        let remaining = size.saturating_sub(self.offset);
         self.lag_bytes = remaining.saturating_sub(max_bytes as u64);
-
-        if let Err(e) = file.seek(SeekFrom::Start(self.offset)) {
+        let mut reader: &File = file;
+        if let Err(e) = reader.seek(SeekFrom::Start(self.offset)) {
             self.last_error = Some(e.to_string());
             return Vec::new();
         }
         let mut buf = vec![0u8; remaining.min(max_bytes as u64) as usize];
-        let n = match file.read(&mut buf) {
+        let n = match reader.read(&mut buf) {
             Ok(n) => n,
             Err(e) => {
                 self.last_error = Some(e.to_string());
@@ -718,5 +857,124 @@ mod cursor_tests {
         std::fs::remove_file(path).unwrap();
         assert_eq!(lines, ["ok"]);
         assert!(!pending);
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("guardd-cursor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("haproxy.log")
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        std::io::Write::write_all(&mut f, text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_directory_at_the_log_path_is_an_error() {
+        let path = temp("dir");
+        std::fs::create_dir(&path).unwrap();
+        let mut cursor = LogCursor::new(&path, 0, 0, 0);
+        assert!(cursor.read(4096).is_empty());
+        let error = cursor.last_error.clone().unwrap_or_default();
+        assert!(!cursor.has_pending());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    // Lines written to the old file after the last read and before the
+    // rename are read before the new file is started.
+    #[test]
+    fn a_rotated_file_is_read_to_its_end() {
+        let path = temp("rotate");
+        append(&path, "one\n");
+        let mut cursor = LogCursor::new(&path, 0, 0, 0);
+        assert!(cursor.read(4096).is_empty()); // starts at the end
+        append(&path, "two\n");
+        assert_eq!(cursor.read(4096), ["two"]);
+        append(&path, "three\n");
+        std::fs::rename(&path, rotated_path(&path)).unwrap();
+        append(&path, "four\n");
+        assert!(cursor.has_pending());
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            lines.extend(cursor.read(4096));
+        }
+        let rotations = cursor.rotations;
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(lines, ["three", "four"]);
+        assert_eq!(rotations, 1);
+    }
+
+    // After a restart nothing is held: the rest of the file read last is
+    // found as logrotate's first generation.
+    #[test]
+    fn a_restart_finishes_the_rotated_file() {
+        let path = temp("restart");
+        append(&path, "one\ntwo\n");
+        let mut first = LogCursor::new(&path, 0, 0, 0);
+        assert!(first.read(4096).is_empty());
+        append(&path, "three\n");
+        let (inode, offset) = (first.inode, first.offset);
+        drop(first);
+        std::fs::rename(&path, rotated_path(&path)).unwrap();
+        append(&path, "four\n");
+        let mut cursor = LogCursor::new(&path, inode, offset, 0);
+        let mut lines = Vec::new();
+        for _ in 0..4 {
+            lines.extend(cursor.read(4096));
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(lines, ["three", "four"]);
+    }
+
+    // The old file ends in half a line (a full disk, a killed logger): it is
+    // left once the logger writes to the new file, the half line dropped.
+    #[test]
+    fn an_unfinished_last_line_does_not_hold_the_reader() {
+        let path = temp("tail");
+        append(&path, "one\n");
+        let mut cursor = LogCursor::new(&path, 0, 0, 0);
+        assert!(cursor.read(4096).is_empty());
+        append(&path, "two\nhal");
+        std::fs::rename(&path, rotated_path(&path)).unwrap();
+        append(&path, "");
+        let mut lines = cursor.read(4096);
+        lines.extend(cursor.read(4096));
+        let waiting = cursor.read(4096).is_empty() && cursor.inode != 0;
+        append(&path, "three\n");
+        for _ in 0..3 {
+            lines.extend(cursor.read(4096));
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert!(waiting);
+        assert_eq!(lines, ["two", "three"]);
+    }
+
+    // Caught up with the renamed file before the logger reopened the path:
+    // its later lines are still read, the empty new file is not started yet.
+    #[test]
+    fn the_new_file_is_started_once_it_has_data() {
+        let path = temp("hup");
+        append(&path, "one\n");
+        let mut cursor = LogCursor::new(&path, 0, 0, 0);
+        assert!(cursor.read(4096).is_empty());
+        let rotated = rotated_path(&path);
+        std::fs::rename(&path, &rotated).unwrap();
+        append(&path, "");
+        assert!(cursor.read(4096).is_empty());
+        append(&rotated, "late\n");
+        let mut lines = cursor.read(4096);
+        append(&path, "new\n");
+        for _ in 0..3 {
+            lines.extend(cursor.read(4096));
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        assert_eq!(lines, ["late", "new"]);
     }
 }

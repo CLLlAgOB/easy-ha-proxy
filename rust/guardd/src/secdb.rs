@@ -338,6 +338,12 @@ impl SecurityDatabase {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Tests: every later write fails, as on a full disk or a read-only file.
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&self) {
+        self.lock().execute_batch("PRAGMA query_only = ON").unwrap();
+    }
+
     fn migrate(&self) -> DbResult<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(e)?;

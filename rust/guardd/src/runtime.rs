@@ -242,11 +242,83 @@ impl From<io::Error> for RuntimeError {
     }
 }
 
+/// Connect to an AF_UNIX stream socket, giving up after `timeout`.
+/// `UnixStream::connect` waits without limit while the listener's backlog is
+/// full -- a HAProxy or alertd that stopped accepting held the collector
+/// there, under the decisions lock. Linux bounds the wait by SO_SNDTIMEO.
+#[cfg(unix)]
+pub fn connect_unix(path: &str, timeout: Duration) -> io::Result<UnixStream> {
+    use std::os::unix::io::FromRawFd;
+    let bytes = path.as_bytes();
+    // SAFETY: sockaddr_un is plain data; zeroed is a valid (empty) value.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a usable socket path: {path}"),
+        ));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in addr.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as libc::c_char;
+    }
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: plain socket(2); the descriptor is owned by the stream below.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is a fresh socket owned by nobody else; the stream closes it.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    let tv = libc::timeval {
+        tv_sec: timeout.as_secs() as libc::time_t,
+        tv_usec: timeout.subsec_micros() as libc::suseconds_t,
+    };
+    // SAFETY: tv outlives the call and its size is passed with it.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            &tv as *const libc::timeval as *const libc::c_void,
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: addr is a valid sockaddr_un and its full size is passed.
+    let rc = unsafe {
+        libc::connect(
+            fd,
+            &addr as *const libc::sockaddr_un as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+        )
+    };
+    if rc != 0 {
+        let err = io::Error::last_os_error();
+        return Err(match err.raw_os_error() {
+            Some(code) if code == libc::EAGAIN || code == libc::EINPROGRESS => io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "{path} did not accept the connection in {}s",
+                    timeout.as_secs()
+                ),
+            ),
+            _ => err,
+        });
+    }
+    Ok(stream)
+}
+
 /// Send one command to HAProxy's AF_UNIX admin socket and read the full response
 /// bounded by `RUNTIME_MAX_BYTES`.
 #[cfg(unix)]
 pub fn runtime_command(socket_path: &str, command: &str) -> Result<String, RuntimeError> {
-    let mut stream = UnixStream::connect(socket_path)?;
+    let mut stream = connect_unix(socket_path, Duration::from_secs(RUNTIME_TIMEOUT_SECONDS))?;
     let timeout = Duration::from_secs(RUNTIME_TIMEOUT_SECONDS);
     stream.set_write_timeout(Some(timeout))?;
 
@@ -286,6 +358,53 @@ pub fn runtime_command(_socket_path: &str, _command: &str) -> Result<String, Run
         io::ErrorKind::Unsupported,
         "AF_UNIX sockets require Unix",
     )))
+}
+
+/// The running HAProxy process (`Pid` of `show info`) and how many HTTP
+/// requests its frontends have taken (`req_tot` of `show stat`, HTTP-mode
+/// frontends only); None when the socket does not answer. Not `CumReq`:
+/// every connection to this admin socket counts there too, so guardd's own
+/// table reads looked like traffic on a gateway nobody visits.
+pub fn request_counters(socket_path: &str) -> Option<(i64, i64)> {
+    let info = runtime_command(socket_path, "show info").ok()?;
+    let pid = info
+        .lines()
+        .find_map(|l| l.strip_prefix("Pid:"))
+        .and_then(|v| v.trim().parse().ok())?;
+    let stat = runtime_command(socket_path, "show stat -1 1 -1").ok()?;
+    Some((pid, frontend_requests(&stat)?))
+}
+
+/// Sum of `req_tot` over the HTTP-mode frontends of a `show stat` CSV,
+/// HAProxy's internal proxies (`<...>`) left out.
+pub fn frontend_requests(csv: &str) -> Option<i64> {
+    let mut lines = csv.lines();
+    let header: Vec<&str> = lines
+        .next()?
+        .trim_start_matches('#')
+        .trim()
+        .split(',')
+        .collect();
+    let col = |name: &str| header.iter().position(|h| *h == name);
+    let (px, sv, mode, req) = (
+        col("pxname")?,
+        col("svname")?,
+        col("mode")?,
+        col("req_tot")?,
+    );
+    let mut total = 0i64;
+    for line in lines {
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() <= px.max(sv).max(mode).max(req)
+            || f[sv] != "FRONTEND"
+            || f[mode] != "http"
+            || f[px].starts_with('<')
+        {
+            continue;
+        }
+        total += f[req].parse::<i64>().unwrap_or(0);
+    }
+    Some(total)
 }
 
 /// Read and parse a HAProxy stick-table (`show table <table> [selector]`).
@@ -424,5 +543,51 @@ mod tests {
         let _ = server.join();
         let _ = fs::remove_file(&sock_path);
         let _ = fs::remove_dir(&dir);
+    }
+
+    // A listener that stops accepting fills its backlog; a connect then
+    // gives up after the timeout instead of waiting for ever.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connect_gives_up_on_a_listener_that_does_not_accept() {
+        let dir = std::env::temp_dir().join(format!("guardd_rt_full_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("full.sock");
+        let _ = fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: listen(2) on the listener's own descriptor, backlog 0.
+        use std::os::unix::io::AsRawFd;
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let p = path.to_str().unwrap();
+        let mut held = Vec::new();
+        let mut timed_out = false;
+        let started = std::time::Instant::now();
+        for _ in 0..8 {
+            match connect_unix(p, Duration::from_millis(200)) {
+                Ok(s) => held.push(s),
+                Err(e) => {
+                    timed_out = e.kind() == io::ErrorKind::TimedOut;
+                    break;
+                }
+            }
+        }
+        let took = started.elapsed();
+        drop(held);
+        drop(listener);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(timed_out, "a full backlog times out");
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    }
+
+    #[test]
+    fn counts_http_frontend_requests_only() {
+        let csv = "# pxname,svname,qcur,req_tot,mode,status\n\
+            fe_https,FRONTEND,0,120,http,OPEN\n\
+            fe_tls_router,FRONTEND,0,,tcp,OPEN\n\
+            be_app,BACKEND,0,100,http,UP\n\
+            fe_http80,FRONTEND,0,30,http,OPEN\n\
+            <HTTPCLIENT>,FRONTEND,0,9,http,OPEN\n";
+        assert_eq!(frontend_requests(csv), Some(150));
+        assert_eq!(frontend_requests("# pxname,svname\n"), None);
     }
 }

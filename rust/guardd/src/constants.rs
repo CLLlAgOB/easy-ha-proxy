@@ -79,6 +79,17 @@ pub const BURST_REPORT_GAP_SECONDS: i64 = 3600;
 pub const ENGINE_FAILING_AFTER: u64 = 3;
 pub const ENGINE_FAILING_RULE: &str = "security.engine_failing";
 
+/// Reading this far behind the log's newest line counts as a failing poll.
+pub const LOG_LAG_ALERT_SECONDS: i64 = 60;
+/// The log has not grown for this long while HAProxy kept answering
+/// (at least LOG_BLIND_MIN_REQUESTS requests): the engine reads nothing.
+pub const LOG_BLIND_SECONDS: i64 = 300;
+pub const LOG_BLIND_MIN_REQUESTS: i64 = 50;
+/// Catching up with a backlog: pieces this big, read in the one-second
+/// ticks for up to CATCH_UP_SLICE_MS each, the engine free between pieces.
+pub const CATCH_UP_CHUNK_BYTES: usize = 512 * 1024;
+pub const CATCH_UP_SLICE_MS: u64 = 250;
+
 pub const EVENT_BAN_APPLIED: &str = "BAN_APPLIED";
 pub const EVENT_BAN_LIFTED: &str = "BAN_LIFTED";
 pub const EVENT_LEGACY_BAN_LIFTED: &str = "LEGACY_BAN_LIFTED";

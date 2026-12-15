@@ -658,6 +658,36 @@ impl Engine {
     }
 
     pub(super) fn ingest_log_lines(&mut self, lines: &[String], now: i64) -> Result<usize, String> {
+        let result = self.ingest_lines(lines, now);
+        // Read to the end of the file at the path: the lines a replaced log
+        // repeated are behind us, whatever comes now is new.
+        if let Some(before) = self.replay_before {
+            if self.cursor.lag_bytes == 0
+                && self.cursor.last_error.is_none()
+                && !self.cursor.reading_old_file()
+            {
+                self.end_replay(before);
+            }
+        }
+        // While behind, a minute is complete only once the reader is past it:
+        // the wall clock closed minutes whose lines were still unread, and
+        // they reached the digests as late and were dropped.
+        self.digests.watermark = (self.cursor.lag_bytes > 0 && self.newest_line_ts > 0.0)
+            .then_some(self.newest_line_ts as i64);
+        result
+    }
+
+    fn end_replay(&mut self, before: f64) {
+        self.replay_before = None;
+        if self.replay_skipped > 0 {
+            log_info(&format!(
+                "Skipped {} log lines older than the newest one read before the log file was replaced ({before:.0})",
+                self.replay_skipped
+            ));
+        }
+    }
+
+    fn ingest_lines(&mut self, lines: &[String], now: i64) -> Result<usize, String> {
         if lines.is_empty() {
             return Ok(0);
         }
@@ -671,12 +701,38 @@ impl Engine {
         let mut parsed = 0u64;
         let mut live_batch = Vec::new();
         let mut failure = None;
+        let mut newest = self.newest_line_ts;
+        if newest > 0.0 {
+            self.digests.watermark = Some((newest as i64).min(now));
+        }
         for line in lines {
+            // The stamp alone decides a replayed line: no parse for it.
+            let ts = line_epoch(line);
+            if let (Some(before), Some(t)) = (self.replay_before, ts) {
+                if t < before {
+                    self.replay_skipped += 1;
+                    continue;
+                }
+                // Lines come in stamp order: the first new one in the file
+                // at the path ends the replay (one still read from the old,
+                // rotated file does not: the replaced file comes after it).
+                if !self.cursor.reading_old_file() {
+                    self.end_replay(before);
+                }
+            }
             let Some(request) = parse_access_line(line, &sigs) else {
                 continue;
             };
             parsed += 1;
-            let ts = line_epoch(line);
+            if let Some(t) = ts {
+                if t > newest && t.is_finite() {
+                    newest = t;
+                    // Minutes close against the reader's place while this
+                    // batch is read: a backlog read in one go (the first
+                    // read after a stop) fills its own minutes.
+                    self.digests.watermark = Some((newest as i64).min(now));
+                }
+            }
             let ended = ts.unwrap_or(now as f64);
             self.digests.add(&request, ended, now);
             if self.live.is_some() {
@@ -685,11 +741,16 @@ impl Engine {
             if let Some(store) = &requests {
                 store.add(&request, ts);
             }
-            if let Err(e) = self.observe_request(&request, now, ts, &sigs) {
-                failure = Some(e);
-                break;
+            // After a security.db error the rest of the batch still reaches
+            // Live, the digests and the request log; only detection, which
+            // writes to the database, stops until the next batch.
+            if failure.is_none() {
+                if let Err(e) = self.observe_request(&request, now, ts, &sigs) {
+                    failure = Some(e);
+                }
             }
         }
+        self.newest_line_ts = newest;
         self.lines_parsed += parsed;
         if let Some(live) = &self.live {
             lock(live).extend(live_batch);

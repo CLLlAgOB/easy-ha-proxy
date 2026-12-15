@@ -473,3 +473,164 @@ fn held_manual_bans_are_written_every_few_minutes() {
         "not written at shutdown"
     );
 }
+
+fn line_at(second: u32, ip: &str, path: &str, status: u16) -> String {
+    format!(
+        "2027-01-15T08:00:{second:02}+00:00 gw haproxy[1]: {ip}:40000 [15/Jan/2027:08:00:{second:02}.000] \
+         fe_https~ be_app/s1 0/0/1/2/3 {status} 120 ---- 1/1/0/0/0 0/0 id=r{second} host=app.example \
+         ua=curl/8.0 auth_user=- GET {path} HTTP/1.1"
+    )
+}
+
+// security.db refusing writes stops detection for the rest of a batch, not
+// Live: every line of it still reaches the buffer.
+#[test]
+fn a_database_error_does_not_lose_the_batch() {
+    let shared = test_shared();
+    let lines: Vec<String> = (0..20)
+        .map(|i| line_at(i, &format!("203.0.113.{}", 10 + i), "/.env", 404))
+        .collect();
+    shared.db.refuse_writes();
+    let mut e = shared.engine();
+    let result = e.ingest_log_lines(&lines, 1_800_000_000);
+    let records = lock(e.live.as_ref().unwrap()).status()["records"].as_u64();
+    assert!(result.is_err(), "the failure is reported");
+    assert_eq!(records, Some(20));
+    assert_eq!(e.lines_parsed, 20);
+}
+
+// A log file put back by a restore (a new inode, yesterday's lines) is
+// not fed to detection again: lines older than the newest one read before
+// are skipped up to the end of the file, and what comes after is read.
+#[cfg(unix)]
+#[test]
+fn a_replaced_log_is_not_read_twice() {
+    let dir = std::env::temp_dir().join(format!("guardd-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("haproxy.log");
+    let text: String = (0..10)
+        .map(|i| line_at(i, "203.0.113.7", "/", 200) + "\n")
+        .collect();
+    std::fs::write(&path, text).unwrap();
+    let newest = crate::livebuf::line_epoch(&line_at(5, "203.0.113.7", "/", 200)).unwrap();
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    db.set_state(
+        "log_cursor",
+        &json!({"inode": 1, "offset": 4096, "rotations": 0, "newest": newest}).to_string(),
+    )
+    .unwrap();
+    let config = GuardConfig {
+        log_file: path.to_string_lossy().into_owned(),
+        ..GuardConfig::default()
+    };
+    let sigs = Arc::new(RwLock::new(Arc::new(SignatureEngine::builtin())));
+    let mut e = Engine::new(config, db, sigs, None, Arc::new(RwLock::new(None)));
+    e.ingest_log(1_800_000_000, None).unwrap();
+    let (skipped, parsed, guarded) = (e.replay_skipped, e.lines_parsed, e.replay_before);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| {
+            std::io::Write::write_all(
+                &mut f,
+                (line_at(1, "203.0.113.7", "/", 200) + "\n").as_bytes(),
+            )
+        })
+        .unwrap();
+    e.ingest_log(1_800_000_000, None).unwrap();
+    let after = e.lines_parsed;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(skipped, 5);
+    assert_eq!(parsed, 5);
+    assert!(guarded.is_none(), "ends at the end of the file");
+    assert_eq!(after, 6, "a later line is read whatever its stamp");
+}
+
+#[test]
+fn a_log_that_stops_growing_under_traffic_is_blind() {
+    let mut w = LogWatch::default();
+    let path = "/var/log/haproxy.log";
+    assert!(w.check(1000, 5, Some((10, 100)), None, path).is_none());
+    // Quiet and no requests: a quiet gateway, not a blind log.
+    assert!(w.check(1400, 5, Some((10, 120)), None, path).is_none());
+    // Requests kept coming for five minutes, no line was read.
+    let blind = w.check(
+        1400,
+        5,
+        Some((10, 160)),
+        Some("x is not a regular file"),
+        path,
+    );
+    assert!(
+        blind
+            .as_deref()
+            .is_some_and(|b| b.contains("60 requests") && b.contains("regular file")),
+        "{blind:?}"
+    );
+    // A reload starts HAProxy's count again: no verdict on a new process.
+    assert!(w.check(1500, 5, Some((11, 3)), None, path).is_none());
+    // A line read clears it.
+    assert!(w.check(1510, 6, Some((11, 500)), None, path).is_none());
+}
+
+// A cursor saved by an older guardd has no newest stamp: it is taken from
+// the last line before the saved offset, so the next save carries it.
+#[cfg(unix)]
+#[test]
+fn a_cursor_without_its_stamp_gets_one_from_the_log() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("guardd-seed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("haproxy.log");
+    let text: String = (0..10)
+        .map(|i| line_at(i, "203.0.113.7", "/", 200) + "\n")
+        .collect();
+    std::fs::write(&path, &text).unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    db.set_state(
+        "log_cursor",
+        &json!({"inode": inode, "offset": text.len(), "rotations": 0}).to_string(),
+    )
+    .unwrap();
+    let config = GuardConfig {
+        log_file: path.to_string_lossy().into_owned(),
+        ..GuardConfig::default()
+    };
+    let sigs = Arc::new(RwLock::new(Arc::new(SignatureEngine::builtin())));
+    let e = Engine::new(config, db, sigs, None, Arc::new(RwLock::new(None)));
+    let saved: Value = serde_json::from_str(&e.cursor_json()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let last = crate::livebuf::line_epoch(&line_at(9, "203.0.113.7", "/", 200)).unwrap();
+    assert_eq!(saved["newest"].as_f64(), Some(last));
+    assert!(e.replay_before.is_none(), "the same file: nothing to skip");
+}
+
+// The clear a start owes goes out after a healthy cycle, and only once a
+// blind log could have been told (counted from the first cycle); a cycle
+// that failed below the threshold never clears.
+#[test]
+fn the_start_up_clear_waits_for_a_healthy_quiet_spell() {
+    let shared = test_shared();
+    let mut e = shared.engine();
+    let now = utc_now();
+    e.last_cycle_ts = Some(now);
+    e.consecutive_failures = 1;
+    e.report_failing();
+    assert!(
+        e.failing_reported && e.startup_clear,
+        "a failed cycle does not clear"
+    );
+    e.consecutive_failures = 0;
+    e.report_failing();
+    assert!(
+        e.startup_clear,
+        "not before the blind-log check could speak"
+    );
+    assert_eq!(e.started_at, now);
+    e.started_at = now - LOG_BLIND_SECONDS - 3600;
+    e.report_failing();
+    assert!(!e.startup_clear && !e.failing_reported, "cleared once");
+}

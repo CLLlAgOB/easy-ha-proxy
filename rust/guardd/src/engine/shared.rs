@@ -35,10 +35,7 @@ impl Shared {
         }
         let Some(alerts) = &self.alerts else { return };
         for a in batch {
-            if self.stop.load(Ordering::SeqCst) {
-                break;
-            }
-            alerts.observe(&a.rule, &a.subject, a.active, &a.summary, &a.detail);
+            alerts.send(&a.rule, &a.subject, a.active, &a.summary, &a.detail);
         }
     }
 
@@ -274,7 +271,34 @@ impl Shared {
     fn apply_enforcement_locked(&self, decisions: &MutexGuard<'_, ()>, now: i64) -> EResult<Value> {
         let mut applied: Vec<String> = Vec::new();
         let mut lifted: Vec<String> = Vec::new();
-        self.settle_pending_decisions_locked(decisions, now)?;
+        // A write to security.db that fails for one address (a full disk, a
+        // read-only file) is logged and kept for the cycle's result; the
+        // other addresses still have their bans lifted. Returning at once
+        // left every expired ban behind the first one standing, in HAProxy
+        // and in the firewall, for as long as the database kept failing.
+        // After the first failure the pass writes nothing more (each write
+        // would fail too, a locked database after its 5 s wait, under the
+        // engine lock): only the lifts in HAProxy go on. The ban rows are
+        // cleared on a later cycle; the event and decision of a lift made
+        // meanwhile are not recorded (the address is gone from the table by
+        // then) -- the price of not leaving expired bans standing.
+        let mut deferred: Option<EngineError> = None;
+        // Settling can fail on HAProxy as well as on the database: kept for
+        // the result, but it does not stop this pass from recording.
+        if let Err(err) = self.settle_pending_decisions_locked(decisions, now) {
+            log_warn(&format!("Could not settle pending decisions: {err}"));
+            deferred = Some(EngineError::from(err));
+        }
+        let db_failed = std::cell::Cell::new(false);
+        let mut defer = |what: &str, ip: &str, r: Result<(), String>| {
+            if let Err(err) = r {
+                log_warn(&format!(
+                    "{what} for {ip}: {err}; this pass records nothing more"
+                ));
+                db_failed.set(true);
+                deferred.get_or_insert(EngineError::from(err));
+            }
+        };
         let mut scheduled = self.db.scheduled_bans()?;
         let mut codes = self.db.scheduled_ban_codes()?;
         let (mut enforcer, ban_policy) = {
@@ -303,8 +327,8 @@ impl Shared {
                 let allowed = !served && self.allow_listed(&ip);
                 if let Some(present) = &present {
                     if !present.contains(&ip) {
-                        if served || allowed {
-                            self.db.clear_ban(&ip)?;
+                        if (served || allowed) && !db_failed.get() {
+                            defer("Could not clear the ban", &ip, self.db.clear_ban(&ip));
                         }
                         if allowed {
                             scheduled.remove(&ip);
@@ -326,13 +350,15 @@ impl Shared {
                 };
                 if taken_off {
                     lifted.push(ip.clone());
+                }
+                if taken_off && !db_failed.get() {
                     let code = codes
                         .get(&ip)
                         .copied()
                         .filter(|c| *c == ADAPTIVE_BAN_CODE || *c == ADAPTIVE_PAGE_CODE)
                         .unwrap_or(ADAPTIVE_BAN_CODE);
                     let mut e = self.engine();
-                    e.sink.emit(
+                    let emitted = e.sink.emit(
                         &ip,
                         EVENT_BAN_LIFTED,
                         now,
@@ -348,29 +374,36 @@ impl Shared {
                         },
                         false,
                         Some(format!("{ip}|{EVENT_BAN_LIFTED}|{until}")),
-                    )?;
-                    e.db.record_decision(
-                        &ip,
-                        now,
-                        "lifted",
-                        if served {
-                            "expiry"
-                        } else if allowed {
-                            "allow-list"
-                        } else {
-                            "mode"
-                        },
-                        "applied",
-                        Decision {
-                            code,
-                            until,
-                            policy: ban_policy,
-                            ..Default::default()
-                        },
-                    )?;
+                    );
+                    drop(e);
+                    defer("Could not record the lift", &ip, emitted.map(|_| ()));
+                    if !db_failed.get() {
+                        let e = self.engine();
+                        let recorded = e.db.record_decision(
+                            &ip,
+                            now,
+                            "lifted",
+                            if served {
+                                "expiry"
+                            } else if allowed {
+                                "allow-list"
+                            } else {
+                                "mode"
+                            },
+                            "applied",
+                            Decision {
+                                code,
+                                until,
+                                policy: ban_policy,
+                                ..Default::default()
+                            },
+                        );
+                        drop(e);
+                        defer("Could not record the decision", &ip, recorded.map(|_| ()));
+                    }
                 }
-                if served || allowed {
-                    self.db.clear_ban(&ip)?;
+                if (served || allowed) && !db_failed.get() {
+                    defer("Could not clear the ban", &ip, self.db.clear_ban(&ip));
                 }
                 if allowed {
                     scheduled.remove(&ip);
@@ -560,7 +593,10 @@ impl Shared {
             Ok(json!({"applied": applied, "lifted": lifted, "enforcing": true}))
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
-        result
+        match (result, deferred) {
+            (Ok(_), Some(err)) => Err(err),
+            (result, _) => result,
+        }
     }
 
     pub fn apply_urgent_enforcement(&self, now: Option<i64>) -> EResult<Value> {
@@ -925,21 +961,40 @@ impl Shared {
         Ok(json!({"deleted": deleted, "pruned_ips": pruned}))
     }
 
+    /// One collector cycle. A failing part no longer ends the cycle: bans
+    /// that ran out are lifted and the cursor saved even when security.db
+    /// refuses writes or HAProxy's tables cannot be read. Every failure is
+    /// returned (joined), so the failure count and engine_failing see it.
     fn poll_cycle(
         &self,
         tables: Result<(Tables, BTreeSet<String>), String>,
+        counters: Option<(i64, i64)>,
     ) -> Result<Value, String> {
         let now = utc_now();
+        let mut problems: Vec<String> = Vec::new();
         let (from_tables, budget) = {
             let mut e = self.engine();
             if e.sink.exclusions.reload_files(false) {
                 e.force_sweep();
             }
-            e.refresh_ban_policy(now)?;
-            let (tables, unreadable) = tables?;
-            e.unreadable_tables = unreadable;
-            let mut from_tables = e.ingest_tables(&tables, now)?;
-            from_tables += e.ingest_hard_floor(now)?;
+            if let Err(err) = e.refresh_ban_policy(now) {
+                problems.push(err);
+            }
+            let mut from_tables = 0;
+            match tables {
+                Ok((tables, unreadable)) => {
+                    e.unreadable_tables = unreadable;
+                    match e.ingest_tables(&tables, now) {
+                        Ok(n) => from_tables += n,
+                        Err(err) => problems.push(err),
+                    }
+                }
+                Err(err) => problems.push(err),
+            }
+            match e.ingest_hard_floor(now) {
+                Ok(n) => from_tables += n,
+                Err(err) => problems.push(err),
+            }
             let budget = (64 * 1024).max(
                 e.config
                     .log_read_bytes_per_cycle
@@ -947,18 +1002,27 @@ impl Shared {
             );
             (from_tables, budget)
         };
-        let from_log = self.ingest_log_detached(now, Some(budget))?;
+        let from_log = match self.ingest_log_detached(now, Some(budget)) {
+            Ok(n) => n,
+            Err(err) => {
+                problems.push(err);
+                0
+            }
+        };
         self.engine().flush_rate_warnings(now, from_log == 0);
         let decisions = lock(&self.decisions);
-        let enforcement = self
-            .apply_enforcement_locked(&decisions, now)
-            .map_err(|e| e.to_string())?;
+        let enforcement = match self.apply_enforcement_locked(&decisions, now) {
+            Ok(v) => v,
+            Err(err) => {
+                problems.push(err.to_string());
+                json!({})
+            }
+        };
         {
             let e = self.engine();
-            e.db.set_state(
-                "log_cursor",
-                &crate::secdb::python_json(&cursor_state(&e.cursor)),
-            )?;
+            if let Err(err) = e.db.set_state("log_cursor", &e.cursor_json()) {
+                problems.push(err);
+            }
         }
         self.sync_shield_locked(&decisions, now);
         drop(decisions);
@@ -972,12 +1036,44 @@ impl Shared {
                 db,
                 ..
             } = &mut *e;
-            login_correlations.poll(now, &sink.exclusions, detection, db)?;
-            detection.persist(now, false, db)?;
-            e.polls_total += 1;
-            e.last_poll_ts = Some(now);
-            e.consecutive_failures = 0;
-            e.last_error = None;
+            if let Err(err) = login_correlations.poll(now, &sink.exclusions, detection, db) {
+                problems.push(err);
+            }
+            if let Err(err) = detection.persist(now, false, db) {
+                problems.push(err);
+            }
+            // While a replaced log is skipped, the age of the newest line
+            // read is the age of the backup, not a reader falling behind.
+            let lag = if e.replay_before.is_some() {
+                0
+            } else {
+                e.lag_seconds(now)
+            };
+            if lag > LOG_LAG_ALERT_SECONDS {
+                problems.push(format!(
+                    "reading the log {lag} s behind its newest line ({} MiB still to read)",
+                    e.cursor.lag_bytes / (1024 * 1024)
+                ));
+            }
+            let lines_read = e.lines_read;
+            let cursor_error = e.cursor.last_error.clone();
+            let path = e.config.log_file.clone();
+            if let Some(blind) =
+                e.log_watch
+                    .check(now, lines_read, counters, cursor_error.as_deref(), &path)
+            {
+                problems.push(blind);
+            }
+            e.last_cycle_ts = Some(now);
+            if problems.is_empty() {
+                e.polls_total += 1;
+                e.last_poll_ts = Some(now);
+                e.consecutive_failures = 0;
+                e.last_error = None;
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
         }
         Ok(json!({
             "table_events": from_tables,
@@ -1063,12 +1159,14 @@ pub fn run(shared: Arc<Shared>) {
     };
     let mut next_maintenance = Instant::now() + Duration::from_secs_f64(maintenance_every);
     while !shared.stop.load(Ordering::SeqCst) {
+        crate::watchdog::beat();
         let started = Instant::now();
         let tables = Engine::read_tables(&shared.config.haproxy_socket, &shared.stop);
+        let counters = crate::runtime::request_counters(&shared.config.haproxy_socket);
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
-        match shared.poll_cycle(tables) {
+        match shared.poll_cycle(tables, counters) {
             Ok(_) => {}
             Err(err) => {
                 let n = {
@@ -1082,12 +1180,14 @@ pub fn run(shared: Arc<Shared>) {
                 }
             }
         }
+        crate::watchdog::beat();
         shared.engine().report_failing();
         shared.flush_alerts();
         if Instant::now() >= next_maintenance {
             if let Err(err) = shared.run_maintenance() {
                 log_warn(&format!("Maintenance pass failed: {err}"));
             }
+            crate::watchdog::beat();
             next_maintenance = Instant::now() + Duration::from_secs_f64(maintenance_every);
         }
         let deadline = started + Duration::from_secs_f64(interval);
@@ -1105,7 +1205,8 @@ pub fn run(shared: Arc<Shared>) {
             if sleep_unless_stopped(&shared.stop, Duration::from_secs_f64(tick.min(remaining))) {
                 break;
             }
-            let allowance = {
+            crate::watchdog::beat();
+            let (allowance, behind) = {
                 let e = shared.engine();
                 let live_watching = e.live.as_ref().is_some_and(|l| lock(l).wanted());
                 if !live_watching && !e.cursor.has_pending() {
@@ -1113,9 +1214,40 @@ pub fn run(shared: Arc<Shared>) {
                 }
                 let share =
                     (64 * 1024).max((read_budget as f64 * tick / interval.max(1.0)) as usize);
-                share.min(read_budget.saturating_sub(e.cycle_bytes))
+                (
+                    share.min(read_budget.saturating_sub(e.cycle_bytes)),
+                    e.cursor.lag_bytes > 0,
+                )
             };
-            if allowance > 0 {
+            if behind {
+                // A backlog (a flood, a stop, a long cycle) is read by time,
+                // not by the cycle's byte budget, which left the fast ticks
+                // nothing once the poll had used it: pieces of
+                // CATCH_UP_CHUNK_BYTES for up to CATCH_UP_SLICE_MS a second,
+                // the engine free between pieces and urgent bans placed after
+                // each one.
+                let slice = Instant::now();
+                loop {
+                    let now_tick = utc_now();
+                    let _ = shared.ingest_log_detached(now_tick, Some(CATCH_UP_CHUNK_BYTES));
+                    let (urgent, behind) = {
+                        let e = shared.engine();
+                        (
+                            e.enforcer.allowed() && e.sink.queue.has_urgent(),
+                            e.cursor.lag_bytes > 0,
+                        )
+                    };
+                    if urgent {
+                        let _ = shared.apply_urgent_enforcement(Some(now_tick));
+                    }
+                    if !behind
+                        || shared.stop.load(Ordering::SeqCst)
+                        || slice.elapsed() >= Duration::from_millis(CATCH_UP_SLICE_MS)
+                    {
+                        break;
+                    }
+                }
+            } else if allowance > 0 {
                 let now_tick = utc_now();
                 let _ = shared.ingest_log_detached(now_tick, Some(allowance));
                 let urgent = {

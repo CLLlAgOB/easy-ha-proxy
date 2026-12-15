@@ -24,6 +24,7 @@ pub mod sha256;
 pub mod shield;
 pub mod signatures;
 pub mod tracking;
+pub mod watchdog;
 pub mod watchers;
 
 pub use api::constant_time_eq;

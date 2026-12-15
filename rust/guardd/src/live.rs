@@ -70,6 +70,10 @@ pub struct MinuteDigests {
     minutes: BTreeMap<i64, MinuteEntry>,
     trim_minute: Option<i64>,
     pub late: u64,
+    /// While the engine reads behind the log: the newest line stamp read.
+    /// Minutes close against it instead of the wall clock, so a backlog
+    /// fills them rather than arriving late.
+    pub watermark: Option<i64>,
 }
 
 impl MinuteDigests {
@@ -104,7 +108,7 @@ impl MinuteDigests {
             && !request.backend.ends_with("/<NOSRV>");
 
         self.trim(now, false);
-        if minute + 60 + DIGEST_CLOSE_SECONDS <= now {
+        if minute + 60 + DIGEST_CLOSE_SECONDS <= self.closing(now) {
             self.late += 1;
             return;
         }
@@ -130,8 +134,15 @@ impl MinuteDigests {
         }
     }
 
+    /// The time minutes close against: the wall clock, or the reader's
+    /// place in the log while it is behind.
+    fn closing(&self, now: i64) -> i64 {
+        self.watermark.map_or(now, |w| w.min(now))
+    }
+
     pub fn complete(&mut self, since: i64, now: i64) -> Vec<CompletedMinute> {
         self.trim(now, true);
+        let now = self.closing(now);
         let mut out = Vec::new();
         for (&minute, entry) in &self.minutes {
             if minute > since && minute + 60 + DIGEST_CLOSE_SECONDS <= now {
@@ -148,5 +159,40 @@ impl MinuteDigests {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answered() -> ParsedRequest {
+        let sigs = crate::signatures::SignatureEngine::builtin();
+        crate::parser::parse_access_line(
+            "2027-01-15T08:00:00+00:00 gw haproxy[1]: 203.0.113.9:40000 [15/Jan/2027:08:00:00.000] \
+             fe_https~ be_app/s1 0/0/1/2/3 200 120 ---- 1/1/0/0/0 0/0 id=r1 host=app.example \
+             ua=curl/8.0 auth_user=- GET / HTTP/1.1",
+            &sigs,
+        )
+        .expect("parse")
+    }
+
+    // A backlog read ten minutes late fills its minutes instead of being
+    // dropped as late, and they are handed out once the reader passed them.
+    #[test]
+    fn a_backlog_fills_its_minutes() {
+        let minute = 1_800_000_000 / 60 * 60;
+        let now = minute + 600;
+        let mut d = MinuteDigests::new();
+        d.add(&answered(), minute as f64 + 5.0, now);
+        assert_eq!(d.late, 1, "against the wall clock it is late");
+        d.watermark = Some(minute + 20);
+        d.add(&answered(), minute as f64 + 6.0, now);
+        assert_eq!(d.late, 1);
+        assert!(d.complete(0, now).is_empty(), "not closed while unread");
+        d.watermark = Some(minute + 200);
+        let done = d.complete(0, now);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].backends["be_app"].iter().sum::<u64>(), 1);
     }
 }

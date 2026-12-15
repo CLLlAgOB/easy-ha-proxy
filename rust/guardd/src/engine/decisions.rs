@@ -462,6 +462,22 @@ impl Engine {
         if !failing && !self.failing_reported {
             return;
         }
+        // A clear only after a cycle that succeeded; the start-up clear
+        // (failing_reported starts true) also waits until a blind log
+        // could have been told, or it would clear what comes back minutes
+        // later on every restart.
+        if self.startup_clear && self.started_at == 0 {
+            // Counted from the first cycle, as the blind-log check is.
+            self.started_at = self.last_cycle_ts.unwrap_or_else(utc_now);
+        }
+        let quiet_enough = LOG_BLIND_SECONDS + 2 * self.config.poll_interval_seconds.max(1);
+        if !failing
+            && (self.consecutive_failures > 0
+                || (self.startup_clear && utc_now() < self.started_at + quiet_enough))
+        {
+            return;
+        }
+        self.startup_clear = false;
         self.failing_reported = failing;
         if self.alerts.is_none() {
             return;
@@ -479,7 +495,7 @@ impl Engine {
                 "guardd",
                 Some(true),
                 format!("Adaptive protection keeps failing: {err}"),
-                "Until it works again nothing is scored or banned and no ban decision is recorded; bans already in HAProxy stay. The service journal of easy-ha-proxy-guardd has the details; a full disk is the usual cause.".into(),
+                "The summary names what fails. Bans that run out are still lifted; a failing database (a full disk is the usual cause) keeps new findings and bans from being recorded, a log read late or not at all keeps detection behind. The service journal of easy-ha-proxy-guardd has the details.".into(),
             );
         } else {
             self.queue_alert(
@@ -796,6 +812,7 @@ impl Engine {
             "running": self.running.load(Ordering::SeqCst),
             "degraded": self.last_poll_ts.is_none_or(|t| now - t > stale_after),
             "last_poll_ts": self.last_poll_ts,
+            "last_cycle_ts": self.last_cycle_ts,
             "polls_total": self.polls_total,
             "consecutive_failures": self.consecutive_failures,
             "last_error": self.last_error,
@@ -804,6 +821,8 @@ impl Engine {
                 "lines_read": self.lines_read,
                 "lines_parsed": self.lines_parsed,
                 "lag_bytes": self.cursor.lag_bytes,
+                "lag_seconds": self.lag_seconds(now),
+                "replay_skipped": self.replay_skipped,
                 "rotations": self.cursor.rotations,
                 "last_error": self.cursor.last_error,
             },

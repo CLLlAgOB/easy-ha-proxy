@@ -15,6 +15,8 @@ Environment="METRICSD_SOCKET_PATH={{ metricsd_socket_path | default('/run/easy-h
 Environment="METRICSD_SOCKET_GROUP={{ metricsd_socket_group | default(app_group | default('hadmin')) }}"
 Environment="METRICSD_CONFIG={{ metricsd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/metricsd.json') }}"
 Environment="METRICSD_DATABASE={{ metricsd_database_path | default('/var/lib/easy-ha-proxy/metrics/metrics.db') }}"
+# Read to tell an idle guardd (adaptive protection off) from a stopped one.
+Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') }}"
 # Reporting to the alert engine is optional and best effort; without
 # the token this daemon simply keeps its observations to itself.
 Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
