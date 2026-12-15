@@ -26,6 +26,9 @@ pub const MANUAL_BAN_REPLACED_MARGIN: i64 = 120;
 /// A held manual ban's seen_at is written at most this often (the engine
 /// keeps the exact time in memory and writes it at shutdown).
 pub const MANUAL_SEEN_WRITE_SECONDS: i64 = 300;
+/// How far ahead of the wall clock a stored stamp may be before it is taken
+/// for one written by a clock that has since been stepped back.
+pub const CLOCK_SLACK_SECONDS: i64 = 300;
 /// Event cooldowns are kept this long: the longest cooldown is 6 h.
 pub const COOLDOWN_KEEP_SECONDS: i64 = 86400;
 const OWN_BAN_DETAILS: [&str; 3] = ["code=40", "code=41", "code=50"];
@@ -319,7 +322,7 @@ impl SecurityDatabase {
         }
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; \
-             PRAGMA cache_size=-8192;",
+             PRAGMA cache_size=-8192; PRAGMA journal_size_limit=8388608;",
         )
         .map_err(e)?;
         // About 45 distinct statements: the default of 16 would evict on every cycle.
@@ -336,6 +339,17 @@ impl SecurityDatabase {
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `PRAGMA quick_check(1)`: Ok(None) when the file is sound, Ok(Some)
+    /// with what it found when damaged, Err when the check itself could not
+    /// run (which says nothing about the file).
+    pub fn quick_check(&self) -> DbResult<Option<String>> {
+        let answer: String = self
+            .lock()
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(e)?;
+        Ok((answer != "ok").then_some(answer))
     }
 
     /// Tests: every later write fails, as on a full disk or a read-only file.
@@ -1222,7 +1236,12 @@ impl SecurityDatabase {
         .optional()
         .map_err(e)?;
         if let Some(last) = last {
-            if ts - last < window {
+            // A stamp ahead of the wall clock was written while the clock was
+            // ahead (a board without a battery clock before its time sync, a
+            // clock stepped back): it held every finding of that kind until
+            // the clock caught up, possibly hours. It no longer counts.
+            let from_the_future = last > crate::constants::utc_now() + CLOCK_SLACK_SECONDS;
+            if ts - last < window && !from_the_future {
                 return Ok(false);
             }
         }
@@ -1926,6 +1945,24 @@ mod tests {
             sorted_json(&json!({"b": 1, "a": {"d": 2.5, "c": 3.0}})),
             r#"{"a": {"c": 3.0, "d": 2.5}, "b": 1}"#
         );
+    }
+
+    // A cooldown stamp from a clock that ran ahead no longer holds findings
+    // until the clock catches up; an ordinary one still does.
+    #[test]
+    fn a_cooldown_from_the_future_does_not_hold() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let now = crate::constants::utc_now();
+        assert!(db.cooldown_passed("a|X", now + 7200, 3600).unwrap());
+        assert!(
+            db.cooldown_passed("a|X", now, 3600).unwrap(),
+            "stamp ahead of the clock"
+        );
+        assert!(
+            !db.cooldown_passed("a|X", now + 60, 3600).unwrap(),
+            "an ordinary cooldown holds"
+        );
+        assert_eq!(db.quick_check(), Ok(None));
     }
 
     // A value already written is not committed again; a changed one is.

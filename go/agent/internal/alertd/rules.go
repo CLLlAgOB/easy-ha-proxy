@@ -70,6 +70,7 @@ var Rules = []Rule{
 	{Name: "security.burst", Kind: KindEvent, Severity: SeverityWarning, Title: "Burst of hostile requests", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 900, Enabled: true},
 	{Name: "security.hostile_ip", Kind: KindEvent, Severity: SeverityInfo, Title: "Adaptive protection acted on an address", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 900, Enabled: true},
 	{Name: "security.engine_failing", Kind: KindLevel, Severity: SeverityWarning, Title: "Adaptive protection is not working", TriggerDelay: 300, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 900, Enabled: true},
+	{Name: "security.database_reset", Kind: KindEvent, Severity: SeverityWarning, Title: "Adaptive protection started a new database", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 7 * 86400, StaleAfter: 900, Enabled: true},
 	{Name: "security.weekly_summary", Kind: KindEvent, Severity: SeverityInfo, Title: "Adaptive protection: the week", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 6 * 86400, StaleAfter: 900, Enabled: true, Report: true},
 	{Name: "backup.failed", Kind: KindEvent, Severity: SeverityCritical, Title: "Backup job failed", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 6 * 3600, StaleAfter: 900, Enabled: true},
 	{Name: "backup.space_low", Kind: KindEvent, Severity: SeverityWarning, Title: "Backup storage is running out of space", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 24 * 3600, StaleAfter: 900, Enabled: true},

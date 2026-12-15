@@ -634,3 +634,140 @@ fn the_start_up_clear_waits_for_a_healthy_quiet_spell() {
     e.report_failing();
     assert!(!e.startup_clear && !e.failing_reported, "cleared once");
 }
+
+// A finding from a line read long after it was written (a backlog after a
+// stop, a log read again) is recorded at the line's own time, so the
+// decision window counts only what really happened lately.
+#[test]
+fn findings_from_old_lines_keep_their_own_time() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = 1_800_003_600;
+    let old = now - 2 * 3600;
+    let line = line_at(5, "203.0.113.44", "/.env", 404);
+    let req = crate::parser::parse_access_line(&line, &sigs).expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&req, now, Some(old as f64), &sigs)
+        .unwrap();
+    let fresh = line_at(6, "203.0.113.45", "/.env", 404);
+    let req = crate::parser::parse_access_line(&fresh, &sigs).expect("parse");
+    e.observe_request(&req, now, Some((now - 5) as f64), &sigs)
+        .unwrap();
+    drop(e);
+    let stale: Vec<i64> = shared
+        .db
+        .events_for("203.0.113.44", 0, 50)
+        .unwrap()
+        .iter()
+        .map(|ev| ev.ts)
+        .collect();
+    let recent: Vec<i64> = shared
+        .db
+        .events_for("203.0.113.45", 0, 50)
+        .unwrap()
+        .iter()
+        .map(|ev| ev.ts)
+        .collect();
+    assert!(
+        !stale.is_empty() && stale.iter().all(|t| *t == old),
+        "{stale:?}"
+    );
+    assert!(
+        !recent.is_empty() && recent.iter().all(|t| *t == now),
+        "{recent:?}"
+    );
+}
+
+// A cursor saved without its stamp (an old backup restored) and a log file
+// that is not the one it points to: lines older than a quarter of an hour
+// before the start are taken as read.
+#[cfg(unix)]
+#[test]
+fn a_replaced_log_without_a_stamp_skips_what_is_old() {
+    let dir = std::env::temp_dir().join(format!("guardd-replay-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("haproxy.log");
+    std::fs::write(&path, line_at(1, "203.0.113.7", "/", 200) + "\n").unwrap();
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    db.set_state(
+        "log_cursor",
+        &json!({"inode": 1, "offset": 4096, "rotations": 0}).to_string(),
+    )
+    .unwrap();
+    let config = GuardConfig {
+        log_file: path.to_string_lossy().into_owned(),
+        ..GuardConfig::default()
+    };
+    let sigs = Arc::new(RwLock::new(Arc::new(SignatureEngine::builtin())));
+    let e = Engine::new(config, db, sigs, None, Arc::new(RwLock::new(None)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let before = e.replay_before.expect("a guard without a stamp");
+    let expected = (utc_now() - STALE_LINE_SECONDS) as f64;
+    assert!((before - expected).abs() < 5.0, "{before} vs {expected}");
+}
+
+// One decisive probe read twenty minutes late is still judged as it would
+// have been live: scored at its own time it reaches the ban score, scored
+// at the wall clock it had decayed below it.
+#[test]
+fn a_late_finding_is_judged_at_its_own_time() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let old = now - 20 * 60;
+    let req = crate::parser::parse_access_line(&line_at(7, "203.0.113.46", "/.env", 404), &sigs)
+        .expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&req, now, Some(old as f64), &sigs)
+        .unwrap();
+    let at = e.judge_at("203.0.113.46", now);
+    let judged = e
+        .reputation_judged("203.0.113.46", now, at, None, None)
+        .unwrap()
+        .score;
+    let walled = e.reputation("203.0.113.46", now, None, None).unwrap().score;
+    assert_eq!(at, old);
+    assert!(judged >= WOULD_BAN_SCORE, "judged {judged}");
+    assert!(walled < WOULD_BAN_SCORE, "on the wall clock {walled}");
+    assert_eq!(
+        e.judge_at("203.0.113.99", now),
+        now,
+        "an address without late findings"
+    );
+}
+
+// Rotated while guardd was stopped, with a cursor from an older guardd:
+// the cursor resumes from the first generation, so its stamp is taken
+// there and nothing after the offset is skipped as old.
+#[cfg(unix)]
+#[test]
+fn a_cursor_that_resumes_from_the_rotated_file_keeps_its_backlog() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::env::temp_dir().join(format!("guardd-replay-rot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("haproxy.log");
+    let first: String = (0..3)
+        .map(|i| line_at(i, "203.0.113.7", "/", 200) + "\n")
+        .collect();
+    std::fs::write(&path, &first).unwrap();
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    std::fs::rename(&path, dir.join("haproxy.log.1")).unwrap();
+    std::fs::write(&path, line_at(9, "203.0.113.7", "/", 200) + "\n").unwrap();
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    db.set_state(
+        "log_cursor",
+        &json!({"inode": inode, "offset": first.len(), "rotations": 0}).to_string(),
+    )
+    .unwrap();
+    let config = GuardConfig {
+        log_file: path.to_string_lossy().into_owned(),
+        ..GuardConfig::default()
+    };
+    let sigs = Arc::new(RwLock::new(Arc::new(SignatureEngine::builtin())));
+    let e = Engine::new(config, db, sigs, None, Arc::new(RwLock::new(None)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let last = crate::livebuf::line_epoch(&line_at(2, "203.0.113.7", "/", 200)).unwrap();
+    assert_eq!(e.replay_before, Some(last));
+}

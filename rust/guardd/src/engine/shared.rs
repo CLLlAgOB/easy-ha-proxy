@@ -434,6 +434,63 @@ impl Shared {
                 .iter()
                 .map(|(ip, (code, _))| (ip.clone(), *code))
                 .collect();
+            // Orphans: our code in the table, no schedule row and no decision
+            // waiting to be settled (a lost or restored security.db, a failed
+            // write). Nothing lifted them before their table entry aged out
+            // (168 h). An allow-listed one is lifted; any other is taken on
+            // with what the table has left, and runs out like any ban.
+            if !db_failed.get() {
+                let waiting: HashSet<String> = self
+                    .db
+                    .pending_decisions(i64::MAX)?
+                    .iter()
+                    .filter_map(|d| d["ip"].as_str().map(str::to_string))
+                    .collect();
+                let mut orphans: Vec<(&String, i64, i64)> = with_expiry
+                    .iter()
+                    .filter(|(ip, (code, _))| {
+                        (*code == ADAPTIVE_BAN_CODE || *code == ADAPTIVE_PAGE_CODE)
+                            && !scheduled.contains_key(*ip)
+                            && !waiting.contains(*ip)
+                    })
+                    .map(|(ip, (code, left))| (ip, *code, *left))
+                    .collect();
+                orphans.sort();
+                for (ip, code, left) in orphans {
+                    if self.allow_listed(ip) {
+                        match enforcer.lift(ip) {
+                            Ok(true) => {
+                                lifted.push(ip.clone());
+                                standing.remove(ip);
+                                log_info(&format!(
+                                    "Lifted the ban on {ip}: no schedule, and the address is on an allow list"
+                                ));
+                            }
+                            Ok(false) => {}
+                            Err(e) => log_warn(&format!("{e}; trying again next cycle")),
+                        }
+                        continue;
+                    }
+                    if db_failed.get() {
+                        continue;
+                    }
+                    // `left` is in seconds already (active_bans_with_expiry).
+                    let until = now + if left > 0 { left.max(60) } else { 3600 };
+                    let verdict = self.engine().sink.exclusions.verdict(ip);
+                    let taken = self
+                        .db
+                        .observe_ip(ip, now, &verdict)
+                        .and_then(|_| self.db.set_ban(ip, until, code, now));
+                    defer("Could not take on the ban", ip, taken);
+                    if !db_failed.get() {
+                        scheduled.insert(ip.clone(), until);
+                        codes.insert(ip.clone(), code);
+                        log_info(&format!(
+                            "Took on the ban on {ip} found without a schedule, until {until}"
+                        ));
+                    }
+                }
+            }
             for (ip, until) in &scheduled {
                 if *until <= now {
                     continue;
@@ -503,16 +560,21 @@ impl Shared {
                                 standing: &mut HashMap<String, i64>,
                                 applied: &mut Vec<String>|
              -> EResult<()> {
-                let prep = {
+                let (prep, at) = {
                     let e = self.engine();
-                    let row = e.reputation(ip, now, Some(&policy), Some(scheduled))?;
-                    e.prepare_row_decision(&row, now, scheduled, codes, standing)?
+                    let at = e.judge_at(ip, now);
+                    let row = e.reputation_judged(ip, now, at, Some(&policy), Some(scheduled))?;
+                    (
+                        e.prepare_row_decision(&row, now, scheduled, codes, standing)?,
+                        at,
+                    )
                 };
                 if let Some(prep) = prep {
                     let banned = enforcer.ban(&prep.ip, prep.code)?;
                     let mut e = self.engine();
                     e.finish_row_decision(prep, banned, scheduled, codes, standing, applied)?;
                 }
+                self.engine().judged(ip, at);
                 Ok(())
             };
 
@@ -620,10 +682,14 @@ impl Shared {
             let mut standing = enforcer.active_bans()?;
             let mut applied = Vec::new();
             for (ip, generation) in urgent_batch {
-                let prep = {
+                let (prep, at) = {
                     let e = self.engine();
-                    let row = e.reputation(&ip, now, Some(&policy), Some(&scheduled))?;
-                    e.prepare_row_decision(&row, now, &scheduled, &codes, &standing)?
+                    let at = e.judge_at(&ip, now);
+                    let row = e.reputation_judged(&ip, now, at, Some(&policy), Some(&scheduled))?;
+                    (
+                        e.prepare_row_decision(&row, now, &scheduled, &codes, &standing)?,
+                        at,
+                    )
                 };
                 if let Some(prep) = prep {
                     let banned = enforcer.ban(&prep.ip, prep.code)?;
@@ -637,7 +703,9 @@ impl Shared {
                         &mut applied,
                     )?;
                 }
-                self.engine().sink.queue.acknowledge(&ip, generation);
+                let mut e = self.engine();
+                e.judged(&ip, at);
+                e.sink.queue.acknowledge(&ip, generation);
             }
             if !applied.is_empty() {
                 let mut e = self.engine();
@@ -783,8 +851,6 @@ impl Shared {
             .get(&checked)
             .copied()
             .unwrap_or(0);
-        self.db.clear_ban(&checked)?;
-        let manual = self.db.forget_manual_ban(&checked)?;
         let mut refused = String::new();
         let mut lifted = false;
         let mut released = false;
@@ -810,9 +876,20 @@ impl Shared {
             Ok(())
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
+        // The schedule stays when HAProxy answered but would not let the ban
+        // go (refused, table unreadable): a ban left in the table without
+        // its schedule is an orphan, which the enforcement pass takes on
+        // again. When HAProxy did not answer at all, the schedule goes as
+        // before: the panel then clears the table entry itself.
+        let manual = if refused.is_empty() || lifted {
+            self.db.clear_ban(&checked)?;
+            self.db.forget_manual_ban(&checked)?
+        } else {
+            false
+        };
         io_res?;
         let mut e = self.engine();
-        if held != 0 || lifted {
+        if refused.is_empty() && (held != 0 || lifted) {
             e.sink.emit(
                 &checked,
                 EVENT_BAN_LIFTED,
@@ -930,6 +1007,8 @@ impl Shared {
         let (pruned, tracked) = {
             let mut e = self.engine();
             let pruned = e.memory.prune(now - 6 * 3600);
+            let window = e.sink.policy.window_seconds;
+            e.late_findings.retain(|_, t| *t > now - window);
             e.sink.subnets.prune(now);
             e.candidates.prune(now - CANDIDATE_TTL);
             e.unknown_hosts.prune(now - UNKNOWN_HOSTS_TTL);

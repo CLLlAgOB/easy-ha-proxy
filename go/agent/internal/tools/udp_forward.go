@@ -35,11 +35,16 @@ type UDPForwardOptions struct {
 	IptablesRestore string
 	BanSet          string
 	AuthSet         string
-	StatePath       string
-	FailoverPath    string
-	ResolveIPv4     func(host string) (string, error)
-	SysctlRoot      string
-	Now             func() time.Time
+	// ExemptSet holds the global and admin allow lists (controld fills it):
+	// a ban never closes UDP to them, as HP_BAN never closes 80/443.
+	ExemptSet string
+	// SetExists reports whether an ipset exists; nil runs ipset.
+	SetExists    func(name string) bool
+	StatePath    string
+	FailoverPath string
+	ResolveIPv4  func(host string) (string, error)
+	SysctlRoot   string
+	Now          func() time.Time
 }
 
 func envOrDefault(k, def string) string {
@@ -57,6 +62,7 @@ func UDPForwardOptionsFromEnv() UDPForwardOptions {
 		IptablesRestore: envOrDefault("HP_UDP_IPTABLES_RESTORE", "iptables-legacy-restore"),
 		BanSet:          envOrDefault("HP_UDP_BAN_SET", "haproxy_ban"),
 		AuthSet:         envOrDefault("HP_UDP_AUTH_SET", "haproxy_ip_auth"),
+		ExemptSet:       envOrDefault("HP_UDP_EXEMPT_SET", "haproxy_ban_exempt"),
 		StatePath:       envOrDefault("HP_UDP_STATE", "/run/easy-ha-proxy/udp-forward-state.json"),
 		FailoverPath:    envOrDefault("HP_UDP_FAILOVER", "/run/easy-ha-proxy/udp-failover.json"),
 	}
@@ -516,6 +522,33 @@ func healthTargetsJSON(forwards []UDPForward) string {
 
 // BuildUDPRuleCommands is build_rule_commands (argument lists without the binary).
 func BuildUDPRuleCommands(forwards []UDPForward, banSet, authSet string) [][]string {
+	return BuildUDPRuleCommandsExempt(forwards, banSet, authSet, "")
+}
+
+// exemptSet is the allow-list set to leave out of the ban rule, or "" when it
+// does not exist (a rule naming a missing set fails the whole restore).
+func (o UDPForwardOptions) exemptSet() string {
+	if o.ExemptSet == "" {
+		return ""
+	}
+	exists := o.SetExists
+	if exists == nil {
+		exists = func(name string) bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return exec.CommandContext(ctx, "ipset", "list", "-n", name).Run() == nil
+		}
+	}
+	if !exists(o.ExemptSet) {
+		return ""
+	}
+	return o.ExemptSet
+}
+
+// BuildUDPRuleCommandsExempt builds the rules; with exemptSet, members of the
+// allow lists pass the ban rule (a manual or legacy ban on an allow-listed
+// address no longer closes its UDP forwards).
+func BuildUDPRuleCommandsExempt(forwards []UDPForward, banSet, authSet, exemptSet string) [][]string {
 	commands := [][]string{}
 	for _, f := range forwards {
 		backendIP := f.TargetIP
@@ -528,8 +561,12 @@ func BuildUDPRuleCommands(forwards []UDPForward, banSet, authSet string) [][]str
 		}
 		listen := dportTokens(f.ListenStart, f.ListenEnd)
 		if f.BanCheck {
-			commands = append(commands, append(append([]string{"-t", "raw", "-A", udpRawChain, "-p", "udp"}, listen...),
-				"-m", "set", "--match-set", banSet, "src", "-j", "DROP"))
+			rule := append(append([]string{"-t", "raw", "-A", udpRawChain, "-p", "udp"}, listen...),
+				"-m", "set", "--match-set", banSet, "src")
+			if exemptSet != "" {
+				rule = append(rule, "-m", "set", "!", "--match-set", exemptSet, "src")
+			}
+			commands = append(commands, append(rule, "-j", "DROP"))
 		}
 		if f.ZeroTrust {
 			commands = append(commands, append(append([]string{"-t", "raw", "-A", udpRawChain, "-p", "udp"}, listen...),
@@ -822,7 +859,7 @@ func (o UDPForwardOptions) applyForwards(forwards []UDPForward, stdout io.Writer
 	if err := r.ensureScaffolding(); err != nil {
 		return err
 	}
-	commands := BuildUDPRuleCommands(forwards, o.BanSet, o.AuthSet)
+	commands := BuildUDPRuleCommandsExempt(forwards, o.BanSet, o.AuthSet, o.exemptSet())
 	if err := r.restore(commands, "", []string{"raw", "nat", "filter"}); err != nil {
 		return err
 	}
@@ -908,7 +945,7 @@ func (o UDPForwardOptions) Main(dryRun, check, health bool, stdout, stderr io.Wr
 			fmt.Fprintf(stdout, "%s -t %s -C %s -j %s || %s -t %s -I %s 1 -j %s\n", ipt, w[0], w[1], w[2], ipt, w[0], w[1], w[2])
 			fmt.Fprintf(stdout, "%s -t %s -F %s\n", ipt, w[0], w[2])
 		}
-		for _, c := range BuildUDPRuleCommands(forwards, o.BanSet, o.AuthSet) {
+		for _, c := range BuildUDPRuleCommandsExempt(forwards, o.BanSet, o.AuthSet, o.exemptSet()) {
 			fmt.Fprintln(stdout, ipt+" "+strings.Join(c, " "))
 		}
 		return 0

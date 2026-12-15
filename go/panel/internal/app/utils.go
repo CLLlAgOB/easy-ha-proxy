@@ -59,7 +59,9 @@ func (deps *Deps) ReloadHAProxy() string {
 		}
 	}
 	if _, err := os.Stat(masterSock); err == nil {
-		out, err := haproxy.HAProxyRuntimeCommand("reload", masterSock, 5*time.Second)
+		// The master answers once the new worker is up: a slow start must not
+		// read as a failed reload.
+		out, err := haproxy.HAProxyRuntimeCommand("reload", masterSock, 30*time.Second)
 		if err == nil {
 			out = strings.TrimSpace(out)
 			if out != "" && strings.Contains(out, "Error") {

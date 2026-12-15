@@ -808,7 +808,28 @@ impl Engine {
             self.excluded_observations += 1;
             return Ok(());
         }
-        let result = self.observe_unexcluded(request, now, stamp, sigs, &matches, &actions);
+        let event_now = match stamp {
+            Some(t) if t.is_finite() && (t as i64) < now - STALE_LINE_SECONDS => t as i64,
+            _ => now,
+        };
+        let recorded = self.sink.events_recorded;
+        let result =
+            self.observe_unexcluded(request, now, event_now, stamp, sigs, &matches, &actions);
+        if event_now < now && self.sink.events_recorded > recorded {
+            let at = self
+                .late_findings
+                .entry(request.client_ip.clone())
+                .or_insert(event_now);
+            *at = (*at).max(event_now);
+            if self.late_findings.len() > LATE_FINDINGS_MAX {
+                // The oldest tenth goes at once, not one per new address.
+                let mut times: Vec<i64> = self.late_findings.values().copied().collect();
+                let cut = times.len() / 10;
+                times.select_nth_unstable(cut);
+                let bound = times[cut];
+                self.late_findings.retain(|_, t| *t > bound);
+            }
+        }
         self.apply_promotions();
         result
     }
@@ -827,9 +848,12 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `now` is the time findings are recorded at (the line's own for a
+    /// line read late), `wall_now` the clock.
     fn observe_unexcluded(
         &mut self,
         request: &ParsedRequest,
+        wall_now: i64,
         now: i64,
         stamp: Option<f64>,
         sigs: &SignatureEngine,
@@ -891,7 +915,7 @@ impl Engine {
             activity.reached_backend = true;
         }
         let handled = request.denied_by_gateway() && !activity.reached_backend;
-        let slow_action = if observed_at >= now - 6 * 3600 {
+        let slow_action = if observed_at >= wall_now - 6 * 3600 {
             detection.observe_slow(request, observed_at, handled)
         } else {
             String::new()

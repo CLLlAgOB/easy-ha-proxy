@@ -100,6 +100,9 @@ var (
 		// a few days. It rebuilds itself, and an archive often sent off the
 		// host is no place for it.
 		"var/lib/easy-ha-proxy/requests",
+		// A damaged security database guardd moved aside: kept on the host
+		// for a look, of no use in rebuilding it.
+		"var/lib/easy-ha-proxy/security/security.db.damaged-*",
 	}
 
 	// Host broker and package-control subtrees under managed roots that belong

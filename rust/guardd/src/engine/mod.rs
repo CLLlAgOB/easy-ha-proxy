@@ -396,6 +396,9 @@ pub struct Engine {
     /// When each held manual ban was last seen in tbl_ban, exactly; the
     /// database copy is written at most every MANUAL_SEEN_WRITE_SECONDS.
     pub manual_seen: HashMap<String, i64>,
+    /// Addresses with a finding read late (STALE_LINE_SECONDS), and that
+    /// finding's time: their next ban decision scores them as of then.
+    pub late_findings: HashMap<String, i64>,
     pub fast_enforcements: u64,
     pub running: Arc<AtomicBool>,
     pub lag_bytes: Arc<AtomicU64>,
@@ -501,11 +504,28 @@ impl Engine {
             .and_then(Value::as_f64)
             .filter(|t| t.is_finite() && *t > 0.0)
             .or_else(|| last_stamp_before(&config.log_file, cursor.inode, cursor.offset))
+            // Rotated while guardd was stopped: the cursor resumes from the
+            // first generation, and its stamp is there.
+            .or_else(|| {
+                last_stamp_before(
+                    &format!("{}.1", config.log_file),
+                    cursor.inode,
+                    cursor.offset,
+                )
+            })
             .unwrap_or(0.0);
-        let replay_before = (saved_newest > 0.0
-            && cursor.inode != 0
-            && stat_inode_size(&config.log_file).map(|(i, _)| i) != Some(cursor.inode))
-        .then_some(saved_newest);
+        let replaced = cursor.inode != 0
+            && stat_inode_size(&config.log_file).map(|(i, _)| i) != Some(cursor.inode);
+        // A cursor without the stamp (saved by 1.3.3 or earlier, as in an
+        // old backup put back by a restore): lines older than a quarter of
+        // an hour before this start count as read already.
+        let replay_before = if !replaced {
+            None
+        } else if saved_newest > 0.0 {
+            Some(saved_newest)
+        } else {
+            Some((utc_now() - STALE_LINE_SECONDS) as f64)
+        };
         let live = if config.live_buffer_records > 0 {
             Some(Arc::new(Mutex::new(LiveBuffer::new(
                 config.live_buffer_records,
@@ -617,6 +637,7 @@ impl Engine {
             sweep_forced_running: false,
             sweep_overflow_seen: 0,
             manual_seen: HashMap::new(),
+            late_findings: HashMap::new(),
             enforcement_checked: 0,
             fast_enforcements: 0,
             running: Arc::new(AtomicBool::new(false)),

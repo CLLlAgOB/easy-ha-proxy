@@ -1,7 +1,7 @@
 # /etc/systemd/system/easy-ha-proxy-guardd.service
 [Unit]
 Description=easy-ha-proxy-guardd (root, adaptive protection engine)
-After=network.target haproxy.service rsyslog.service
+After=network.target haproxy.service rsyslog.service time-sync.target
 Wants=network.target
 
 [Service]

@@ -60,6 +60,7 @@
     "monitoring.paused": "monitoring",
     "security.burst": "adaptive",
     "security.engine_failing": "adaptive",
+    "security.database_reset": "adaptive",
     "security.weekly_summary": "adaptive",
     "security.hostile_ip": "adaptive"
   };

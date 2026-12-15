@@ -2,6 +2,8 @@ package haproxy
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"net"
 	"regexp"
 	"sort"
@@ -34,14 +36,30 @@ func HAProxyRuntimeCommand(command, socketPath string, timeout time.Duration) (s
 	}
 	var buf bytes.Buffer
 	chunk := make([]byte, 65536)
+	// The time limit is for silence, not for the whole answer: a long table
+	// that keeps coming is read to its end (up to four times the limit),
+	// while an answer that stops part-way is an error.
+	limit := time.Now().Add(4 * timeout)
 	for {
 		n, err := conn.Read(chunk)
+		if n > 0 {
+			next := time.Now().Add(timeout)
+			if next.After(limit) {
+				next = limit
+			}
+			_ = conn.SetReadDeadline(next)
+		}
 		buf.Write(chunk[:n])
 		if buf.Len() > 16*1024*1024 {
 			return "", &validation.ValueError{Msg: "HAProxy runtime response is too large"}
 		}
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			break
+		}
+		if err != nil {
+			// A timeout or a reset is not the end of the answer: a cut
+			// table read as whole showed a banned address as not banned.
+			return "", &daemon.OSError{Msg: "HAProxy runtime answer incomplete: " + daemon.FormatOSError(err)}
 		}
 	}
 	return strings.ToValidUTF8(buf.String(), "�"), nil

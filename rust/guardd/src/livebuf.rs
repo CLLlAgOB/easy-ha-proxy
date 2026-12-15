@@ -144,18 +144,26 @@ impl LiveRecord {
     }
 
     /// The size estimate the memory budget counts (Python `live_record_bytes`).
+    /// Every string the record holds counts, in bytes: host, method,
+    /// backend, term and the user agent were left out, and the memory budget
+    /// held about half as much again as it said.
     pub fn estimated_bytes(&self) -> usize {
         let mut size = LIVE_RECORD_BASE_BYTES;
         for v in [
             &self.ip,
+            &self.host,
             &self.path,
+            &self.method,
+            &self.backend,
+            &self.term,
             &self.ban_reason,
             &self.times,
             &self.request_id,
+            &self.user_agent,
             &self.authenticated_user,
         ] {
             if !v.is_empty() {
-                size += LIVE_STRING_BYTES + v.chars().count();
+                size += LIVE_STRING_BYTES + v.len();
             }
         }
         size

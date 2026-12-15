@@ -114,6 +114,7 @@
     "stale_closed": "закрыто без данных",
     "retired": "больше не проверяется",
     "Adaptive protection is not working": "Адаптивная защита не работает",
+    "Adaptive protection started a new database": "Адаптивная защита начала новую базу",
     "Adaptive protection: the week": "Адаптивная защита: неделя",
     "A UDP forward runs on its backup backend": "UDP-форвард работает через резервный бэкенд",
     "Authelia is answering": "Authelia отвечает",

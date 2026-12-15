@@ -4,7 +4,7 @@ use guardd_core::alerts::AlertClient;
 use guardd_core::api::{
     apply_overrides, load_overrides, load_shipped_signatures, request_log_wanted,
 };
-use guardd_core::constants::{utc_now_f, ENGINE_FAILING_RULE, MODE_OFF};
+use guardd_core::constants::{utc_now_f, DATABASE_RESET_RULE, ENGINE_FAILING_RULE, MODE_OFF};
 use guardd_core::engine::{self, Engine, Shared};
 use guardd_core::reqlog::RequestLog;
 use guardd_core::runtime::load_config;
@@ -84,20 +84,122 @@ fn wait_with_pings(deadline: Instant) -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
+/// Present while guardd runs; still there at a start means the last run did
+/// not end cleanly, and the database is checked before it is used.
+fn running_marker(path: &str) -> String {
+    format!("{path}.running")
+}
+
+/// Whether an open error says the file is damaged, not merely unreachable.
+fn damaged(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    e.contains("malformed") || e.contains("not a database") || e.contains("corrupt")
+}
+
+/// What a reset tells alertd: summary and detail.
+type ResetNote = (String, String);
+
+/// Move a damaged database aside so a new one can start: kept for a look,
+/// only the newest such copy (older ones are removed, they only fill the
+/// disk). None when it could not be moved, else the note for alertd.
+fn quarantine(path: &str, why: &str) -> Option<ResetNote> {
+    let stamp = utc_now_f() as i64;
+    let aside = format!("{path}.damaged-{stamp}");
+    if let Err(e) = std::fs::rename(path, &aside) {
+        eprintln!("[ERROR] easy-ha-proxy-guardd: security database {path} is damaged ({why}) and could not be moved aside: {e}");
+        return None;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::rename(format!("{path}{suffix}"), format!("{aside}{suffix}"));
+    }
+    let p = std::path::Path::new(path);
+    if let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) {
+        let prefix = format!("{name}.damaged-");
+        let keep = format!("{name}.damaged-{stamp}");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if file.starts_with(&prefix) && !file.starts_with(&keep) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    eprintln!("[ERROR] easy-ha-proxy-guardd: security database {path} is damaged ({why}); moved to {aside}, starting a new one");
+    Some((
+        "Adaptive protection started a new database".to_string(),
+        format!(
+            "{path} was damaged ({}); it was kept as {aside}. Ban history and schedules start over: bans standing in HAProxy are taken on again, manual bans are remembered from the table.",
+            why.chars().take(160).collect::<String>()
+        ),
+    ))
+}
+
+/// Tell alertd about a reset until it takes it (it may not listen yet at
+/// boot), for at most an hour; the note is the only trace in the panel.
+fn send_reset_note(alerts: Arc<AlertClient>, note: ResetNote) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !STOP.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(3600) {
+            if alerts.observe(DATABASE_RESET_RULE, "guardd", None, &note.0, &note.1) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(15));
+        }
+    });
+}
+
 /// Open security.db, or keep trying: a database that will not open (a full
 /// disk, a damaged file, a permission) no longer ends the process for
 /// systemd to start it again every few seconds without anyone told. guardd
 /// says it is up, raises engine_failing and tries every half minute; it
 /// touches no ban in the meantime. None when stopped while waiting.
-fn open_database(path: &str, alerts: Option<&AlertClient>) -> Option<SecurityDatabase> {
+fn open_database(
+    path: &str,
+    alerts: Option<&AlertClient>,
+) -> Option<(SecurityDatabase, Option<ResetNote>)> {
     let mut failed = 0u64;
+    let mut moved_aside = false;
+    let mut note = None;
     loop {
         match SecurityDatabase::open(path) {
             Ok(db) => {
                 if failed > 0 {
-                    // READY went out already: the start that follows has no
-                    // start allowance, only the watchdog's.
+                    // READY went out already: what follows (the check, the
+                    // engine's start) has no start allowance, only the
+                    // watchdog's.
                     ping_until_the_keeper_runs();
+                }
+                // After an unclean end (a crash, a power cut) a check before
+                // use: a damaged file otherwise failed every cycle until
+                // someone repaired it by hand.
+                if !moved_aside && std::path::Path::new(&running_marker(path)).exists() {
+                    match db.quick_check() {
+                        Ok(None) => {}
+                        Ok(Some(why)) => {
+                            drop(db);
+                            moved_aside = true;
+                            note = quarantine(path, &why);
+                            continue;
+                        }
+                        // The check could not run: that says nothing about
+                        // the file. Retried like a failed open.
+                        Err(e) => {
+                            drop(db);
+                            failed += 1;
+                            eprintln!("[ERROR] easy-ha-proxy-guardd: could not check security database {path}: {e}");
+                            if failed == 1 {
+                                watchdog::notify("READY=1");
+                            }
+                            if wait_with_pings(Instant::now() + DATABASE_RETRY) {
+                                return None;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                let _ = std::fs::write(running_marker(path), std::process::id().to_string());
+                if failed > 0 {
                     eprintln!("[INFO] easy-ha-proxy-guardd: security database {path} opened");
                     if let Some(a) = alerts {
                         a.clear(
@@ -107,9 +209,16 @@ fn open_database(path: &str, alerts: Option<&AlertClient>) -> Option<SecurityDat
                         );
                     }
                 }
-                return Some(db);
+                return Some((db, note));
             }
             Err(e) => {
+                if !moved_aside && damaged(&e) {
+                    moved_aside = true;
+                    if let Some(n) = quarantine(path, &e) {
+                        note = Some(n);
+                        continue;
+                    }
+                }
                 failed += 1;
                 if failed == 1 || failed.is_multiple_of(120) {
                     eprintln!(
@@ -152,9 +261,12 @@ pub fn run(paths: Paths) -> ExitCode {
     let shipped = load_shipped_signatures(&paths.signatures);
     let config = load_config(&paths.config);
     let alerts = AlertClient::from_env().map(Arc::new);
-    let Some(db) = open_database(&paths.database, alerts.as_deref()) else {
+    let Some((db, reset)) = open_database(&paths.database, alerts.as_deref()) else {
         return ExitCode::SUCCESS;
     };
+    if let (Some(a), Some(note)) = (&alerts, reset) {
+        send_reset_note(a.clone(), note);
+    }
     let db = Arc::new(db);
     let overrides = load_overrides(&db);
     let merged = Arc::new(apply_overrides(&shipped, &overrides));
@@ -174,6 +286,7 @@ pub fn run(paths: Paths) -> ExitCode {
         while !STOP.load(Ordering::SeqCst) {
             wait_with_pings(Instant::now() + Duration::from_secs(5));
         }
+        let _ = std::fs::remove_file(running_marker(&paths.database));
         return ExitCode::SUCCESS;
     }
     let requests = if want_requests {
@@ -348,7 +461,10 @@ pub fn run(paths: Paths) -> ExitCode {
     let _ = maintenance.join();
     eprintln!("[INFO] easy-ha-proxy-guardd: Received signal; shutting down");
     match served {
-        Ok(()) if collected.is_ok() && !crashed.load(Ordering::SeqCst) => ExitCode::SUCCESS,
+        Ok(()) if collected.is_ok() && !crashed.load(Ordering::SeqCst) => {
+            let _ = std::fs::remove_file(running_marker(&paths.database));
+            ExitCode::SUCCESS
+        }
         Ok(()) => {
             eprintln!("[ERROR] easy-ha-proxy-guardd: collector ended unexpectedly");
             ExitCode::FAILURE

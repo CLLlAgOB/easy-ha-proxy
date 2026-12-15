@@ -14,6 +14,8 @@ ExecStartPre=-/usr/sbin/ipset create {{ udp_ban_set | default('haproxy_ban') }} 
 # it stops renewing runs out. "create -exist" would fail on a set from before
 # (no timeouts); controld swaps that one for a new one itself.
 ExecStartPre=/bin/sh -c '/usr/sbin/ipset list -n {{ udp_auth_set | default('haproxy_ip_auth') }} >/dev/null 2>&1 || /usr/sbin/ipset create {{ udp_auth_set | default('haproxy_ip_auth') }} hash:ip family inet timeout 0 -exist'
+# The allow lists' set: members pass the ban rule. "-" as above.
+ExecStartPre=-/usr/sbin/ipset create {{ udp_exempt_set | default('haproxy_ban_exempt') }} hash:net family inet -exist
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} udp-forward
 RemainAfterExit=yes
 

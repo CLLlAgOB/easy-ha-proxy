@@ -78,6 +78,8 @@ pub const BURST_MIN_BANS: usize = 15;
 pub const BURST_REPORT_GAP_SECONDS: i64 = 3600;
 pub const ENGINE_FAILING_AFTER: u64 = 3;
 pub const ENGINE_FAILING_RULE: &str = "security.engine_failing";
+/// A damaged security.db was moved aside and a new one started.
+pub const DATABASE_RESET_RULE: &str = "security.database_reset";
 
 /// Reading this far behind the log's newest line counts as a failing poll.
 pub const LOG_LAG_ALERT_SECONDS: i64 = 60;
@@ -89,6 +91,13 @@ pub const LOG_BLIND_MIN_REQUESTS: i64 = 50;
 /// ticks for up to CATCH_UP_SLICE_MS each, the engine free between pieces.
 pub const CATCH_UP_CHUNK_BYTES: usize = 512 * 1024;
 pub const CATCH_UP_SLICE_MS: u64 = 250;
+/// A line older than this when read (a backlog after a stop, a log read
+/// again) has its findings recorded at the line's own time: the decision
+/// window then counts only what really happened lately, and the step
+/// ladder sees when it happened.
+pub const STALE_LINE_SECONDS: i64 = 900;
+/// At most this many addresses wait with a late finding (see late_findings).
+pub const LATE_FINDINGS_MAX: usize = 20_000;
 
 pub const EVENT_BAN_APPLIED: &str = "BAN_APPLIED";
 pub const EVENT_BAN_LIFTED: &str = "BAN_LIFTED";

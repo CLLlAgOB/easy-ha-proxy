@@ -10,6 +10,39 @@ impl Engine {
         policy: Option<&ScoringPolicy>,
         scheduled: Option<&BTreeMap<String, i64>>,
     ) -> Result<Reputation, String> {
+        self.reputation_judged(ip, now, now, policy, scheduled)
+    }
+
+    /// The time a ban decision scores an address at: the time of its newest
+    /// finding when that was read late (a backlog), else now. A finding read
+    /// twenty minutes late had decayed below the ban score before anyone
+    /// judged it, so a one-probe attacker in a backlog was never banned.
+    pub(super) fn judge_at(&self, ip: &str, now: i64) -> i64 {
+        self.late_findings
+            .get(ip)
+            .copied()
+            .filter(|t| *t < now)
+            .unwrap_or(now)
+    }
+
+    /// A decision was made for `ip` scoring it at `at`: its late finding is
+    /// done with, unless a newer one came in meanwhile.
+    pub(super) fn judged(&mut self, ip: &str, at: i64) {
+        if self.late_findings.get(ip) == Some(&at) {
+            self.late_findings.remove(ip);
+        }
+    }
+
+    /// The reputation with its findings scored at `score_at` (see judge_at);
+    /// everything else -- exclusions, sign-ins, the schedule -- as of now.
+    pub fn reputation_judged(
+        &self,
+        ip: &str,
+        now: i64,
+        score_at: i64,
+        policy: Option<&ScoringPolicy>,
+        scheduled: Option<&BTreeMap<String, i64>>,
+    ) -> Result<Reputation, String> {
         let owned_policy;
         let policy = match policy {
             Some(p) => p,
@@ -26,8 +59,10 @@ impl Engine {
                 &owned_sched
             }
         };
-        let events = self.db.events_for(ip, now - policy.window_seconds, 500)?;
-        let result = score_events(&events, now, policy);
+        let events = self
+            .db
+            .events_for(ip, score_at - policy.window_seconds, 500)?;
+        let result = score_events(&events, score_at, policy);
         let verdict = self.sink.exclusions.verdict(ip);
         let facts = self.db.ip_facts(ip);
         let authenticated_at = facts
