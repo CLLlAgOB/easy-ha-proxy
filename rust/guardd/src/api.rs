@@ -675,7 +675,18 @@ fn get(s: &Shared, r: &Request<'_>) -> (u16, Value) {
         }
         "/api/v1/guard/quality" => {
             let days = clamp_str(Some(q(r, "days")), 7, 1, QUALITY_MAX_DAYS);
-            match s.engine().quality(days, None) {
+            let now = utc_now();
+            let cached = s.engine().quality_cached(days, now);
+            let report = match cached {
+                Some(v) => Ok(v),
+                // The scan of up to 30 days of findings runs without the
+                // engine lock: log reading and bans do not wait for it.
+                None => {
+                    s.db.quality(now - days * 86400, now)
+                        .map(|base| s.engine().quality_finish(days, now, base))
+                }
+            };
+            match report {
                 Ok(v) => (200, json!({"ok": true, "quality": v})),
                 Err(x) => err(500, x),
             }

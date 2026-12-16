@@ -1035,7 +1035,9 @@ impl DetectionContext {
         force: bool,
         database: &SecurityDatabase,
     ) -> Result<(), String> {
-        if !force && now - self.last_saved < 60 {
+        // Every five minutes (and at stop): the counters live in memory, the
+        // copy only survives a restart.
+        if !force && now - self.last_saved < 300 {
             return Ok(());
         }
         self.stats.retain(|(_, v)| v.last >= now - DETECTION_TTL);
@@ -1625,7 +1627,7 @@ impl LoginCorrelations {
         for line in self.cursor.read(256 * 1024) {
             self.observe(&line, now, exclusions, context);
         }
-        if now - self.last_saved >= 60 {
+        if now - self.last_saved >= 300 {
             self.persist(now, database)?;
         }
         Ok(())

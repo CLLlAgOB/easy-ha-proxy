@@ -576,12 +576,25 @@ impl Engine {
     pub fn quality(&mut self, days: i64, now: Option<i64>) -> Result<Value, String> {
         let days = days.clamp(1, QUALITY_MAX_DAYS);
         let now = now.unwrap_or_else(utc_now);
-        if let Some((at, report)) = self.quality_cache.get(&days) {
-            if now - at < QUALITY_CACHE_SECONDS {
-                return Ok(report.clone());
-            }
+        if let Some(report) = self.quality_cached(days, now) {
+            return Ok(report);
         }
-        let mut report = self.db.quality(now - days * 86400, now)?;
+        let report = self.db.quality(now - days * 86400, now)?;
+        Ok(self.quality_finish(days, now, report))
+    }
+
+    /// A report made in the last QUALITY_CACHE_SECONDS for these days.
+    pub fn quality_cached(&self, days: i64, now: i64) -> Option<Value> {
+        self.quality_cache
+            .get(&days)
+            .filter(|(at, _)| now - at < QUALITY_CACHE_SECONDS)
+            .map(|(_, report)| report.clone())
+    }
+
+    /// The database's part of the report completed with what the engine
+    /// holds, and cached. The database part runs without the engine lock
+    /// (the API does so): it scans the findings of up to 30 days.
+    pub fn quality_finish(&mut self, days: i64, now: i64, mut report: Value) -> Value {
         report["days"] = json!(days);
         report["mode"] = json!(self.enforcer.mode);
         let dismissed: HashSet<String> = dismissed_candidates(&self.db).into_iter().collect();
@@ -608,7 +621,7 @@ impl Engine {
             "paths": shield.get("paths").cloned().unwrap_or(Value::Null),
         });
         self.quality_cache.insert(days, (now, report.clone()));
-        Ok(report)
+        report
     }
 
     pub fn weekly_summary_text(&self, report: &Value) -> (String, String) {

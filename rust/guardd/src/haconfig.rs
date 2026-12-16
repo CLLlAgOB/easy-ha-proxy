@@ -165,8 +165,14 @@ pub fn ban_checked_tcp_frontends_from(text: &str) -> BTreeMap<String, TcpBanChec
     out
 }
 
-/// Every name the gateway serves, from its own valid_host ACL.
+/// Every name the gateway serves, from its own valid_host ACL; parsed again
+/// only when haproxy.cfg changed.
 pub fn read_site_names(path: &str) -> HashSet<String> {
+    static CACHE: ConfigCache<HashSet<String>> = ConfigCache::new();
+    CACHE.get(path, site_names_from_file)
+}
+
+fn site_names_from_file(path: &str) -> HashSet<String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let rx = re(
         &R,

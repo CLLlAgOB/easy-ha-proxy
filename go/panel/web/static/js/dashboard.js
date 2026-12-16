@@ -150,7 +150,7 @@ const Dashboard = (() => {
     table.appendChild(thead);
 
     const tbody = document.createElement('tbody');
-    const scheduled = (containerId === 'ban' && data.meta && data.meta.expiry_from_schedule) || [];
+    const scheduled = new Set(((containerId === 'ban' && data.meta && data.meta.expiry_from_schedule) || []).map(String));
     data.rows.forEach(r => {
       const tr = document.createElement('tr');
       r.forEach((cell, i) => {
@@ -167,7 +167,7 @@ const Dashboard = (() => {
         else if (ttlIdx >= 0 && i === ttlIdx) {
           const span = document.createElement('span');
           if (containerId === 'ban') {
-            span.title = scheduled.includes(String(r[0]))
+            span.title = scheduled.has(String(r[0]))
               ? 'By the adaptive protection schedule'
               : 'Stick table lifetime';
           }
