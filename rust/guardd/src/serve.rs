@@ -23,11 +23,20 @@ const DATABASE_RETRY: Duration = Duration::from_secs(30);
 /// start that follows gets pings for up to the unit's start allowance.
 static EARLY_PINGS: AtomicBool = AtomicBool::new(false);
 
+struct ClearEarlyPings;
+
+impl Drop for ClearEarlyPings {
+    fn drop(&mut self) {
+        EARLY_PINGS.store(false, Ordering::SeqCst);
+    }
+}
+
 fn ping_until_the_keeper_runs() {
     if EARLY_PINGS.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
+        let _clear = ClearEarlyPings;
         let started = Instant::now();
         while EARLY_PINGS.load(Ordering::SeqCst)
             && !STOP.load(Ordering::SeqCst)
@@ -161,6 +170,29 @@ fn open_database(
     let mut failed = 0u64;
     let mut moved_aside = false;
     let mut note = None;
+    let record_failure = |failed: &mut u64, reason: &str| -> bool {
+        *failed += 1;
+        if *failed == 1 || (*failed).is_multiple_of(120) {
+            eprintln!(
+                "[ERROR] easy-ha-proxy-guardd: cannot open security database {path}: {reason}; trying again every {}s",
+                DATABASE_RETRY.as_secs()
+            );
+        }
+        if *failed == 1 {
+            watchdog::notify("READY=1");
+        }
+        if let Some(a) = alerts {
+            let detail: String = reason.chars().take(200).collect();
+            a.observe(
+                ENGINE_FAILING_RULE,
+                "guardd",
+                Some(true),
+                "Adaptive protection cannot open its database",
+                &format!("{path}: {detail}. No ban is placed or lifted until it opens."),
+            );
+        }
+        wait_with_pings(Instant::now() + DATABASE_RETRY)
+    };
     loop {
         match SecurityDatabase::open(path) {
             Ok(db) => {
@@ -178,20 +210,31 @@ fn open_database(
                         Ok(None) => {}
                         Ok(Some(why)) => {
                             drop(db);
-                            moved_aside = true;
-                            note = quarantine(path, &why);
+                            if let Some(n) = quarantine(path, &why) {
+                                moved_aside = true;
+                                note = Some(n);
+                                continue;
+                            }
+                            if record_failure(
+                                &mut failed,
+                                &format!("damaged ({why}) and could not be moved aside"),
+                            ) {
+                                return None;
+                            }
                             continue;
                         }
-                        // The check could not run: that says nothing about
-                        // the file. Retried like a failed open.
+                        // The check could not run: if it reports corruption,
+                        // move the file aside; otherwise retry like a failed open.
                         Err(e) => {
                             drop(db);
-                            failed += 1;
-                            eprintln!("[ERROR] easy-ha-proxy-guardd: could not check security database {path}: {e}");
-                            if failed == 1 {
-                                watchdog::notify("READY=1");
+                            if !moved_aside && damaged(&e) {
+                                if let Some(n) = quarantine(path, &e) {
+                                    moved_aside = true;
+                                    note = Some(n);
+                                    continue;
+                                }
                             }
-                            if wait_with_pings(Instant::now() + DATABASE_RETRY) {
+                            if record_failure(&mut failed, &format!("could not check: {e}")) {
                                 return None;
                             }
                             continue;
@@ -213,33 +256,13 @@ fn open_database(
             }
             Err(e) => {
                 if !moved_aside && damaged(&e) {
-                    moved_aside = true;
                     if let Some(n) = quarantine(path, &e) {
+                        moved_aside = true;
                         note = Some(n);
                         continue;
                     }
                 }
-                failed += 1;
-                if failed == 1 || failed.is_multiple_of(120) {
-                    eprintln!(
-                        "[ERROR] easy-ha-proxy-guardd: cannot open security database {path}: {e}; trying again every {}s",
-                        DATABASE_RETRY.as_secs()
-                    );
-                }
-                if failed == 1 {
-                    watchdog::notify("READY=1");
-                }
-                if let Some(a) = alerts {
-                    let detail: String = e.chars().take(200).collect();
-                    a.observe(
-                        ENGINE_FAILING_RULE,
-                        "guardd",
-                        Some(true),
-                        "Adaptive protection cannot open its database",
-                        &format!("{path}: {detail}. No ban is placed or lifted until it opens."),
-                    );
-                }
-                if wait_with_pings(Instant::now() + DATABASE_RETRY) {
+                if record_failure(&mut failed, &e) {
                     return None;
                 }
             }

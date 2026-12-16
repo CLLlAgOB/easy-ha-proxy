@@ -901,3 +901,181 @@ fn a_served_decisive_finding_is_marked() {
     assert!(details.contains(&"/.git/config".to_string()), "{details:?}");
     assert_eq!(shared.db.signature_paths_since("203.0.113.61", 0), 1);
 }
+
+// A fresh finding clears an earlier late_findings stamp so the two are not
+// added at full weight; scoring at a historical timestamp also ignores future events.
+#[test]
+fn fresh_finding_clears_late_stamp_and_historical_scoring_ignores_future_events() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let old = now - 5 * 3600;
+    let ip = "203.0.113.71";
+    let r1 = crate::parser::parse_access_line(&line_at(7, ip, "/wp-login.php", 404), &sigs)
+        .expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&r1, now, Some(old as f64), &sigs).unwrap();
+    assert_eq!(e.judge_at(ip, now), old);
+
+    // A fresh finding at `now` (different event type, e.g. from rate tables)
+    // must clear the stale late_findings stamp and must not be folded into
+    // historical scoring at `old`.
+    shared
+        .db
+        .record_events(&[crate::secdb::NewEvent {
+            ts: now,
+            ip: ip.into(),
+            event_type: EVENT_RATE_EXCEEDED.into(),
+            source: "stick-table".into(),
+            category: "".into(),
+            site: "app.example".into(),
+            detail: "http_req_rate=90 limit=60".into(),
+            handled: false,
+        }])
+        .unwrap();
+    let hist_score = e.reputation_judged(ip, now, old, None, None).unwrap().score;
+    assert_eq!(
+        hist_score, 35,
+        "historical scoring at old must ignore future events"
+    );
+
+    // And a fresh observe_request finding clears late_findings[ip].
+    let r2 = crate::parser::parse_access_line(&line_at(8, ip, "/cgi-bin/test", 404), &sigs)
+        .expect("parse");
+    e.observe_request(&r2, now, Some(now as f64), &sigs).unwrap();
+    assert_eq!(e.judge_at(ip, now), now, "live finding clears late stamp");
+}
+
+// A late backlog line older than policy.window_seconds must not be judged at
+// its own time to trigger a ban today.
+#[test]
+fn late_finding_older_than_window_is_not_judged_as_live() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let ancient = now - 26 * 3600;
+    let ip = "203.0.113.72";
+    let req = crate::parser::parse_access_line(&line_at(7, ip, "/.env", 404), &sigs)
+        .expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&req, now, Some(ancient as f64), &sigs)
+        .unwrap();
+    let at = e.judge_at(ip, now);
+    assert_eq!(at, now);
+    let rep = e.reputation_judged(ip, now, at, None, None).unwrap();
+    assert_eq!(rep.score, 0);
+    assert!(!rep.would_ban);
+}
+
+// A single 60-point decisive finding still has score 60 after 10 seconds of
+// decay; decisive must use the same rounding so a prior sign-in does not spare it.
+#[test]
+fn decisive_attack_still_outweighs_sign_in_after_seconds_of_decay() {
+    let shared = test_shared();
+    let now = utc_now();
+    let ip = "203.0.113.73";
+    shared
+        .db
+        .record_authenticated(&[ip.to_string()], now - 3600)
+        .unwrap();
+    shared
+        .db
+        .record_events(&[crate::secdb::NewEvent {
+            ts: now - 10,
+            ip: ip.into(),
+            event_type: EVENT_SCANNER_DECISIVE.into(),
+            source: "access-log".into(),
+            category: "secrets".into(),
+            site: "app.example.com".into(),
+            detail: "/.env".into(),
+            handled: false,
+        }])
+        .unwrap();
+    let e = shared.engine();
+    let rep = e.reputation(ip, now, None, None).unwrap();
+    assert_eq!(rep.score, WOULD_BAN_SCORE);
+    assert!(rep.decisive, "10s decay must remain decisive while score is 60");
+    assert!(rep.would_ban, "blockers={:?}", rep.blockers);
+}
+
+// Manual bans must be refused by guardd itself for global allow-list and
+// ban-exempt admin allow-list addresses.
+#[test]
+fn manual_ban_refuses_allow_listed_and_admin_exempt_addresses() {
+    let dir = std::env::temp_dir().join(format!("guardd-manual-exempt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wl = dir.join("whitelist.ip");
+    let admin = dir.join("admin.allow");
+    let cfg_path = dir.join("haproxy.cfg");
+    std::fs::write(&wl, "203.0.113.20/32\n").unwrap();
+    std::fs::write(&admin, "203.0.113.10/32\n").unwrap();
+    std::fs::write(&cfg_path, "# guardd-ban-exempt allow-list admin-list\n").unwrap();
+
+    let mut config = GuardConfig::default();
+    config.whitelist_files = vec![
+        wl.to_string_lossy().into_owned(),
+        admin.to_string_lossy().into_owned(),
+    ];
+    let shared = test_shared();
+    {
+        let mut e = shared.engine();
+        e.sink.exclusions = ExclusionModel::from_config(&config);
+        e.ban_policy_watch.config_path = cfg_path.to_string_lossy().into_owned();
+    }
+
+    match shared.place_manual_ban("203.0.113.10", None) {
+        Err(EngineError::Conflict(msg)) => assert!(msg.contains("admin allow list"), "{msg}"),
+        other => panic!("expected admin allow-list conflict, got {other:?}"),
+    }
+    match shared.place_manual_ban("203.0.113.20", None) {
+        Err(EngineError::Conflict(msg)) => assert!(msg.contains("global allow list"), "{msg}"),
+        other => panic!("expected global allow-list conflict, got {other:?}"),
+    }
+}
+
+// Even when an IP generated more than STRIKE_GAPS_CHECKED findings in a burst
+// after a ban, long silence after the last finding still resets strike_level.
+#[test]
+fn strike_level_resets_after_silence_even_past_finding_cap() {
+    let shared = test_shared();
+    let ip = "203.0.113.79";
+    let ban_ts = 1_700_000_000i64;
+    let mut events = Vec::with_capacity((STRIKE_GAPS_CHECKED + 10) as usize);
+    events.push(crate::secdb::NewEvent {
+        ts: ban_ts,
+        ip: ip.into(),
+        event_type: EVENT_BAN_APPLIED.into(),
+        source: "guardd".into(),
+        category: "".into(),
+        site: "".into(),
+        detail: "seconds=300".into(),
+        handled: false,
+    });
+    for i in 0..(STRIKE_GAPS_CHECKED + 5) {
+        events.push(crate::secdb::NewEvent {
+            ts: ban_ts + 400 + i,
+            ip: ip.into(),
+            event_type: EVENT_SCANNER_PATH.into(),
+            source: "access-log".into(),
+            category: "wordpress".into(),
+            site: "app.example".into(),
+            detail: "/wp-login.php".into(),
+            handled: false,
+        });
+    }
+    shared.db.record_events(&events).unwrap();
+    let e = shared.engine();
+    let last_finding = ban_ts + 400 + STRIKE_GAPS_CHECKED + 4;
+    assert_eq!(
+        e.strike_level(ip, last_finding + 60).unwrap(),
+        1,
+        "still active right after burst"
+    );
+    assert_eq!(
+        e.strike_level(ip, last_finding + STRIKE_MEMORY_MIN_SECONDS + 60)
+            .unwrap(),
+        0,
+        "long silence past memory must reset strike level even when findings exceeded cap"
+    );
+}

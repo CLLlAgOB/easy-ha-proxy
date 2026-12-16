@@ -56,7 +56,11 @@ func TestGuarddExpected(t *testing.T) {
 	}
 	_ = os.WriteFile(path, []byte(`{"mode": "off"}`), 0o600)
 	if guarddExpected(path) {
-		t.Error("mode off idles")
+		t.Error("mode off with request log off idles")
+	}
+	_ = os.WriteFile(path, []byte(`{"mode": "off", "request_log": {"enabled": true}}`), 0o600)
+	if !guarddExpected(path) {
+		t.Error("mode off with request log on runs")
 	}
 	_ = os.WriteFile(path, []byte(`{"mode": "enforce"}`), 0o600)
 	if !guarddExpected(path) {
@@ -120,7 +124,11 @@ func TestWatchGuarddRaisesAndClears(t *testing.T) {
 	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 5}); len(got) != 0 {
 		t.Fatalf("guardd's own report kept: %+v", got)
 	}
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0}); len(got) != 1 || *got[0].Active {
+	// Still inside guardd's startup blind-log holdoff: do not clear prematurely.
+	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0, "startup_clear_pending": true}); len(got) != 0 {
+		t.Fatalf("must wait for guardd startup holdoff: %+v", got)
+	}
+	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0, "startup_clear_pending": false}); len(got) != 1 || *got[0].Active {
 		t.Fatalf("cleared: %+v", got)
 	}
 	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0}); len(got) != 0 {

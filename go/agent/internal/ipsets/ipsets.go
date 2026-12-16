@@ -76,10 +76,25 @@ func State(run Runner, s Spec) string {
 
 // Ensure creates the set if it is missing and grows it if it is smaller
 // than asked. It reports what it did ("ok", "created", "grown").
+// Serialized across processes so concurrent apply/controld runs do not race
+// on creation or temporary grow sets.
 func Ensure(run Runner, s Spec) (string, error) {
+	unlock := lockSets()
+	defer unlock()
 	switch State(run, s) {
 	case "create":
-		if _, err := run(s.CreateArgs(s.Name)...); err != nil {
+		args := append(s.CreateArgs(s.Name), "-exist")
+		if _, err := run(args...); err != nil {
+			// Re-check in case another process created it concurrently.
+			switch State(run, s) {
+			case "ok":
+				return "ok", nil
+			case "grow":
+				if gerr := grow(run, s); gerr != nil {
+					return "", gerr
+				}
+				return "grown", nil
+			}
 			return "", fmt.Errorf("create ipset %s: %w", s.Name, err)
 		}
 		return "created", nil
@@ -93,10 +108,28 @@ func Ensure(run Runner, s Spec) (string, error) {
 }
 
 // TempName is the name of the larger copy (ipset names stop at 31 bytes).
+// The prefix is truncated before appending the suffix so a 31-byte source name
+// never collides with itself.
 func TempName(name string) string {
-	t := name + "_grow"
-	if len(t) > 31 {
-		t = t[:31]
+	t := tempNameWithSuffix(name, "_grow")
+	if t == name {
+		t = tempNameWithSuffix(name, "_grw1")
+	}
+	return t
+}
+
+func tempNameWithSuffix(name, suffix string) string {
+	if len(name)+len(suffix) > 31 {
+		name = name[:31-len(suffix)]
+	}
+	return name + suffix
+}
+
+func growTempName(name string) string {
+	suffix := fmt.Sprintf("_g%x", os.Getpid()&0xffff)
+	t := tempNameWithSuffix(name, suffix)
+	if t == name {
+		t = tempNameWithSuffix(name, "_grw1")
 	}
 	return t
 }
@@ -117,7 +150,7 @@ func RestoreLines(saved, from, to string) []string {
 }
 
 func grow(run Runner, s Spec) error {
-	tmp := TempName(s.Name)
+	tmp := growTempName(s.Name)
 	_, _ = run("ipset", "destroy", tmp)
 	if _, err := run(s.CreateArgs(tmp)...); err != nil {
 		return fmt.Errorf("create %s: %w", tmp, err)

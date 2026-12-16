@@ -1217,13 +1217,14 @@ is lifted when its time is up. An expired ban is not reapplied on the same
 evidence -- fresh findings are required -- so the ladder counts repeat
 behaviour rather than how long one scan stays in the window.
 
-Four things are never banned, whatever the score, and none of them are
-configurable:
+Four things are never banned automatically, whatever the score, and none of
+them are configurable:
 
-- an address that has **ever** completed authentication, not merely one holding
-  a live session -- the runtime authorization expires, and a lapsed session
-  must not turn a real user into a ban candidate;
-- anything the HAProxy ACLs already exempt;
+- an address someone is signed in from right now (an earlier sign-in spares
+  only minor findings -- for seven days under `u02`, or for good under the
+  legacy policy -- while a decisive attack still bans the address);
+- anything the HAProxy ACLs already exempt (the global whitelist, the admin
+  allow-list, and under the legacy policy the GeoIP whitelist);
 - IPv6, because the ban path cannot reach it;
 - an address whose ban HAProxy placed itself -- the engine re-reads the reason
   code before removing anything, so lifting an adaptive ban never clears a
@@ -1234,8 +1235,8 @@ behind by a crash are swept up on the next cycle, because a stick-table entry
 outlives the process that placed it.
 
 The engine never acts on anything HAProxy already exempts. It mirrors the same
-four ACLs -- the global whitelist, the admin allow-list, the GeoIP whitelist,
-and addresses that completed Authelia authentication -- and it treats a 451 as
+ACLs -- the global whitelist, the admin allow-list, addresses holding a live
+Authelia sign-in, and under the legacy policy the GeoIP whitelist -- and it treats a 451 as
 a request GeoIP already refused, and the gateway's own 401 as one a zero-trust
 site refused for want of that authentication. Bans, when they eventually arrive, will be
 IPv4 only: `tbl_ban` is an IPv4 stick table and the firewall ruleset is `inet`,
@@ -1439,9 +1440,12 @@ within hours and are swept with ordinary events; the decision is kept as long
 as the ban records the strike ladder counts from, and a decision whose ban
 is still in force is never swept, however many come after it. The full
 backup carries them (the engine is stopped while its database is copied); the
-request log stays out of it. If the engine cannot do its work -- a full disk
-or a damaged database stops every cycle, and nothing is scored, banned or
-recorded meanwhile -- the alert **Adaptive protection is not working** says
+request log stays out of it. If the engine cannot write to its database (for
+example, a full disk), expiring bans are still lifted in HAProxy and the
+firewall while scoring and recording pause; if the database is damaged after an
+unclean shutdown, the engine moves the damaged file aside at startup, starts a
+fresh one and raises **Adaptive protection started a new database**. When
+cycles keep failing, the alert **Adaptive protection is not working** says
 so after five minutes, with the error, and closes once it works again. The
 **Ban decisions** tab of the live page lists them for every address, newest
 first, a page at a time, read from that database rather than from the stream

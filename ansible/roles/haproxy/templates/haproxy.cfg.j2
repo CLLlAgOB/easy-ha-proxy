@@ -900,8 +900,10 @@ frontend fe_https
     # guardd-ban-exempt allow-list{{ ' admin-list' if admin_ips_enabled else '' }}
     acl ban_trigger var(txn.ban_code) -m int gt 0
 
-    # 1) An address already banned is cut off at once
-    http-request set-var-fmt(txn.ban_log) " ban_val=1 ban_code=%[src_get_gpt0(tbl_ban)] ban_reason=\"ALREADY_BANNED\"" if already_banned !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    # 1) An address already banned is cut off at once. An automatic ban still
+    # lets a signed-in address through, matching HP_BAN, fe_tls_router and the
+    # TCP proxies; a ban placed by hand (code 50) holds even while signed in.
+    http-request set-var-fmt(txn.ban_log) " ban_val=1 ban_code=%[src_get_gpt0(tbl_ban)] ban_reason=\"ALREADY_BANNED\"" if already_banned !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
     # The first step of an adaptive ban (reason code 41) is answered with a
     # page naming the address, the time and the request code, so a person
@@ -909,9 +911,15 @@ frontend fe_https
     # these addresses out; from the second step they are cut off before
     # HAProxy as every other ban is.
     acl ban_first_step src_get_gpt0(tbl_ban) eq 41
-    http-request return status 403 content-type "text/html; charset=utf-8" hdr Cache-Control no-store lf-file /etc/haproxy/errors/ban-first-step.html if already_banned ban_first_step !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    http-request return status 403 content-type "text/html; charset=utf-8" hdr Cache-Control no-store lf-file /etc/haproxy/errors/ban-first-step.html if already_banned ban_first_step !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
-    http-request deny status 423 if already_banned !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    http-request deny status 423 if already_banned !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
+{% if authelia_enabled %}
+
+    acl ban_manual src_get_gpt0(tbl_ban) eq 50
+    http-request set-var-fmt(txn.ban_log) " ban_val=1 ban_code=50 ban_reason=\"ALREADY_BANNED\"" if already_banned ban_manual !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    http-request deny status 423 if already_banned ban_manual !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+{% endif %}
 
     # 2) A new ban: set the flag BEFORE the table changes
     http-request set-var(txn.is_new_ban) bool(true) if ban_trigger !already_banned !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}

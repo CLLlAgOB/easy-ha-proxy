@@ -47,12 +47,16 @@ var (
 
 type flaggedRow struct{ left, code int64 }
 
+// socatMaxBytes leaves room for a full 200k tbl_ban dump (~17 MiB) with margin.
+const socatMaxBytes = 32 * 1024 * 1024
+
 // socat sends one command to HAProxy's runtime socket. Directly, not
 // through a socat process: three or more of them ran every ten seconds.
 func (d *Daemon) socat(input string) (procResult, error) {
 	client := haproxy.NewClient(d.Opts.HAProxyAdminSocket)
 	client.Timeout = 5 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	client.MaxBytes = socatMaxBytes
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	out, err := client.Command(ctx, input)
 	if err != nil {
@@ -192,9 +196,14 @@ func minus(a, b map[string]bool) map[string]bool {
 }
 
 func (d *Daemon) syncBansOnce() error {
+	_, err := d.syncBansAndSnapshot()
+	return err
+}
+
+func (d *Daemon) syncBansAndSnapshot() (map[string]flaggedRow, error) {
 	banned := d.readFlaggedRows(d.Opts.BanTable)
 	if banned == nil {
-		return nil
+		return nil, nil
 	}
 	haproxyBanned, firstSteps := map[string]bool{}, map[string]bool{}
 	for ip, row := range banned {
@@ -206,7 +215,7 @@ func (d *Daemon) syncBansOnce() error {
 	ipsetMembers := d.ipsetMembers("")
 	pageMembers := d.ipsetMembers(d.Opts.PageIpset)
 	if len(haproxyBanned) == 0 && len(ipsetMembers) == 0 && len(pageMembers) == 0 {
-		return nil
+		return banned, nil
 	}
 	pageAdd, pageDel := minus(firstSteps, pageMembers), minus(pageMembers, firstSteps)
 	if len(pageAdd) > 0 && d.updateIpset(d.Opts.PageIpset, pageAdd, nil, nil) {
@@ -225,7 +234,7 @@ func (d *Daemon) syncBansOnce() error {
 	if len(pageDel) > 0 && d.updateIpset(d.Opts.PageIpset, nil, pageDel, nil) {
 		log.Printf("First steps no longer shown a page: -%d", len(pageDel))
 	}
-	return nil
+	return banned, nil
 }
 
 func (d *Daemon) authIpsetListing() (map[string]bool, bool, bool) {
@@ -316,11 +325,18 @@ func signedInOutsideManualBans(signedIn, banned map[string]flaggedRow) map[strin
 }
 
 func (d *Daemon) syncAuthOnce() error {
+	return d.syncAuthWithBans(d.readFlaggedRows(d.Opts.BanTable))
+}
+
+func (d *Daemon) syncAuthWithBans(banned map[string]flaggedRow) error {
+	if banned == nil {
+		return nil
+	}
 	rows := d.readFlaggedRows(d.Opts.AuthTable)
 	if rows == nil {
 		return nil
 	}
-	rows = signedInOutsideManualBans(rows, d.readFlaggedRows(d.Opts.BanTable))
+	rows = signedInOutsideManualBans(rows, banned)
 	if rows == nil {
 		return nil
 	}
@@ -375,8 +391,15 @@ func (d *Daemon) bansLoop() {
 	}
 	for {
 		guard("Unexpected ban-exemption sync error", d.syncExemptOnce)
-		guard("Unexpected ban-sync error", d.syncBansOnce)
-		guard("Unexpected auth-sync error", d.syncAuthOnce)
+		var banned map[string]flaggedRow
+		guard("Unexpected ban-sync error", func() error {
+			var err error
+			banned, err = d.syncBansAndSnapshot()
+			return err
+		})
+		guard("Unexpected auth-sync error", func() error {
+			return d.syncAuthWithBans(banned)
+		})
 		time.Sleep(time.Duration(d.Opts.Interval) * time.Second)
 	}
 }

@@ -76,3 +76,36 @@ func TestUnixSocketShowStatAndInfo(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 }
+
+func TestCommandLargeStream(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	chunk := strings.Repeat("x", 1024*1024)
+	const chunks = 9 // 9 MiB > DefaultMaxBytes (8 MiB)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufio.NewReader(conn).ReadString('\n')
+		for i := 0; i < chunks; i++ {
+			_, _ = conn.Write([]byte(chunk))
+		}
+	}()
+
+	client := NewClient(sock)
+	client.MaxBytes = 16 * 1024 * 1024
+	out, err := client.Command(context.Background(), "show table tbl_ban")
+	if err != nil {
+		t.Fatalf("expected 9 MiB reply to succeed with raised MaxBytes, got %v", err)
+	}
+	if len(out) != chunks*len(chunk) {
+		t.Fatalf("got %d bytes, want %d", len(out), chunks*len(chunk))
+	}
+}

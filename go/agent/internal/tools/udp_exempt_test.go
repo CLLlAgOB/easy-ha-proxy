@@ -16,7 +16,7 @@ func TestUDPBanRuleLeavesTheAllowListsOut(t *testing.T) {
 	o.SetExists = func(string) bool { return true }
 	rules := BuildUDPRuleCommandsExempt(forwards, o.BanSet, o.AuthSet, o.exemptSet())
 	got := strings.Join(rules[0], " ")
-	want := "-t raw -A HP_UDP_RAW -p udp --dport 51820 -m set --match-set haproxy_ban src -m set ! --match-set haproxy_ban_exempt src -j DROP"
+	want := "-t raw -A HP_UDP_RAW -p udp --dport 51820 -m set --match-set haproxy_ban src -m set ! --match-set haproxy_ban_exempt src -m set ! --match-set haproxy_ip_auth src -j DROP"
 	if got != want {
 		t.Fatalf("ban rule\n got %s\nwant %s", got, want)
 	}

@@ -219,12 +219,14 @@ impl Enforcer {
             if !ptr.starts_with("0x") {
                 continue;
             }
-            let (mut src, mut fe) = (None, None);
+            let (mut src, mut fe, mut be) = (None, None, None);
             for token in rest.split_whitespace() {
                 if let Some(v) = token.strip_prefix("src=") {
                     src = Some(v);
                 } else if let Some(v) = token.strip_prefix("fe=") {
                     fe = Some(v);
+                } else if let Some(v) = token.strip_prefix("be=") {
+                    be = Some(v);
                 }
             }
             let (Some(src), Some(fe)) = (src, fe) else {
@@ -234,7 +236,12 @@ impl Enforcer {
             let (Some(code), Some(check)) = (targets.get(host), frontends.get(fe)) else {
                 continue;
             };
-            if (*code == ADAPTIVE_PAGE_CODE && check.page_passes)
+            // On fe_tls_router, first-step bans (41) pass only to fe_https
+            // (be_tls_terminator) to show the ban page; TLS-passthrough
+            // backends (be_*_tcp) reject code 41 directly.
+            let page_passes_here =
+                check.page_passes && be.is_none_or(|b| b == "be_tls_terminator");
+            if (*code == ADAPTIVE_PAGE_CODE && page_passes_here)
                 || (check.signed_in_passes && *code != MANUAL_BAN_CODE && signed_in.contains(host))
             {
                 continue;
@@ -642,6 +649,64 @@ mod tests {
         assert_eq!(
             asked.last().map(String::as_str),
             Some("shutdown session 0x1c")
+        );
+    }
+
+    // On fe_tls_router, a first-step ban (code 41) leaves sessions bound for
+    // be_tls_terminator open so fe_https can show the ban page, but closes
+    // TLS-passthrough sessions (be_*_tcp) which reject code 41 directly.
+    #[cfg(unix)]
+    #[test]
+    fn first_step_ban_closes_tls_passthrough_but_keeps_tls_terminator() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("guardd-cut41-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("admin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..3 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 256];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                if cmd.starts_with("show table tbl_ip_auth") {
+                    let _ = s.write_all(b"# table: tbl_ip_auth, type: ip, size:1024, used:0\n");
+                } else if cmd == "show sess" {
+                    let _ = s.write_all(
+                        b"0x2a: proto=tcpv4 src=198.51.100.9:40000 fe=fe_tls_router be=be_tls_terminator srv=s1 ts=00\n\
+                          0x2b: proto=tcpv4 src=198.51.100.9:40001 fe=fe_tls_router be=be_rdg_tcp srv=s1 ts=00\n",
+                    );
+                }
+                asked.push(cmd);
+            }
+            asked
+        });
+        let config = GuardConfig {
+            haproxy_socket: sock.to_string_lossy().into_owned(),
+            ..GuardConfig::default()
+        };
+        let enforcer = Enforcer::new(&config, Some("enforce"));
+        let frontends: BTreeMap<String, crate::haconfig::TcpBanCheck> = [(
+            "fe_tls_router".to_string(),
+            crate::haconfig::TcpBanCheck {
+                page_passes: true,
+                signed_in_passes: true,
+            },
+        )]
+        .into();
+        let targets: HashMap<String, i64> = [("198.51.100.9".to_string(), ADAPTIVE_PAGE_CODE)].into();
+        let cut = enforcer.cut_sessions(&targets, &frontends);
+        let asked = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cut, 1);
+        assert_eq!(
+            asked.last().map(String::as_str),
+            Some("shutdown session 0x2b")
         );
     }
 }

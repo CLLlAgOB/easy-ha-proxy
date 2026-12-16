@@ -129,4 +129,38 @@ func TestTempNameFitsIpsetNames(t *testing.T) {
 	if TempName("haproxy_ban") != "haproxy_ban_grow" {
 		t.Fatal("temp name")
 	}
+	// A 31-byte set name must never collide with its own temporary copy.
+	maxLen := strings.Repeat("a", 31)
+	if n := TempName(maxLen); len(n) > 31 || n == maxLen {
+		t.Fatalf("31-byte TempName collided or overflowed: %q", n)
+	}
+	alreadyGrow := strings.Repeat("b", 26) + "_grow"
+	if n := TempName(alreadyGrow); len(n) > 31 || n == alreadyGrow {
+		t.Fatalf("31-byte _grow TempName collided or overflowed: %q", n)
+	}
+}
+
+func TestEnsureRecoversFromConcurrentCreate(t *testing.T) {
+	spec := Spec{Name: "haproxy_ban_exempt", Type: "hash:net"}
+	sets := map[string]*fakeSet{}
+	calls := 0
+	raceRunner := func(argv ...string) (string, error) {
+		calls++
+		switch argv[1] {
+		case "list":
+			if s, ok := sets[argv[3]]; ok {
+				return "Name: " + argv[3] + "\nHeader: family inet maxelem " + strconv.Itoa(s.max) + "\n", nil
+			}
+			return "", errors.New("does not exist")
+		case "create":
+			// Simulate another process creating the set between State() and create.
+			sets[argv[2]] = &fakeSet{max: 65536}
+			return "", errors.New("set with the same name already exists")
+		}
+		return "", nil
+	}
+	did, err := Ensure(raceRunner, spec)
+	if err != nil || did != "ok" {
+		t.Fatalf("expected concurrent create recovery to return ok, got %q %v (calls=%d)", did, err, calls)
+	}
 }

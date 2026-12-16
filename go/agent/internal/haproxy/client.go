@@ -67,15 +67,37 @@ func (c *Client) Command(ctx context.Context, cmd string) (string, error) {
 	if _, err := io.WriteString(conn, strings.TrimSpace(cmd)+"\n"); err != nil {
 		return "", fmt.Errorf("write command: %w", err)
 	}
-
-	var buf bytes.Buffer
-	limited := io.LimitReader(conn, int64(maxBytes)+1)
-	n, err := io.Copy(&buf, limited)
-	if err != nil {
-		return "", fmt.Errorf("read reply: %w", err)
+	if uc, ok := conn.(*net.UnixConn); ok {
+		_ = uc.CloseWrite()
 	}
-	if n > int64(maxBytes) {
-		return "", ErrAnswerTooLarge
+
+	// Timeout counts silence, not the whole transfer: a large stick-table
+	// dump that keeps streaming finishes up to 4*timeout (or ctx.Deadline).
+	limit := time.Now().Add(4 * timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(limit) {
+		limit = ctxDeadline
+	}
+	var buf bytes.Buffer
+	chunk := make([]byte, 64*1024)
+	for {
+		n, err := conn.Read(chunk)
+		if n > 0 {
+			next := time.Now().Add(timeout)
+			if next.After(limit) {
+				next = limit
+			}
+			_ = conn.SetReadDeadline(next)
+			if buf.Len()+n > maxBytes {
+				return "", ErrAnswerTooLarge
+			}
+			buf.Write(chunk[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("read reply: %w", err)
+		}
 	}
 	return buf.String(), nil
 }

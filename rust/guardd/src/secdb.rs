@@ -1029,6 +1029,29 @@ impl SecurityDatabase {
         Ok(out)
     }
 
+    /// Timestamp of the newest finding (excluding ban events) for `ip` strictly
+    /// after `after`, if any. Used to detect long silence even when an address
+    /// produced more than `STRIKE_GAPS_CHECKED` findings during an earlier burst.
+    pub fn newest_finding_after(&self, ip: &str, after: i64) -> DbResult<Option<i64>> {
+        let mut args: Vec<SqlValue> = vec![
+            SqlValue::Text(ip.into()),
+            SqlValue::Integer(after),
+            SqlValue::Text(EVENT_BAN_APPLIED.into()),
+            SqlValue::Text(EVENT_BAN_LIFTED.into()),
+            SqlValue::Text(EVENT_LEGACY_BAN.into()),
+        ];
+        args.extend(OWN_BAN_DETAILS.iter().map(|d| SqlValue::Text((*d).into())));
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT MAX(ts) FROM security_events WHERE ip = ? AND ts > ? \
+                 AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?))",
+            )
+            .map_err(e)?;
+        stmt.query_row(params_from_iter(args.iter()), |r| r.get::<_, Option<i64>>(0))
+            .map_err(e)
+    }
+
     /// Applied bans, oldest first, with the length each was given
     /// ("seconds=N" in the event's detail; 0 when the detail lacks it).
     pub fn ban_history(&self, ip: &str, limit: i64) -> DbResult<Vec<(i64, i64)>> {
@@ -1324,6 +1347,7 @@ impl SecurityDatabase {
                 &tx,
                 "DELETE FROM ip_state WHERE ip IN (SELECT ip FROM ip_state \
                  WHERE last_seen < ?1 AND banned_until = 0 AND authenticated_at = 0 \
+                 AND NOT EXISTS (SELECT 1 FROM sign_ins g WHERE g.ip = ip_state.ip) \
                  ORDER BY last_seen LIMIT ?2)",
                 params![keep_after, (total - max_addresses * 9 / 10).min(cap)],
             )
@@ -2169,6 +2193,34 @@ mod tests {
         assert!(
             !db.cooldown_passed("new", 90_010, 60).unwrap(),
             "the new one was dropped"
+        );
+    }
+
+    // Addresses whose sign-in lives in the sign_ins table (with ip_state.authenticated_at = 0)
+    // must be kept when cap_rows trims ip_state.
+    #[test]
+    fn cap_rows_keeps_addresses_in_sign_ins_table() {
+        let db = temp_db("cap-rows-signins");
+        let v = Verdict {
+            excluded: false,
+            reason: String::new(),
+            source: String::new(),
+        };
+        let signed = "203.0.113.10".to_string();
+        let other = "203.0.113.11".to_string();
+        db.record_authenticated(std::slice::from_ref(&signed), 1_000)
+            .unwrap();
+        db.observe_ip(&signed, 1_000, &v).unwrap();
+        db.observe_ip(&other, 1_000, &v).unwrap();
+        let (_, dropped) = db.cap_rows(1000, 1, 5_000).unwrap();
+        assert_eq!(dropped, 1);
+        assert!(
+            !db.ip_facts(&signed).as_object().unwrap().is_empty(),
+            "signed-in address must be kept in ip_state"
+        );
+        assert!(
+            db.ip_facts(&other).as_object().unwrap().is_empty(),
+            "unsigned address should be trimmed"
         );
     }
 }

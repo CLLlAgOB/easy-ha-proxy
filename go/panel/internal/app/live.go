@@ -472,6 +472,13 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 	if clientIP != "" && ip == clientIP {
 		return &api.LiveBan{Error: "That is your own address; banning it would lock you out"}, nil
 	}
+	// With admin IPs on, HAProxy lets the admin list past a ban and the
+	// firewall follows it: a ban there would show as placed and do nothing.
+	// Checked before the global allow list so "Drop & ban" never drops the
+	// address from whitelist.ip only to refuse it here.
+	if adminListExemptsBans(deps.HAProxyCfgPath) && listedIn(ip, adminAllowlistNetworks(deps)) {
+		return &api.LiveBan{Error: "The address is on the admin allow list, so a ban would not apply"}, nil
+	}
 	if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
 		if !dropAllowlist {
 			return &api.LiveBan{AllowListed: true, Error: "The address is on the global allow list, so a ban would not apply"}, nil
@@ -486,11 +493,6 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 		if !removed {
 			return &api.LiveBan{Error: "The address was not found as a single allow-list entry"}, nil
 		}
-	}
-	// With admin IPs on, HAProxy lets the admin list past a ban and the
-	// firewall follows it: a ban there would show as placed and do nothing.
-	if adminListExemptsBans(deps.HAProxyCfgPath) && listedIn(ip, networksIn(adminAllowlistFile)) {
-		return &api.LiveBan{Error: "The address is on the admin allow list, so a ban would not apply"}, nil
 	}
 	note := ""
 	answer, err := deps.clients.GuarddManualBan(ip)

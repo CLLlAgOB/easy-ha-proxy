@@ -43,7 +43,15 @@ func guarddExpected(path string) bool {
 		return true
 	}
 	mode, _ := cfg["mode"].(string)
-	return strings.ToLower(strings.TrimSpace(mode)) != "off"
+	if strings.ToLower(strings.TrimSpace(mode)) != "off" {
+		return true
+	}
+	if rl, ok := cfg["request_log"].(map[string]any); ok {
+		if enabled, _ := rl["enabled"].(bool); enabled {
+			return true
+		}
+	}
+	return false
 }
 
 // guarddProblem is what is wrong with guardd from outside, or "".
@@ -95,10 +103,14 @@ func (c *Collector) watchGuardd(now int64) {
 		return
 	}
 	// Cleared only when raised here, on guardd's own healthy answer (a
-	// request that failed says nothing), and never over guardd's own
-	// report of failing polls. An alert left from before a metricsd start
-	// is cleared by guardd itself, on its first healthy cycle after a start.
-	if err == nil && c.guardd.raised && failures == 0 {
+	// request that failed says nothing), never over guardd's own report of
+	// failing polls, and never while guardd is still waiting out its start-up
+	// blind-log holdoff (guardd itself clears the alert once that passes).
+	startupPending := false
+	if eng, ok := health["engine"].(map[string]any); ok {
+		startupPending, _ = eng["startup_clear_pending"].(bool)
+	}
+	if err == nil && c.guardd.raised && failures == 0 && !startupPending {
 		c.guardd.raised = false
 		observe(c.storage.alerts, alerts.Observation{Rule: "security.engine_failing", Subject: "guardd",
 			Active: alerts.BoolPtr(false), Summary: "Adaptive protection is running"})

@@ -83,6 +83,10 @@ func networksIn(path string) []netip.Prefix {
 	if err != nil {
 		return nil
 	}
+	return parseNetworkLines(text)
+}
+
+func parseNetworkLines(text string) []netip.Prefix {
 	var out []netip.Prefix
 	for _, line := range strings.SplitAfter(text, "\n") {
 		t, _, _ := strings.Cut(line, "#")
@@ -100,6 +104,44 @@ func networksIn(path string) []netip.Prefix {
 // adminAllowlistFile is where the installer writes admin_allowed_ips (the
 // allowed_admin ACL of haproxy.cfg).
 const adminAllowlistFile = "/etc/haproxy/admin.allow"
+
+// adminAllowlistNetworks reads the admin allow-list file when readable and
+// falls back to admin_allowed_ips in applied/configured vars when the panel
+// container cannot read a 0640 root:haproxy admin.allow file directly.
+func adminAllowlistNetworks(deps *Deps) []netip.Prefix {
+	path := deps.AdminAllowlistFile
+	if path == "" {
+		path = adminAllowlistFile
+	}
+	if text, err := proxyruntime.ReadTextUniversal(path); err == nil {
+		return parseNetworkLines(text)
+	}
+	for _, varsPath := range []string{deps.StateVars, deps.ConfigYAML} {
+		if varsPath == "" {
+			continue
+		}
+		vars, err := haproxy.LoadYAML(varsPath)
+		if err != nil || vars == nil {
+			continue
+		}
+		raw, ok := pycompat.AsList(vars.Value("admin_allowed_ips"))
+		if !ok {
+			continue
+		}
+		var out []netip.Prefix
+		for _, item := range raw {
+			s := pycompat.StripSpace(pyStr(item))
+			if s == "" {
+				continue
+			}
+			if p, ok := validation.PyIPNetwork(s); ok {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	return nil
+}
 
 // adminListExemptsBans reads the "# guardd-ban-exempt" marker of the
 // configuration HAProxy runs: "admin-list" on it means the ban checks let

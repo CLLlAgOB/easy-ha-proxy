@@ -21,7 +21,7 @@ impl Engine {
         self.late_findings
             .get(ip)
             .copied()
-            .filter(|t| *t < now)
+            .filter(|t| *t < now && *t > now - self.sink.policy.window_seconds)
             .unwrap_or(now)
     }
 
@@ -89,9 +89,12 @@ impl Engine {
                 &owned_sched
             }
         };
-        let events = self
+        let mut events = self
             .db
             .events_for(ip, score_at - policy.window_seconds, 500)?;
+        if score_at < now {
+            events.retain(|ev| ev.ts <= score_at);
+        }
         let result = score_events(&events, score_at, policy);
         // An attack no ordinary visitor makes (a secrets or admin probe, an
         // injection, a spray of user names) that reaches the ban score on its
@@ -108,7 +111,7 @@ impl Engine {
             })
             .map(|c| c.points)
             .sum();
-        let decisive = attack_points >= WOULD_BAN_SCORE as f64 - 0.01;
+        let decisive = (crate::livebuf::py_round(attack_points) as i64) >= WOULD_BAN_SCORE;
         let verdict = self.sink.exclusions.verdict(ip);
         let facts = self.db.ip_facts(ip);
         let authenticated_at = facts
@@ -286,7 +289,13 @@ impl Engine {
             }
             previous = previous.max(ts);
         }
-        if !capped && now - previous > memory {
+        if capped {
+            if let Some(latest) = self.db.newest_finding_after(ip, ended)? {
+                if now - latest > memory {
+                    return Ok(0);
+                }
+            }
+        } else if now - previous > memory {
             return Ok(0);
         }
         Ok(level)
@@ -915,6 +924,7 @@ impl Engine {
             "last_cycle_ts": self.last_cycle_ts,
             "polls_total": self.polls_total,
             "consecutive_failures": self.consecutive_failures,
+            "startup_clear_pending": self.startup_clear,
             "last_error": self.last_error,
             "log": {
                 "path": self.config.log_file,

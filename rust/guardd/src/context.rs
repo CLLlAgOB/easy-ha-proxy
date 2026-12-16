@@ -1054,11 +1054,14 @@ impl DetectionContext {
         // The tracker changes with every miss: saved every few minutes, and
         // only the pairs that missed something (a place a restart can lose
         // without harm otherwise).
-        if force || now - self.slow_saved >= DETECTION_SLOW_SAVE_SECONDS {
-            self.slow_saved = now;
+        let save_slow = force || now - self.slow_saved >= DETECTION_SLOW_SAVE_SECONDS;
+        if save_slow {
             states.push((DETECTION_SLOW_KEY.to_string(), self.slow_json().to_string()));
         }
         database.set_states(&states)?;
+        if save_slow {
+            self.slow_saved = now;
+        }
         self.last_saved = now;
         Ok(())
     }
@@ -1403,9 +1406,11 @@ pub struct LoginCorrelations {
     /// Addresses auth:credential-spray matched in "count towards bans" mode;
     /// the engine records their findings (it owns the event sink).
     pub enforced: Vec<String>,
-    /// The name an address just tried that does not exist: Authelia logs it
+    /// Names an address just tried that do not exist: Authelia logs each
     /// on a line of its own and the failed attempt after it with user ''.
-    unknown_names: HashMap<String, (String, i64)>,
+    /// A small per-IP queue keeps concurrent login probes from overwriting
+    /// one another before their failure lines arrive.
+    unknown_names: HashMap<String, std::collections::VecDeque<(String, i64)>>,
     pub cursor: LogCursor,
     pub enabled: bool,
     pub dropped: u64,
@@ -1507,10 +1512,14 @@ impl LoginCorrelations {
                 Some((ip.to_string(), stamp))
             })();
             if let Some((ip, stamp)) = seen {
-                if self.unknown_names.len() >= 1024 {
+                if self.unknown_names.len() >= 1024 && !self.unknown_names.contains_key(&ip) {
                     self.unknown_names.clear();
                 }
-                self.unknown_names.insert(ip, (m[1].to_string(), stamp));
+                let q = self.unknown_names.entry(ip).or_default();
+                while q.len() >= 16 {
+                    q.pop_front();
+                }
+                q.push_back((m[1].to_string(), stamp));
             }
             return;
         }
@@ -1534,9 +1543,16 @@ impl LoginCorrelations {
                 .take(256)
                 .collect();
             if username.is_empty() {
-                if let Some((name, at)) = self.unknown_names.remove(&ip.to_string()) {
-                    if (stamp - at).abs() <= 5 {
-                        username = name;
+                let key = ip.to_string();
+                if let Some(q) = self.unknown_names.get_mut(&key) {
+                    while let Some((name, at)) = q.pop_front() {
+                        if (stamp - at).abs() <= 5 {
+                            username = name;
+                            break;
+                        }
+                    }
+                    if q.is_empty() {
+                        self.unknown_names.remove(&key);
                     }
                 }
             }
@@ -2254,5 +2270,50 @@ mod tests {
         assert!(c.is_catch_all("h", 1477, "/phpinfo.php"));
         assert!(c.known("h", 1477));
         assert!(!c.known("other", 1477));
+    }
+
+    // Concurrent failed logins with made-up usernames from the same IP must
+    // not overwrite each other before their matching user '' failure lines arrive.
+    #[test]
+    fn concurrent_made_up_usernames_are_all_counted() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let sigs = SignatureEngine::builtin();
+        let now = 1_800_000_000i64;
+        let mut ctx = DetectionContext::new(&db, &sigs, now);
+        let mut config = ctx.config.to_json();
+        config["modes"] = json!({"auth:credential-spray": "enforce"});
+        ctx.replace(&config, &db, &sigs).unwrap();
+        let exclusions = ExclusionModel::from_config(&crate::runtime::GuardConfig::default());
+        let mut lc = LoginCorrelations::new("/nonexistent/authelia.log", &db, now);
+        let time = "2027-01-15T08:00:00Z";
+        let stamp = parse_iso_time(time).unwrap();
+        // Send 12 unknown-username lines first, then 12 empty-user failure lines.
+        for i in 0..12 {
+            let pre = json!({
+                "method": "POST",
+                "path": "/api/firstfactor",
+                "remote_ip": "198.51.100.77",
+                "time": time,
+                "msg": format!("Error occurred getting details for user with username input 'ghost{i}': user not found")
+            })
+            .to_string();
+            lc.observe(&pre, stamp, &exclusions, &mut ctx);
+        }
+        for _ in 0..12 {
+            let fail = json!({
+                "method": "POST",
+                "path": "/api/firstfactor",
+                "remote_ip": "198.51.100.77",
+                "time": time,
+                "msg": "Unsuccessful 1FA authentication attempt by user ''"
+            })
+            .to_string();
+            lc.observe(&fail, stamp, &exclusions, &mut ctx);
+        }
+        assert!(
+            lc.enforced.iter().any(|ip| ip == "198.51.100.77"),
+            "all 12 concurrent made-up usernames should trigger credential spray: {:?}",
+            lc.enforced
+        );
     }
 }

@@ -48,7 +48,7 @@ func TestUDPForwardGeneratorValidationAndFailover(t *testing.T) {
 		t.Fatalf("ApplyUDPForwards dry-run: %v", err)
 	}
 	for _, want := range []string{
-		"-t raw -A HP_UDP_RAW -p udp --dport 51820:51821 -m set --match-set haproxy_ban src -j DROP",
+		"-t raw -A HP_UDP_RAW -p udp --dport 51820:51821 -m set --match-set haproxy_ban src -m set ! --match-set haproxy_ip_auth src -j DROP",
 		"-t raw -A HP_UDP_RAW -p udp --dport 51820:51821 -m set ! --match-set haproxy_ip_auth src -j DROP",
 		"-t nat -A HP_UDP_PRE -p udp --dport 51820 -j DNAT --to-destination 10.0.0.20:51820",
 		"-t nat -A HP_UDP_PRE -p udp --dport 51821 -j DNAT --to-destination 10.0.0.20:51821",

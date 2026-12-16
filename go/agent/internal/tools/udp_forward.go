@@ -566,6 +566,11 @@ func BuildUDPRuleCommandsExempt(forwards []UDPForward, banSet, authSet, exemptSe
 			if exemptSet != "" {
 				rule = append(rule, "-m", "set", "!", "--match-set", exemptSet, "src")
 			}
+			// Signed-in addresses pass automatic bans (controld keeps manual
+			// code-50 bans out of authSet, so manual bans still drop here).
+			if authSet != "" {
+				rule = append(rule, "-m", "set", "!", "--match-set", authSet, "src")
+			}
 			commands = append(commands, append(rule, "-j", "DROP"))
 		}
 		if f.ZeroTrust {

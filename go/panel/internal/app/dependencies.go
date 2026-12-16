@@ -45,7 +45,7 @@ type Deps struct {
 	backupDirectory         string
 	backupUploadLimit       int64
 	haproxy.Paths
-	SOCKET, WhitelistFile, WhitelistGlobalFile, LogFile, BanTable, ControlSocket string
+	SOCKET, WhitelistFile, WhitelistGlobalFile, AdminAllowlistFile, LogFile, BanTable, ControlSocket string
 	LogLimit                                                                     int
 	haproxyControlSocket                                                         string
 	haproxyControlTimeout, haproxyGuardedTimeout, haproxyConfirmTimeout          int
@@ -118,6 +118,7 @@ func newDeps(cfg *config.Config) *Deps {
 		SOCKET:                envStrip("SOCKET_PATH", configured(cfg.HAProxySocket, "/run/haproxy/admin.sock")),
 		WhitelistFile:         envStrip("WHITELIST_GEO_FILE", configured(cfg.WhitelistGeo, "/etc/haproxy/geoip/whitelist.geo")),
 		WhitelistGlobalFile:   envStrip("WHITELIST_GLOBAL_FILE", configured(cfg.WhitelistGlobal, "/etc/haproxy/whitelist.ip")),
+		AdminAllowlistFile:    envStrip("ADMIN_ALLOWLIST_FILE", adminAllowlistFile),
 		LogFile:               envStrip("LOG_FILE", configured(cfg.HAProxyLog, "/var/log/haproxy.log")),
 		BanTable:              envOr("HAPADM_BAN_TABLE", configured(cfg.BanTable, "tbl_ban")),
 		LogLimit:              envInt("HAPADM_LOG_LIMIT", 30),

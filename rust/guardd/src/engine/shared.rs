@@ -522,8 +522,8 @@ impl Shared {
                             renewed_at,
                         ) =>
                     {
-                        self.engine().ban_renewed_at.insert(ip.clone(), now);
                         if enforcer.ban(ip, code)? {
+                            self.engine().ban_renewed_at.insert(ip.clone(), now);
                             log_info(&format!(
                                 "Renewed the ban on {ip} before its table entry expired"
                             ));
@@ -601,23 +601,23 @@ impl Shared {
                     e.enforcement_scan_after = after.clone();
                     e.enforcement_scan_before = scan_before;
                 }
-                let mut addresses = self.db.enforcement_addresses(
+                let addresses = self.db.enforcement_addresses(
                     (after.0, &after.1),
                     scan_before,
                     allowance,
                     active_since,
                 )?;
+                let mut pass_done = false;
                 if addresses.is_empty() && after != (0, String::new()) {
+                    // The cursor landed right on the last active address on the
+                    // previous page: the pass is finished.
                     after = (0, String::new());
-                    scan_before = now;
-                    {
-                        let mut e = self.engine();
-                        e.enforcement_scan_after = after.clone();
-                        e.enforcement_scan_before = scan_before;
-                    }
-                    addresses =
-                        self.db
-                            .enforcement_addresses((0, ""), now, allowance, active_since)?;
+                    scan_before = 0;
+                    pass_done = true;
+                    let mut e = self.engine();
+                    e.enforcement_scan_after = after.clone();
+                    e.enforcement_scan_before = 0;
+                    e.sweep_pass_done();
                 }
                 for (first_seen, ip) in &addresses {
                     if !seen.contains(ip) {
@@ -627,7 +627,7 @@ impl Shared {
                     after = (*first_seen, ip.clone());
                     self.engine().enforcement_scan_after = after.clone();
                 }
-                if (addresses.len() as i64) < allowance {
+                if !pass_done && (addresses.len() as i64) < allowance {
                     // The end of the active addresses: a forced pass that began
                     // at the first one has judged them all.
                     after = (0, String::new());
@@ -759,14 +759,29 @@ impl Shared {
             ));
         }
         let _decisions = lock(&self.decisions);
-        let (enforcer, haproxy_socket, ban_policy) = {
-            let e = self.engine();
+        let (enforcer, haproxy_socket, ban_policy, exempt_source) = {
+            let mut e = self.engine();
+            // Refresh the hold after waiting on `decisions` so a long wait
+            // cannot expire the grace window before we touch HAProxy/DB.
+            e.mark_touched_by_hand(&checked);
+            e.sink.exclusions.reload_files(true);
+            let _ = e.refresh_ban_policy(now);
+            let exempt = e.sink.exclusions.ban_exempt_source(&checked);
             (
                 e.enforcer.clone(),
                 e.config.haproxy_socket.clone(),
                 e.sink.ban_policy,
+                exempt,
             )
         };
+        if let Some(source) = exempt_source {
+            let msg = if source == "admin" {
+                "The address is on the admin allow list, so a ban would not apply"
+            } else {
+                "The address is on the global allow list, so a ban would not apply"
+            };
+            return Err(EngineError::Conflict(msg.into()));
+        }
         let mut remembered = true;
         let previous = self
             .db
@@ -852,6 +867,7 @@ impl Shared {
             ));
         }
         log_warn(&format!("Ban placed by hand on {checked} until {until}"));
+        self.engine().mark_touched_by_hand(&checked);
         Ok(
             json!({"ok": true, "ip": checked, "code": MANUAL_BAN_CODE, "until": until, "remembered": remembered}),
         )
@@ -883,7 +899,11 @@ impl Shared {
             return Err(EngineError::Value("invalid IP address".into()));
         }
         let _decisions = lock(&self.decisions);
-        let mut enforcer = self.engine().enforcer.clone();
+        let mut enforcer = {
+            let mut e = self.engine();
+            e.mark_touched_by_hand(&checked);
+            e.enforcer.clone()
+        };
         let before = enforcer.clone();
         let held = self
             .db
@@ -973,6 +993,7 @@ impl Shared {
             )?;
         }
         e.apply_promotions();
+        e.mark_touched_by_hand(&checked);
         Ok(json!({
             "ok": true,
             "refused": refused,
@@ -1106,10 +1127,10 @@ impl Shared {
         counters: Option<(i64, i64)>,
         read_at: i64,
     ) -> Result<Value, String> {
-        let now = utc_now();
         let mut problems: Vec<String> = Vec::new();
-        let (from_tables, budget) = {
+        let (now, from_tables, budget) = {
             let mut e = self.engine();
+            let now = utc_now();
             e.tables_read_at = read_at;
             if e.sink.exclusions.reload_files(false) {
                 e.force_sweep();
@@ -1138,7 +1159,7 @@ impl Shared {
                     .log_read_bytes_per_cycle
                     .saturating_sub(e.cycle_bytes),
             );
-            (from_tables, budget)
+            (now, from_tables, budget)
         };
         let from_log = match self.ingest_log_detached(now, Some(budget)) {
             Ok(n) => n,
@@ -1173,6 +1194,7 @@ impl Shared {
                 sink,
                 detection,
                 db,
+                late_findings,
                 ..
             } = &mut *e;
             if let Err(err) = login_correlations.poll(now, &sink.exclusions, detection, db) {
@@ -1181,7 +1203,7 @@ impl Shared {
             // auth:credential-spray set to count towards bans: a finding.
             sprayed = !login_correlations.enforced.is_empty();
             for ip in std::mem::take(&mut login_correlations.enforced) {
-                if let Err(err) = sink.emit(
+                match sink.emit(
                     &ip,
                     EVENT_CREDENTIAL_SPRAY,
                     now,
@@ -1192,7 +1214,11 @@ impl Shared {
                     false,
                     Some(format!("{ip}|{EVENT_CREDENTIAL_SPRAY}")),
                 ) {
-                    problems.push(err);
+                    Ok(true) => {
+                        late_findings.remove(&ip);
+                    }
+                    Ok(false) => {}
+                    Err(err) => problems.push(err),
                 }
             }
             if let Err(err) = detection.persist(now, false, db) {
@@ -1220,18 +1246,23 @@ impl Shared {
             {
                 problems.push(blind);
             }
+        }
+        // A credential spray found now is banned now, not a cycle later.
+        // Run before health bookkeeping so urgent-enforcement failures count
+        // towards consecutive_failures.
+        if sprayed {
+            if let Err(err) = self.apply_urgent_enforcement(Some(now)) {
+                problems.push(err.to_string());
+            }
+        }
+        {
+            let mut e = self.engine();
             e.last_cycle_ts = Some(now);
             if problems.is_empty() {
                 e.polls_total += 1;
                 e.last_poll_ts = Some(now);
                 e.consecutive_failures = 0;
                 e.last_error = None;
-            }
-        }
-        // A credential spray found now is banned now, not a cycle later.
-        if sprayed {
-            if let Err(err) = self.apply_urgent_enforcement(Some(now)) {
-                problems.push(err.to_string());
             }
         }
         if !problems.is_empty() {

@@ -407,14 +407,29 @@ impl ExclusionModel {
     /// the admin list when admin IPs are on. Checked on the lists themselves,
     /// not through `verdict`, which answers "authenticated" first and would
     /// hide a listed address that is also signed in.
-    pub fn exempts_from_bans(&self, ip: &str) -> bool {
+    pub fn ban_exempt_source(&self, ip: &str) -> Option<&'static str> {
         let Ok(addr) = ip.parse::<IpAddr>() else {
-            return false;
+            return None;
         };
-        self.networks.iter().any(|(net, source)| {
-            (source == "whitelist" || (source == "admin" && self.admin_exempts_bans))
-                && net.contains(addr)
-        })
+        if self
+            .networks
+            .iter()
+            .any(|(net, source)| source == "admin" && self.admin_exempts_bans && net.contains(addr))
+        {
+            return Some("admin");
+        }
+        if self
+            .networks
+            .iter()
+            .any(|(net, source)| source == "whitelist" && net.contains(addr))
+        {
+            return Some("whitelist");
+        }
+        None
+    }
+
+    pub fn exempts_from_bans(&self, ip: &str) -> bool {
+        self.ban_exempt_source(ip).is_some()
     }
 
     pub fn verdict(&self, ip: &str) -> Verdict {

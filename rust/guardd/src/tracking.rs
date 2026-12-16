@@ -682,6 +682,9 @@ impl LogCursor {
                 let new_size = current.as_ref().map(|c| c.1).unwrap_or(0);
                 if size > self.offset {
                     let before = self.offset;
+                    if current.is_ok() {
+                        self.last_error = None;
+                    }
                     let lines = self.read_from(&file, size, max_bytes);
                     if !lines.is_empty() || self.offset != before {
                         self.lag_bytes += new_size;
@@ -701,6 +704,7 @@ impl LogCursor {
                         return lines;
                     }
                 } else if current.is_ok() && new_size == 0 {
+                    self.last_error = None;
                     self.lag_bytes = 0;
                     return Vec::new();
                 }
@@ -976,5 +980,25 @@ mod cursor_tests {
         }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert_eq!(lines, ["late", "new"]);
+    }
+
+    // A transient missing-file error during rotation must clear as soon as the
+    // new empty log file appears at the path.
+    #[test]
+    fn empty_new_file_clears_transient_missing_error() {
+        let path = temp("clear-err");
+        append(&path, "one\n");
+        let mut cursor = LogCursor::new(&path, 0, 0, 0);
+        assert!(cursor.read(4096).is_empty());
+        let rotated = rotated_path(&path);
+        std::fs::rename(&path, &rotated).unwrap();
+        // Path temporarily missing: sets last_error.
+        assert!(cursor.read(4096).is_empty());
+        assert!(cursor.last_error.is_some());
+        // Logrotate creates the new empty file: last_error must clear.
+        append(&path, "");
+        assert!(cursor.read(4096).is_empty());
+        assert_eq!(cursor.last_error, None);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

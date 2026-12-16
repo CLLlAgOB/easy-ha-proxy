@@ -1119,7 +1119,7 @@ impl RequestLog {
     }
 
     pub fn status(&self) -> Value {
-        let (newest, oldest) = match self.reader() {
+        let (newest, oldest, database_bytes) = match self.reader() {
             Ok(conn) => {
                 let q = |sql: &str| -> Option<(i64, i64)> {
                     conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -1127,18 +1127,24 @@ impl RequestLog {
                         .ok()
                         .flatten()
                 };
+                let (used, _, page) = Self::pages(&conn);
+                let bytes = u64::try_from(used.saturating_mul(page)).unwrap_or(0);
                 (
                     q("SELECT id, ts FROM requests ORDER BY id DESC LIMIT 1"),
                     q("SELECT id, ts FROM requests ORDER BY id LIMIT 1"),
+                    bytes,
                 )
             }
-            Err(_) => (None, None),
+            Err(_) => (None, None, self.used_bytes()),
         };
         let rows = match (newest, oldest) {
             (Some(n), Some(o)) => n.0 - o.0 + 1,
             _ => 0,
         };
-        let state = self.state();
+        let (paused, pause_reason) = {
+            let state = self.state();
+            (state.paused, state.pause_reason.clone())
+        };
         json!({
             "enabled": true,
             "configured": self.config.request_log_enabled,
@@ -1147,13 +1153,13 @@ impl RequestLog {
             "newest_ts": newest.map(|n| n.1).unwrap_or(0),
             // What the budget counts (pages in use); the files also hold free
             // pages and the WAL.
-            "database_bytes": self.used_bytes(),
+            "database_bytes": database_bytes,
             "file_bytes": self.size(),
             "max_bytes": self.config.request_log_max_bytes,
             "retention_days": self.config.request_log_retention_days,
             "free_bytes": self.free_bytes(),
-            "paused": state.paused,
-            "pause_reason": state.pause_reason,
+            "paused": paused,
+            "pause_reason": pause_reason,
         })
     }
 }
@@ -2118,5 +2124,36 @@ mod tests {
         assert_eq!(ids[1], known, "the known agent lost its id");
         assert!(ids[0] > 0 && ids[0] == ids[2] && ids[0] != known);
         assert!(agents.len() < 100, "the cache was not cleared");
+    }
+
+    // status() must never invert lock ordering (state -> conn) against
+    // write_queued() (conn -> state).
+    #[test]
+    fn status_and_flush_do_not_deadlock() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!(
+            "guardd-reqlog-lock-order-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = GuardConfig::default();
+        let log = Arc::new(RequestLog::open(dir.join("requests.db"), &cfg).unwrap());
+        let log_a = Arc::clone(&log);
+        let log_b = Arc::clone(&log);
+        let writer = std::thread::spawn(move || {
+            for i in 0..150i64 {
+                let req = sample_request(&format!("req-{i}"));
+                log_a.add(&req, Some((1_700_000_000 + i) as f64));
+                log_a.flush(1_700_000_000 + i);
+            }
+        });
+        let reader = std::thread::spawn(move || {
+            for _ in 0..150 {
+                let s = log_b.status();
+                assert_eq!(s["enabled"], true);
+            }
+        });
+        writer.join().unwrap();
+        reader.join().unwrap();
     }
 }
