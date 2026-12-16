@@ -184,6 +184,7 @@ func OptionsFromEnv() Options {
 
 const (
 	firstStepPageCode           = 41
+	manualBanCode               = 50 // a ban placed by hand (guardd MANUAL_BAN_CODE)
 	ipsetTimeout                = 15
 	haproxyCheckTimeout         = 30
 	haproxyReloadTimeout        = 120

@@ -39,3 +39,28 @@ func TestAdminListFollowsTheMarker(t *testing.T) {
 		t.Fatal("no marker (an older template): only the allow list")
 	}
 }
+
+// A ban placed by hand keeps a signed-in address out of the auth set; an
+// automatic ban does not. Without a ban table read the set is left alone.
+func TestManualBanOutweighsASignIn(t *testing.T) {
+	signedIn := map[string]flaggedRow{
+		"192.0.2.1": {left: 300},
+		"192.0.2.2": {left: 300},
+		"192.0.2.3": {left: 300},
+	}
+	banned := map[string]flaggedRow{
+		"192.0.2.1": {code: manualBanCode},
+		"192.0.2.2": {code: 40},
+		"192.0.2.9": {code: manualBanCode},
+	}
+	got := sortedKeys(signedInOutsideManualBans(signedIn, banned))
+	if want := []string{"192.0.2.2", "192.0.2.3"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if signedInOutsideManualBans(signedIn, nil) != nil {
+		t.Fatal("an unread ban table leaves the set alone")
+	}
+	if n := len(signedInOutsideManualBans(signedIn, map[string]flaggedRow{})); n != 3 {
+		t.Fatalf("no bans: %d signed in kept, want 3", n)
+	}
+}

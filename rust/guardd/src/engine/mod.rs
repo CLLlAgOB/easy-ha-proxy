@@ -228,6 +228,9 @@ pub struct Reputation {
     pub would_ban: bool,
     pub banned_until: i64,
     pub likely_false_positive: bool,
+    /// A finding worth a ban on its own is counted in the score: a sign-in
+    /// from the address does not spare it then.
+    pub decisive: bool,
 }
 
 fn round2(x: f64) -> f64 {

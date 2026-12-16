@@ -328,6 +328,12 @@ frontend fe_tls_router
     # which answers it with a page; every other ban is cut off here.
     tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !{ src_get_gpt0(tbl_ban) eq 41 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
+
+{% if authelia_enabled %}
+    # A ban placed by hand (code 50) holds even while someone is signed in.
+    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% endif %}
     {# The connection limits live here when this router stands in front:
        fe_https behind it takes connections from 127.0.0.1 with a PROXY
        header, and at its connection stage the source is still 127.0.0.1 --
@@ -1325,6 +1331,12 @@ frontend fe_tcp_{{ san(t.name) }}
 {% if t.ban_check | default(true) %}
     tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
+
+{% if authelia_enabled %}
+    # A ban placed by hand (code 50) holds even while someone is signed in.
+    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% endif %}
 {% endif %}
     # The same connection floor as :443 (U02): these had none.
 {{ edge_connection_floor('fe_tcp_' ~ san(t.name)) }}
@@ -1385,6 +1397,12 @@ backend be_{{ id }}_tcp
 {% endif %}
     tcp-request content reject if { src_get_gpc0(tbl_ban) gt 0 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
+
+{% if authelia_enabled %}
+    # A ban placed by hand (code 50) holds even while someone is signed in.
+    tcp-request content reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% endif %}
     default-server inter 3s rise 2 fall 3
 
     {# L4 TCP-connect check #}
@@ -1455,7 +1473,19 @@ backend be_{{ id }}
 {% endif %}
     tcp-request content  reject if { src_get_gpc0(tbl_ban) gt 0 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
+
+{% if authelia_enabled %}
+    # A ban placed by hand (code 50) holds even while someone is signed in.
+    tcp-request content  reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% endif %}
     tcp-response content reject if { src_get_gpc0(tbl_ban) gt 0 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% if authelia_enabled %}
+    # A ban placed by hand (code 50) holds even while someone is signed in.
+    tcp-response content reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
+{% endif %}
 {% if s.authelia_enabled | default(false) %}
 
     # Pass Set-Cookie from the forward-auth answer on to the client (if any).

@@ -210,10 +210,12 @@
   </div>
 
   <div class="ap-guardrails">
-    These are never banned, whatever the score: addresses that have
-    authenticated before, the global whitelist, the admin allow-list, the GeoIP
-    whitelist, and IPv6 — the ban path is IPv4 only. Turning enforcement back
-    off lifts every ban it applied.
+    These are never banned, whatever the score: an address someone is signed
+    in from right now, the global whitelist, the admin allow-list, the GeoIP
+    whitelist, and IPv6 — the ban path is IPv4 only. An address someone signed
+    in from earlier is spared minor findings, but an attack from it (a secrets
+    probe, an injection, a spray of user names) bans it like any other address.
+    Turning enforcement back off lifts every ban it applied.
   </div>
 
   <div class="ap-ladder-box" id="ap-page-box">

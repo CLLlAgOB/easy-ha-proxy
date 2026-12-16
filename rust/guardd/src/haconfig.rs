@@ -152,7 +152,11 @@ pub fn ban_checked_tcp_frontends_from(text: &str) -> BTreeMap<String, TcpBanChec
         }
         if current.is_some() {
             tcp |= t == "mode tcp";
-            if t.starts_with("tcp-request connection reject") && t.contains("src_get_gpc0(tbl_ban)")
+            // The frontend's general ban rule, the first: the one after it
+            // only refuses manual bans (code 50) whatever the sign-in.
+            if check.is_none()
+                && t.starts_with("tcp-request connection reject")
+                && t.contains("src_get_gpc0(tbl_ban)")
             {
                 check = Some(TcpBanCheck {
                     page_passes: t.contains("src_get_gpt0(tbl_ban) eq 41"),
@@ -712,7 +716,9 @@ backend be_tcp_rdp\n    mode tcp\n";
         let found = ban_checked_tcp_frontends_from(cfg);
         assert_eq!(found.keys().collect::<Vec<_>>(), ["fe_tcp_rdp"]);
         assert_eq!(found["fe_tcp_rdp"], TcpBanCheck::default());
-        let router = "frontend fe_tls_router\n    mode tcp\n    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !{ src_get_gpt0(tbl_ban) eq 41 } !ip_whitelist !ip_auth_ok\n";
+        let router = "frontend fe_tls_router\n    mode tcp\n    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } !{ src_get_gpt0(tbl_ban) eq 41 } !ip_whitelist !ip_auth_ok\n    tcp-request connection reject if { src_get_gpc0(tbl_ban) gt 0 } { src_get_gpt0(tbl_ban) eq 50 } !ip_whitelist\n";
+        // The manual-ban rule after it does not override what the general
+        // rule lets through.
         let found = ban_checked_tcp_frontends_from(router);
         assert_eq!(
             found["fe_tls_router"],

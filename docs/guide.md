@@ -1396,14 +1396,23 @@ HAProxy writes no ban of its own: a stranger over a site's request or error
 limit is refused on that site while it lasts (429), a signed-in, whitelisted or
 admin address is let through and recorded as a warning, and `rate_ban` has no
 effect. Adaptive protection follows what HAProxy runs: telemetry weighs
-nothing, a sign-in keeps an address from an adaptive ban for seven days after
-it last held one (instead of for ever), and the GeoIP whitelist is no
-exemption. On the switch it writes the whole ban table to
+nothing, a sign-in spares an address minor findings for seven days after it
+last held one (instead of for ever), and the GeoIP whitelist is no
+exemption. Under either policy an address someone is signed in from right now
+is never banned automatically, while one signed in from earlier is banned for
+an attack -- a secrets or repository probe, an injection, a spray of user
+names -- like any other address: a neighbour behind the same NAT gets no
+pass from someone else's sign-in. On the switch it writes the whole ban table to
 `ban-policy-u02-<time>.json` beside its database, then lifts the bans HAProxy
 wrote under the old rules (codes 10, 20, 30) one address at a time; manual and
 adaptive bans stay. Switching back restores none of the lifted bans.
 
-A ban placed by hand (code 50) lives in HAProxy's ban table, which a restart
+A ban placed by hand (code 50) outweighs a sign-in: the address is refused by
+the TLS router, the TCP proxies, the firewall and zero-trust UDP forwards even
+while someone is signed in from it, and its open TCP proxy sessions are
+closed. An automatic ban still lets a signed-in address through.
+
+A ban placed by hand lives in HAProxy's ban table, which a restart
 of HAProxy or a reboot empties. A ban placed from the panel is placed by
 adaptive protection itself, which remembers it before the panel says
 "banned" and does it under the same lock as its own changes to the table,

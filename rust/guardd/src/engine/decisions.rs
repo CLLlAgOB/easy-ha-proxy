@@ -93,6 +93,22 @@ impl Engine {
             .db
             .events_for(ip, score_at - policy.window_seconds, 500)?;
         let result = score_events(&events, score_at, policy);
+        // An attack no ordinary visitor makes (a secrets or admin probe, an
+        // injection, a spray of user names) that reaches the ban score on its
+        // own: minor findings never add to it, and one that has faded does
+        // not count.
+        let attack_points: f64 = result
+            .contributions
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.event_type.as_str(),
+                    EVENT_SCANNER_DECISIVE | EVENT_QUERY_INJECTION | EVENT_CREDENTIAL_SPRAY
+                )
+            })
+            .map(|c| c.points)
+            .sum();
+        let decisive = attack_points >= WOULD_BAN_SCORE as f64 - 0.01;
         let verdict = self.sink.exclusions.verdict(ip);
         let facts = self.db.ip_facts(ip);
         let authenticated_at = facts
@@ -118,6 +134,7 @@ impl Engine {
             would_ban: false,
             banned_until: scheduled.get(ip).copied().unwrap_or(0),
             likely_false_positive: false,
+            decisive,
         };
         if verdict.excluded {
             rep.score = 0;
@@ -175,7 +192,12 @@ impl Engine {
         if rep.excluded {
             blockers.push(format!("exempt ({})", rep.exclusion_reason));
         }
-        if rep.authenticated_at != 0 {
+        // A sign-in from the address spares it minor findings (a busy office
+        // NAT with one user signed in), not a decisive one: a secrets probe
+        // or an injection from a neighbour behind the same NAT bans it like
+        // any other. While someone is signed in it is exempt above, as in
+        // HAProxy.
+        if rep.authenticated_at != 0 && !rep.decisive {
             if policy != BAN_POLICY_U02 {
                 blockers.push("has authenticated before".into());
             } else if rep.authenticated_at >= now - TRUST_AFTER_SIGN_IN_SECONDS {

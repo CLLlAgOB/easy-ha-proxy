@@ -296,8 +296,31 @@ func (d *Daemon) ensureAuthIpset() error {
 	return nil
 }
 
+// signedInOutsideManualBans is what the auth set should hold: the signed-in
+// rows, less the addresses banned by hand. A ban placed by hand outweighs a
+// sign-in, so HP_BAN (and a zero-trust UDP forward) drop such an address as
+// HAProxy does; a sign-in still outweighs the automatic bans. Without a ban
+// table read (nil) it returns nil and the set is left as it is: refilling it
+// then would let a manually banned address back in for a cycle.
+func signedInOutsideManualBans(signedIn, banned map[string]flaggedRow) map[string]flaggedRow {
+	if banned == nil {
+		return nil
+	}
+	out := make(map[string]flaggedRow, len(signedIn))
+	for ip, row := range signedIn {
+		if banned[ip].code != manualBanCode {
+			out[ip] = row
+		}
+	}
+	return out
+}
+
 func (d *Daemon) syncAuthOnce() error {
 	rows := d.readFlaggedRows(d.Opts.AuthTable)
+	if rows == nil {
+		return nil
+	}
+	rows = signedInOutsideManualBans(rows, d.readFlaggedRows(d.Opts.BanTable))
 	if rows == nil {
 		return nil
 	}

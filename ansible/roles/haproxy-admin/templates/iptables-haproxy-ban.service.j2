@@ -13,8 +13,8 @@ ExecStartPre=-/usr/sbin/ipset create haproxy_ban hash:ip family inet maxelem 262
 # First steps of adaptive bans, shown a page.
 ExecStartPre=-/usr/sbin/ipset create haproxy_ban_page hash:ip family inet maxelem 262144 -exist
 # What HAProxy never refuses for a ban -- the global allow list and the
-# admin list (controld fills it) -- and signed-in addresses (tbl_ip_auth):
-# the firewall lets them through as HAProxy does.
+# admin list (controld fills it) -- and signed-in addresses (tbl_ip_auth,
+# less those banned by hand): the firewall lets them through as HAProxy does.
 ExecStartPre=-/usr/sbin/ipset create haproxy_ban_exempt hash:net family inet -exist
 ExecStartPre=-/usr/sbin/ipset create haproxy_ip_auth hash:ip family inet timeout 0 -exist
 # --noflush: only HP_BAN, the chain the file declares, is reset and refilled.

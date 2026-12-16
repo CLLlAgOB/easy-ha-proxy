@@ -102,21 +102,27 @@ fn sign_in_trust_holds_for_an_address_without_earlier_findings() {
         source: String::new(),
     };
     shared.db.observe_ip(ip, now, &verdict).unwrap();
+    let finding = |ts: i64, event_type: &str, category: &str| crate::secdb::NewEvent {
+        ts,
+        ip: ip.into(),
+        event_type: event_type.into(),
+        category: category.into(),
+        source: "test".into(),
+        ..Default::default()
+    };
+    // Minor findings from a NAT neighbour add up past the ban score: the
+    // sign-in spares the address.
     shared
         .db
-        .record_events(&[crate::secdb::NewEvent {
-            ts: now,
-            ip: ip.into(),
-            event_type: crate::constants::EVENT_SCANNER_DECISIVE.into(),
-            source: "test".into(),
-            ..Default::default()
-        }])
+        .record_events(&[
+            finding(now, crate::constants::EVENT_SCANNER_PATH, "wordpress"),
+            finding(now, crate::constants::EVENT_SCANNER_PATH, "config"),
+        ])
         .unwrap();
-
     let mut e = shared.engine();
     e.sink.ban_policy = crate::haconfig::BAN_POLICY_U02;
     let rep = e.reputation(ip, now, None, None).unwrap();
-    assert!(rep.score >= 60, "the finding scores {}", rep.score);
+    assert!(rep.score >= 60, "the findings score {}", rep.score);
     assert_eq!(rep.authenticated_at, now - 86_400);
     assert!(!rep.would_ban);
     assert!(
@@ -127,21 +133,79 @@ fn sign_in_trust_holds_for_an_address_without_earlier_findings() {
         rep.blockers
     );
 
-    // Eight days later the trust is over and the same finding bans.
+    // A decisive one (a secrets probe) bans it like any other address.
+    shared
+        .db
+        .record_events(&[finding(
+            now,
+            crate::constants::EVENT_SCANNER_DECISIVE,
+            "secrets",
+        )])
+        .unwrap();
+    let rep = e.reputation(ip, now, None, None).unwrap();
+    assert!(rep.decisive);
+    assert!(rep.blockers.is_empty(), "{:?}", rep.blockers);
+    assert!(rep.would_ban);
+
+    // Under the older policy a sign-in spares minor findings for good, and a
+    // decisive one still bans.
+    e.sink.ban_policy = crate::haconfig::BAN_POLICY_LEGACY;
+    let rep = e.reputation(ip, now, None, None).unwrap();
+    assert!(rep.blockers.is_empty(), "{:?}", rep.blockers);
+    assert!(rep.would_ban);
+
+    // Eight days later the trust is over: minor findings alone ban.
+    e.sink.ban_policy = crate::haconfig::BAN_POLICY_U02;
     let later = now + 8 * 86_400;
     shared
         .db
-        .record_events(&[crate::secdb::NewEvent {
-            ts: later,
-            ip: ip.into(),
-            event_type: crate::constants::EVENT_SCANNER_DECISIVE.into(),
-            source: "test".into(),
-            ..Default::default()
-        }])
+        .record_events(&[
+            finding(later, crate::constants::EVENT_SCANNER_PATH, "wordpress"),
+            finding(later, crate::constants::EVENT_SCANNER_PATH, "config"),
+        ])
         .unwrap();
     let rep = e.reputation(ip, later, None, None).unwrap();
+    assert!(!rep.decisive);
     assert!(rep.blockers.is_empty(), "{:?}", rep.blockers);
     assert!(rep.would_ban);
+}
+
+// The older policy: a sign-in spares an address minor findings for good.
+#[test]
+fn older_policy_spares_a_signed_in_address_minor_findings_for_good() {
+    let shared = test_shared();
+    let ip = "198.51.100.31";
+    let now = utc_now();
+    shared
+        .db
+        .record_authenticated(&[ip.to_string()], now - 30 * 86_400)
+        .unwrap();
+    let verdict = crate::scoring::Verdict {
+        excluded: false,
+        reason: String::new(),
+        source: String::new(),
+    };
+    shared.db.observe_ip(ip, now, &verdict).unwrap();
+    let finding = |event_type: &str, category: &str| crate::secdb::NewEvent {
+        ts: now,
+        ip: ip.into(),
+        event_type: event_type.into(),
+        category: category.into(),
+        source: "test".into(),
+        ..Default::default()
+    };
+    shared
+        .db
+        .record_events(&[
+            finding(crate::constants::EVENT_SCANNER_PATH, "wordpress"),
+            finding(crate::constants::EVENT_SCANNER_PATH, "config"),
+        ])
+        .unwrap();
+    let mut e = shared.engine();
+    e.sink.ban_policy = crate::haconfig::BAN_POLICY_LEGACY;
+    let rep = e.reputation(ip, now, None, None).unwrap();
+    assert!(!rep.would_ban);
+    assert!(rep.blockers.iter().any(|b| b == "has authenticated before"));
 }
 
 // The ladder, played out: after every ban the address comes back `gap`

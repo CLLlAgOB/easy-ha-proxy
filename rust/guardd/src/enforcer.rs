@@ -235,7 +235,7 @@ impl Enforcer {
                 continue;
             };
             if (*code == ADAPTIVE_PAGE_CODE && check.page_passes)
-                || (check.signed_in_passes && signed_in.contains(host))
+                || (check.signed_in_passes && *code != MANUAL_BAN_CODE && signed_in.contains(host))
             {
                 continue;
             }
@@ -576,6 +576,72 @@ mod tests {
                 "show sess",
                 "shutdown session 0x1a"
             ]
+        );
+    }
+
+    // On a frontend that lets signed-in addresses through, only a ban placed
+    // by hand closes a signed-in address's session.
+    #[test]
+    fn a_manual_ban_closes_a_signed_in_session_an_automatic_one_does_not() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("guardd-cut50-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("admin.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..4 {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 256];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                if let Some(ip) = cmd.strip_prefix("show table tbl_ip_auth key ") {
+                    let _ = s.write_all(
+                        format!(
+                            "# table: tbl_ip_auth, type: ip, size:1024, used:1\n\
+                             0x55: key={ip} use=0 exp=3600000 gpc0=1\n"
+                        )
+                        .as_bytes(),
+                    );
+                } else if cmd == "show sess" {
+                    let _ = s.write_all(
+                        b"0x1a: proto=tcpv4 src=198.51.100.9:40000 fe=fe_tcp_rdp be=be_tcp_rdp srv=s1 ts=00\n\
+                          0x1c: proto=tcpv4 src=198.51.100.10:40002 fe=fe_tcp_rdp be=be_tcp_rdp srv=s1 ts=00\n",
+                    );
+                }
+                asked.push(cmd);
+            }
+            asked
+        });
+        let config = GuardConfig {
+            haproxy_socket: sock.to_string_lossy().into_owned(),
+            ..GuardConfig::default()
+        };
+        let enforcer = Enforcer::new(&config, Some("enforce"));
+        let frontends: BTreeMap<String, crate::haconfig::TcpBanCheck> = [(
+            "fe_tcp_rdp".to_string(),
+            crate::haconfig::TcpBanCheck {
+                page_passes: false,
+                signed_in_passes: true,
+            },
+        )]
+        .into();
+        let targets: HashMap<String, i64> = [
+            ("198.51.100.9".to_string(), 40),
+            ("198.51.100.10".to_string(), MANUAL_BAN_CODE),
+        ]
+        .into();
+        let cut = enforcer.cut_sessions(&targets, &frontends);
+        let asked = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cut, 1);
+        assert_eq!(
+            asked.last().map(String::as_str),
+            Some("shutdown session 0x1c")
         );
     }
 }
