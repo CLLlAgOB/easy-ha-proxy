@@ -47,8 +47,9 @@
         <span><strong>Any address signed in on the access page</strong><span class="muted">Visitors sign in once on the access page; after that the site opens from their address without asking.</span></span>
       </label>
       {% endif %}
-      <label class="simple-choice-option{% if not authelia_ready %} simple-choice-option--disabled{% endif %}">
-        <input type="radio" name="access" value="signin"{% if site.access == 'signin' %} checked{% endif %}{% if not authelia_ready %} disabled{% endif %}>
+      {% set signin_off = not authelia_ready or (not signin_covered and site.access != 'signin') %}
+      <label class="simple-choice-option{% if signin_off %} simple-choice-option--disabled{% endif %}">
+        <input type="radio" name="access" value="signin"{% if site.access == 'signin' %} checked{% endif %}{% if signin_off %} disabled{% endif %}>
         <span><strong>Only after sign-in</strong></span>
       </label>
     </div>
@@ -56,6 +57,15 @@
       <input type="checkbox" id="ss-two-factor"{% if site.two_factor %} checked{% endif %}>
       <span>Also ask for a second factor: a code from an app or a security key</span>
     </label>
+    {% if authelia_ready and not signin_covered %}
+    {% if site.access == 'signin' %}
+    <p class="notice-warning simple-access-note">This site asks for sign-in, but sign-in does not reach its address, so nobody can sign in to open it. Choose the access page for it instead.</p>
+    {% elif site.access != 'gate' and access_page_ready %}
+    <p class="muted simple-access-note">Sign-in is not offered for this site: it works only for sites under the gateway's sign-in domains. Choose the access page for this site, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page.</p>
+    {% elif site.access != 'gate' %}
+    <p class="muted simple-access-note">Sign-in is not offered for this site: it works only for sites under the gateway's sign-in domains. Set up the access page and put this site behind it, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page.</p>
+    {% endif %}
+    {% endif %}
     {% if site.access == 'gate' and not access_page_ready %}
     <p class="notice-warning simple-access-note"><span>There is no working access page now, so nobody can sign in to open this site.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
     {% elif not access_page_ready %}

@@ -445,7 +445,39 @@ func (deps *Deps) RemoveSiteLoginRule(op *Op, names []string) string {
 // name it cannot check; "" when the save may go ahead. A site already in that
 // state with the same names may still be saved (an unrelated edit must not
 // be held hostage by it); the editor and the site list say what is wrong.
-const loginUncoveredError = "Authelia cannot protect this site: its sign-in covers only the domains in the Authelia settings, and at least one of the site's names is outside them. Turn Authelia off for this site, or serve it under a domain Authelia covers."
+const loginUncoveredError = "Authelia cannot protect this site: its sign-in covers only the domains in the Authelia settings, and at least one of the site's names is outside them. Use zero trust for this site instead (visitors sign in once on the access page), or add the site's domain as an extra sign-in domain in the Authelia settings."
+
+// simpleLoginUncovered is the same refusal in the simple pages' words.
+const simpleLoginUncovered = "Sign-in does not reach this address: it works only for sites under the gateway's sign-in domains. Choose the access page for this site, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page."
+
+// gateUncoveredError: an access page is an Authelia sign-in page itself, so
+// its own address must lie under a sign-in domain or nobody can sign in on
+// it. The sites it opens may be under any domain: zero trust lets in the
+// visitor's address, not a cookie.
+const gateUncoveredError = "The access page must be under one of the sign-in domains, or nobody can sign in on it. Choose an address under a sign-in domain, or add its domain as an extra sign-in domain in the Authelia settings first."
+
+// simpleGateUncovered is the same refusal in the simple pages' words.
+const simpleGateUncovered = "The access page must be under one of the sign-in domains, or nobody can sign in on it. Choose an address under a sign-in domain, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page."
+
+// gateRefusal says why domain cannot serve an access page; "" when it can
+// or when the sign-in domains are not known (configd decides then).
+func (deps *Deps) gateRefusal(domain string) string {
+	cookies, known := deps.AutheliaCookieDomains()
+	if !known || hostCovered(domain, cookies) {
+		return ""
+	}
+	return gateUncoveredError
+}
+
+// signInDomainsForPage are the sign-in domains a page checks typed addresses
+// against; nil when they are not known, and the page then checks nothing.
+func (deps *Deps) signInDomainsForPage() []string {
+	cookies, known := deps.AutheliaCookieDomains()
+	if !known {
+		return nil
+	}
+	return cookies
+}
 
 func (deps *Deps) loginRefusal(before, after *pycompat.Map) string {
 	if !siteLoginApplies(after) {

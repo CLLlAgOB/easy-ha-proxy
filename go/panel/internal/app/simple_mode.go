@@ -475,6 +475,17 @@ func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
 	return simpleSiteView(raw, eff, deps.readSimpleBackendState(), deps.clients.CertdStatusForDomains([]string{domain}), login), nil
 }
 
+// simpleSignInCovered says whether sign-in can protect the site: every name
+// it answers to lies under a sign-in domain. True when that is not known.
+func (deps *Deps) simpleSignInCovered(name string) bool {
+	_, _, eff, err := deps.sitesService().SiteRawAndEffective(name)
+	if err != nil || eff == nil {
+		return true
+	}
+	cookies, known := deps.AutheliaCookieDomains()
+	return !known || len(UncoveredNames(siteLoginNames(eff), cookies)) == 0
+}
+
 // ---- checks before publishing ----
 
 // ---- changes ----
@@ -612,12 +623,21 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 	if req.BackendSet != "" {
 		extra.Set(backendsets.PresetField, req.BackendSet)
 	}
+	if req.Access != "signin" {
+		// "Everyone" and the access page mean no sign-in, as they do when a
+		// site is changed: site defaults that turn Authelia on do not get
+		// to put it back (where it may not even reach the address).
+		probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain)
+		if eff, err := deps.EffectiveSiteSettings(probe); err == nil && siteLoginApplies(eff) {
+			extra.Set("authelia_enabled", false)
+		}
+	}
 	if req.Access == "signin" {
 		extra.Set("authelia_enabled", true)
 		probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain, "authelia_enabled", true)
 		if eff, err := deps.EffectiveSiteSettings(probe); err == nil {
 			if refusal := deps.loginRefusal(nil, eff); refusal != "" {
-				return false, refusal, ""
+				return false, simpleLoginUncovered, ""
 			}
 		}
 	}
@@ -748,7 +768,7 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 			return e
 		}
 		if refusal := deps.loginRefusal(before, after); refusal != "" {
-			msg = refusal
+			msg = simpleLoginUncovered
 			return nil
 		}
 		ok, msg = deps.sitesService().SaveSiteRawLocked(op, name, site)

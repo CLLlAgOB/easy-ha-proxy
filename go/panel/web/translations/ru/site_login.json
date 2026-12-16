@@ -4,7 +4,7 @@
     "label": "Русский"
   },
   "messages": {
-    "Authelia cannot protect this site: its sign-in covers only the domains below, and some of the site's names are outside them. Keep Authelia off for this site, or serve it under one of these domains.": "Authelia не может защитить этот сайт: её вход действует только для доменов ниже, а часть имён сайта вне их. Оставьте Authelia выключенной для этого сайта или разместите его под одним из этих доменов.",
+    "Authelia cannot protect this site: its sign-in covers only the domains below, and some of the site's names are outside them.": "Authelia не может защитить этот сайт: её вход действует только для доменов ниже, а часть имён сайта вне их.",
     "Sign-in through Authelia": "Вход через Authelia",
     "One factor: a password": "Один фактор: пароль",
     "Two factors: a password and a second factor": "Два фактора: пароль и второй фактор",
@@ -27,11 +27,12 @@
     "The site's Authelia access rule was removed; Authelia was restarted to load the change.": "Правило доступа Authelia для сайта удалено; Authelia перезапущена, чтобы загрузить изменение.",
     "The site's Authelia access rule is managed on the Authelia access rules page and was left as it is.": "Правило доступа Authelia для сайта настраивается на странице правил доступа Authelia и оставлено без изменений.",
     "The site's Authelia access rule was saved, but Authelia could not be restarted to load it; restart it on the Authelia settings page.": "Правило доступа Authelia для сайта сохранено, но Authelia не удалось перезапустить, чтобы его загрузить; перезапустите её на странице настроек Authelia.",
-    "Authelia cannot protect this site: its sign-in covers only the domains in the Authelia settings, and at least one of the site's names is outside them. Turn Authelia off for this site, or serve it under a domain Authelia covers.": "Authelia не может защитить этот сайт: её вход действует только для доменов из настроек Authelia, а хотя бы одно имя сайта вне их. Выключите Authelia для этого сайта или разместите его под доменом, который Authelia охватывает.",
+    "Authelia cannot protect this site: its sign-in covers only the domains in the Authelia settings, and at least one of the site's names is outside them. Use zero trust for this site instead (visitors sign in once on the access page), or add the site's domain as an extra sign-in domain in the Authelia settings.": "Authelia не может защитить этот сайт: её вход действует только для доменов из настроек Authelia, а хотя бы одно имя сайта вне их. Используйте для этого сайта zero trust (посетители один раз входят на странице доступа) или добавьте домен сайта как дополнительный домен входа в настройках Authelia.",
     "The Authelia sign-in level must be one_factor or two_factor": "Уровень входа Authelia должен быть one_factor или two_factor",
     "Authelia groups must be a list of names": "Группы Authelia должны быть списком имён",
     "An Authelia group name cannot contain spaces, commas or colons and is at most 128 characters long": "Имя группы Authelia не может содержать пробелы, запятые и двоеточия и не длиннее 128 символов",
     "At most 50 Authelia groups can be named for a site": "Для сайта можно указать не больше 50 групп Authelia",
-    "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable.": "Правило доступа Authelia для сайта изменить не удалось: служба правил Authelia недоступна."
+    "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable.": "Правило доступа Authelia для сайта изменить не удалось: служба правил Authelia недоступна.",
+    "Use zero trust for this site instead: visitors sign in once on the access page, and the site then opens from their address. Or add the site's domain as an extra sign-in domain in the Authelia settings.": "Используйте для этого сайта zero trust: посетители один раз входят на странице доступа, и затем сайт открывается с их адреса. Или добавьте домен сайта как дополнительный домен входа в настройках Authelia."
   }
 }

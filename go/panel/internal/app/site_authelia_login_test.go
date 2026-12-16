@@ -282,6 +282,24 @@ func TestAutheliaCannotBeTurnedOnForANameItCannotCheck(t *testing.T) {
 	}
 }
 
+func TestAnAccessPageMustBeUnderASignInDomain(t *testing.T) {
+	newLoginFixture(t, adminRules, "example.test", "example.org")
+	if got := testDeps.gateRefusal("access.example.org"); got != "" {
+		t.Fatalf("a covered address was refused: %q", got)
+	}
+	if got := testDeps.gateRefusal("access.other.test"); got != gateUncoveredError {
+		t.Fatalf("refusal %q", got)
+	}
+	if got := strings.Join(testDeps.signInDomainsForPage(), " "); got != "example.test example.org" {
+		t.Fatalf("domains for the page: %q", got)
+	}
+	// configd cannot say: the pages check nothing and nothing is refused.
+	newLoginFixture(t, adminRules)
+	if testDeps.gateRefusal("access.other.test") != "" || testDeps.signInDomainsForPage() != nil {
+		t.Fatal("refused without knowing the sign-in domains")
+	}
+}
+
 func TestTheSiteListMarksSitesNobodyCanEnter(t *testing.T) {
 	newLoginFixture(t, adminRules+"- {domain: ok.example.test, policy: one_factor}\n", "example.test")
 	items := []any{

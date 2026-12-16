@@ -91,6 +91,7 @@ func (a *App) registerSimpleMode() {
 			"certificate_source": a.Deps.siteDiagnostics().CertificateSource(),
 			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
 			"access_page_ready":  a.Deps.simpleAccessPageReady(),
+			"signin_domains":     a.Deps.signInDomainsForPage(),
 		}, nil
 	}))
 
@@ -100,7 +101,8 @@ func (a *App) registerSimpleMode() {
 			return nil, err
 		}
 		return map[string]any{"site": site, "authelia_ready": a.Deps.simpleAutheliaReady() == "",
-			"access_page_ready": a.Deps.simpleAccessPageReady()}, nil
+			"access_page_ready": a.Deps.simpleAccessPageReady(),
+			"signin_covered":    a.Deps.simpleSignInCovered(c.Args["name"])}, nil
 	}))
 
 	// ---- JSON ----

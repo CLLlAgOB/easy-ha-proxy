@@ -58,6 +58,7 @@
     "Authelia refused the change, so nothing was saved:": "Authelia отклонила изменение, поэтому ничего не сохранено:",
     "The sign-in domain list could not be saved, so Authelia was put back as it was:": "Не удалось сохранить список доменов входа, поэтому Authelia возвращена в прежнее состояние:",
     "The portal uses an external certificate: upload it on the certificates page.": "Портал использует внешний сертификат: загрузите его на странице сертификатов.",
-    "This name is the Authelia sign-in portal of an extra sign-in domain, so no site can use it.": "Это имя — портал входа Authelia для дополнительного домена входа, поэтому сайт не может его использовать."
+    "This name is the Authelia sign-in portal of an extra sign-in domain, so no site can use it.": "Это имя — портал входа Authelia для дополнительного домена входа, поэтому сайт не может его использовать.",
+    "The access page must be under one of the sign-in domains, or nobody can sign in on it. Choose an address under a sign-in domain, or add its domain as an extra sign-in domain in the Authelia settings first.": "Страница доступа должна быть под одним из доменов входа, иначе на ней никто не сможет войти. Выберите адрес под доменом входа или сначала добавьте его домен как дополнительный домен входа в настройках Authelia."
   }
 }

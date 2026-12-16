@@ -9,7 +9,8 @@
 <form class="simple-wizard" id="simple-publish" novalidate
       data-certificate-source="{{ certificate_source }}"
       data-sites-url="{{ url_for('simple.sites') }}"
-      data-site-url="{{ url_for('simple.site', name='__name__') }}">
+      data-site-url="{{ url_for('simple.site', name='__name__') }}"{% if signin_domains %}
+      data-signin-domains="{{ signin_domains | join(' ') }}"{% endif %}>
 
   <section class="card simple-step" aria-labelledby="sp-step1">
     <h2 id="sp-step1"><span class="simple-step-no" aria-hidden="true">1</span> Site address</h2>
@@ -49,6 +50,17 @@
       <input type="checkbox" id="sp-two-factor">
       <span>Also ask for a second factor: a code from an app or a security key</span>
     </label>
+    {% if signin_domains %}
+    <div class="notice-warning simple-access-note" id="sp-signin-outside" hidden>
+      <p>Sign-in works only for sites under these domains, and this address is outside them:</p>
+      <p class="mono" translate="no" data-i18n-skip>{{ signin_domains | join(", ") }}</p>
+      {% if access_page_ready %}
+      <p>Choose the access page for this site, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page.</p>
+      {% else %}
+      <p>Set up the access page and put this site behind it, or add its domain as a sign-in domain in the advanced mode, on the Authelia settings page.</p>
+      {% endif %}
+    </div>
+    {% endif %}
     {% if not access_page_ready %}
     <p class="muted simple-access-note"><span>An access page lets you open a site only to addresses that signed in on it once.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
     {% endif %}

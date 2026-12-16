@@ -837,6 +837,54 @@ delete site.geo_countries;
       sync();
     })();
 
+    // Authelia reaches only names under its sign-in domains (the session
+    // cookie domains), so "Enabled" -- and "Default" where the default is on
+    // -- is offered only while every name of the site lies under one of them.
+    // A site saved with Authelia on keeps the choice; the server refuses a
+    // change of names that leaves them outside.
+    (function () {
+      var sel = document.getElementById("authelia_enabled");
+      var warn = document.getElementById("authelia-uncovered");
+      var list = sel ? sel.getAttribute("data-signin-domains") : "";
+      if (!sel || !warn || !list) return;
+      var domains = list.split(" ").filter(function (d) { return d !== ""; });
+      var enabled = sel.querySelector('option[value="true"]');
+      var byDefault = sel.getAttribute("data-eff-default") === "true" ? sel.querySelector('option[value=""]') : null;
+      var savedOn = effectiveSelectBool(sel, "false");
+      var domainEl = document.getElementById("field-domain");
+      var altEl = document.getElementById("field-alt-names");
+      function covered(host) {
+        var name = host.toLowerCase().replace(/^\.+|\.+$/g, "").replace(/^\*\./, "");
+        return domains.some(function (d) { return name === d || name.slice(-(d.length + 1)) === "." + d; });
+      }
+      function sync() {
+        var names = [domainEl ? domainEl.value : ""].concat((altEl ? altEl.value : "").split(/[\s,]+/));
+        var outside = names.some(function (n) {
+          n = n.trim();
+          return n !== "" && n.indexOf(".") !== -1 && !covered(n);
+        });
+        warn.hidden = !outside;
+        // A site already on keeps its choice; an option the page disabled
+        // comes back once the names are covered.
+        if (savedOn) {
+          if (!outside) {
+            if (enabled) enabled.disabled = false;
+            if (byDefault) byDefault.disabled = false;
+          }
+          return;
+        }
+        if (enabled) enabled.disabled = outside;
+        if (byDefault) byDefault.disabled = outside;
+        if (outside && effectiveSelectBool(sel, "false")) {
+          sel.value = "false";
+          sel.dispatchEvent(new Event("change"));
+        }
+      }
+      if (domainEl) domainEl.addEventListener("input", sync);
+      if (altEl) altEl.addEventListener("input", sync);
+      sync();
+    })();
+
     // ------------------------------------------------------------------
     // Form submit: validation + POST /haproxy/sites/save
     // ------------------------------------------------------------------

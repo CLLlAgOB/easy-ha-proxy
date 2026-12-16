@@ -7,6 +7,7 @@ import (
 	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/internal/validation"
 	"fmt"
 	"log"
 	"net/http"
@@ -99,6 +100,15 @@ func (a *App) registerSitesPage() {
 						errMsg = "Port must be a number"
 					} else if p < 1 || p > 65535 {
 						errMsg = "Port must be between 1 and 65535"
+					}
+				}
+				// An access page needs its address under a sign-in domain.
+				// A proxy site is left to the site defaults even where its
+				// sign-in cannot reach: it then refuses every visitor until
+				// the editor, which warns about it, turns on zero trust.
+				if valid, err := validation.ValidateDomain(domain, "domain", false); errMsg == nil && err == nil && isGate {
+					if refusal := a.Deps.gateRefusal(valid); refusal != "" {
+						errMsg = refusal
 					}
 				}
 				if errMsg == nil {

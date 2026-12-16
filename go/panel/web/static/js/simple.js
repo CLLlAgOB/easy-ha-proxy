@@ -414,6 +414,35 @@
     update();
   }
 
+  // Sign-in reaches only names under the sign-in domains (the session cookie
+  // domains), so it is offered for the typed address only when it lies under
+  // one of them. The server refuses the rest anyway; this says it early.
+  function signInCovers(domains, host) {
+    const name = host.trim().toLowerCase().replace(/^\.+|\.+$/g, "").replace(/^\*\./, "");
+    return domains.some((d) => name === d || name.endsWith("." + d));
+  }
+
+  function wireSignInCoverage(form, input, note) {
+    const domains = (form.dataset.signinDomains || "").split(" ").filter(Boolean);
+    const radio = form.querySelector('input[name="access"][value="signin"]');
+    if (!domains.length || !radio || radio.disabled) return;
+    const option = radio.closest(".simple-choice-option");
+    const update = () => {
+      const value = input.value.trim();
+      const outside = value.includes(".") && !signInCovers(domains, value);
+      radio.disabled = outside;
+      if (option) option.classList.toggle("simple-choice-option--disabled", outside);
+      if (outside && radio.checked) {
+        // Nothing else is chosen in its place: the publish asks for a choice.
+        radio.checked = false;
+        radio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      if (note) note.hidden = !outside;
+    };
+    input.addEventListener("input", update);
+    update();
+  }
+
   function accessValue(form) {
     const chosen = form.querySelector('input[name="access"]:checked');
     return chosen ? chosen.value : "";
@@ -496,6 +525,7 @@
     domain.addEventListener("input", debounce(checkDNS, 600));
     const backend = wireBackend("sp");
     wireAccess(form, "sp");
+    wireSignInCoverage(form, domain, document.getElementById("sp-signin-outside"));
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -507,6 +537,7 @@
         two_factor: document.getElementById("sp-two-factor").checked,
       };
       if (!body.domain) return show(error, t("Enter the site address, for example blog.example.com."));
+      if (!body.access) return show(error, t("Choose who may open the site."));
       if (!body.host && !body.servers_preset) return show(error, t("Enter the address of the server the site runs on: an IP address or a host name."));
       if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) {
         return show(error, t("The port must be a number from 1 to 65535."));

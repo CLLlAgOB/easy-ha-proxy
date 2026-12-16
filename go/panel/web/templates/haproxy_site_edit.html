@@ -599,23 +599,26 @@
                     </select>
 
                     <label class="u-mt-2 form-label" for="authelia_enabled" >authelia_enabled</label>
+                    {% set login = site_login %}
                     <select name="authelia_enabled" id="authelia_enabled" class="form-input"
-                        data-eff-default="{{ 'true' if site_defaults.authelia_enabled|default(false) else 'false' }}">
-                        <option value="" {% if raw_authelia is none %}selected{% endif %}>
+                        data-eff-default="{{ 'true' if site_defaults.authelia_enabled|default(false) else 'false' }}"{% if login.cookie_domains %}
+                        data-signin-domains="{{ login.cookie_domains | join(' ') }}"{% endif %}>
+                        <option value="" {% if raw_authelia is none %}selected{% elif login.uncovered and site_defaults.authelia_enabled|default(false) %}disabled{% endif %}>
                             Default ({{ eff.authelia_enabled|default(site_defaults.authelia_enabled|default(false))
                             }})
                         </option>
-                        <option value="true" {% if raw_authelia is sameas true %}selected{% endif %}>Enabled</option>
+                        <option value="true" {% if raw_authelia is sameas true %}selected{% elif login.uncovered %}disabled{% endif %}>Enabled</option>
                         <option value="false" {% if raw_authelia is sameas false %}selected{% endif %}>Disabled
                         </option>
                     </select>
 
-                    {% set login = site_login %}
                     <div id="authelia-login-block" data-editable="{{ 'true' if login.editable else 'false' }}">
-                        {% if login.uncovered %}
-                        <div class="alert alert-warning u-mt-2">
-                            <p>Authelia cannot protect this site: its sign-in covers only the domains below, and some of the site's names are outside them. Keep Authelia off for this site, or serve it under one of these domains.</p>
+                        {% if login.cookie_domains %}
+                        <div class="alert alert-warning u-mt-2" id="authelia-uncovered"{% if not login.uncovered %} hidden{% endif %}>
+                            <p>Authelia cannot protect this site: its sign-in covers only the domains below, and some of the site's names are outside them.</p>
                             <p class="mono" translate="no">{{ login.cookie_domains | join(", ") }}</p>
+                            <p>Use zero trust for this site instead: visitors sign in once on the access page, and the site then opens from their address. Or add the site's domain as an extra sign-in domain in the Authelia settings.</p>
+                            <p><a href="{{ url_for('authelia_settings.edit_settings') }}#sign-in-domains">Extra sign-in domains</a></p>
                         </div>
                         {% endif %}
                         <div id="authelia-login-fields">

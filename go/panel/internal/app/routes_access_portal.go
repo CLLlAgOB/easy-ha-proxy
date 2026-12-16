@@ -179,6 +179,8 @@ func (a *App) registerAccessPortal() {
 			domain, err := validation.ValidateDomain(c.FormStr("domain"), "domain", false)
 			if err != nil {
 				errMsg = err.Error()
+			} else if refusal := a.Deps.gateRefusal(domain); refusal != "" {
+				errMsg = refusal
 			} else {
 				ok, message := a.Deps.sitesService().AddSiteMinimal(c.op(), domain, domain, "", "", nil)
 				detail := "Service access site"
@@ -246,7 +248,18 @@ func (a *App) registerAccessPortal() {
 				revision = v
 			}
 			del := action == "delete"
-			ok, message, serr := a.Deps.sitesService().SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
+			save := func() (bool, string, error) {
+				// A new address must still lie under a sign-in domain.
+				// An address that is not valid is left to the save to report.
+				if nd, err := validation.ValidateDomain(c.FormStr("domain"), "domain", false); !del && err == nil &&
+					nd != strings.TrimRight(strings.ToLower(pycompat.OrStr(site.Value("domain"))), ".") {
+					if refusal := a.Deps.gateRefusal(nd); refusal != "" {
+						return false, refusal, nil
+					}
+				}
+				return a.Deps.sitesService().SaveAccessSiteIdentity(c.op(), name, c.FormStr("domain"), paused == "true", revision, del, backend, c.FormStr("disable_certificate") == "true")
+			}
+			ok, message, serr := save()
 			if serr != nil {
 				var stale *StaleEntry
 				if !errors.As(serr, &stale) {

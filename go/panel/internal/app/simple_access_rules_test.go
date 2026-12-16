@@ -170,6 +170,38 @@ func TestSimpleCreateKeepsTheGroupsOfARuleAlreadyThere(t *testing.T) {
 	}
 }
 
+func TestSimpleSignInIsRefusedOutsideTheSignInDomains(t *testing.T) {
+	simpleFixture(t, accessBaseYML, "sites: []\n")
+	f := newLoginFixture(t, groupRule, "example.test")
+	req, msg := parseSimpleSiteFixture(pycompat.NewMap("domain", "abc.other.test", "host", "192.0.2.1", "port", int64(80),
+		"access", "signin"), true)
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), req); ok || msg != simpleLoginUncovered {
+		t.Fatalf("a site outside the sign-in domains cannot ask for sign-in: %v %q", ok, msg)
+	}
+	if _, raw, _, _ := testDeps.sitesService().SiteRawAndEffective("abc.other.test"); raw != nil || len(f.saved) != 0 {
+		t.Fatalf("nothing is written: %v %v", raw, f.saved)
+	}
+	req.Access = "everyone"
+	if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), req); !ok {
+		t.Fatal(msg)
+	}
+	if testDeps.simpleSignInCovered("abc.other.test") {
+		t.Fatal("the site page must not offer sign-in for it")
+	}
+	_, raw, _, _ := testDeps.sitesService().SiteRawAndEffective("abc.other.test")
+	upd, _ := parseSimpleSiteFixture(pycompat.NewMap("access", "signin"), false)
+	ok, msg, _, _, err := testDeps.simpleUpdateSite(testDeps.NewOp(), "abc.other.test", upd, haproxy.EntryRevision(raw))
+	if err != nil || ok || msg != simpleLoginUncovered {
+		t.Fatalf("nor can it be switched to sign-in later: %v %q %v", ok, msg, err)
+	}
+	if testDeps.simpleSignInCovered("app.example.test") != true {
+		t.Fatal("an unknown site does not hide the choice")
+	}
+}
+
 func TestSimpleRequestAccessDefaults(t *testing.T) {
 	server := func(extra ...any) *pycompat.Map {
 		return pycompat.NewMap(append([]any{"domain", "app.example.test", "host", "192.0.2.1", "port", int64(80)}, extra...)...)

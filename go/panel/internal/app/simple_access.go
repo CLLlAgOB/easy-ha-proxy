@@ -54,6 +54,7 @@ func (a *App) registerSimpleAccess() {
 			"authelia_ready":     a.Deps.simpleAutheliaReady() == "",
 			"certificate_source": a.Deps.siteDiagnostics().CertificateSource(),
 			"page_suggestion":    suggestion,
+			"signin_domains":     a.Deps.signInDomainsForPage(),
 		}
 		if _, sites, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil {
 			pages := []map[string]any{}
@@ -90,6 +91,9 @@ func (a *App) registerSimpleAccess() {
 		}
 		if msg := a.Deps.simpleAutheliaReady(); msg != "" {
 			return c.apiJSON(400, api.Error{Error: msg})
+		}
+		if a.Deps.gateRefusal(domain) != "" {
+			return c.apiJSON(400, api.Error{Error: simpleGateUncovered})
 		}
 		if _, sites, err := a.Deps.sitesService().SitesAndDefaultsForUI(); err == nil && len(simpleAccessPages(sites)) > 0 {
 			return c.apiJSON(400, api.Error{Error: "The gateway already has an access page."})

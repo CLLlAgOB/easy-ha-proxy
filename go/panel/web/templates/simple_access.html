@@ -116,6 +116,10 @@
     </div>
     <div class="simple-check" id="sa-page-dns" hidden role="status"></div>
     <p class="muted">The address must point to this gateway, like the address of a site. The gateway gets a certificate for it and puts it into effect.</p>
+    {% if signin_domains %}
+    <p class="muted"><span>The access page is a sign-in page itself, so its address must be under one of the sign-in domains:</span> <span class="mono" translate="no" data-i18n-skip>{{ signin_domains | join(", ") }}</span></p>
+    <p class="muted">The sites behind it may be under any domain.</p>
+    {% endif %}
     <span class="simple-form-error error" id="sa-page-error" role="alert" hidden></span>
   </form>
   {% endif %}
