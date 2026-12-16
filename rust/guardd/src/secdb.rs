@@ -1000,40 +1000,12 @@ impl SecurityDatabase {
         )
     }
 
-    /// Times of the findings after `after`, oldest first (at most `limit`):
-    /// how an address came back after a ban ended. Own ban bookkeeping is
-    /// not a finding.
-    pub fn finding_times_after(&self, ip: &str, after: i64, limit: i64) -> DbResult<Vec<i64>> {
+    /// After `after` (the end of a ban): the longest quiet stretch, from
+    /// `after` through each finding to the next, and the newest finding.
+    /// None when there is none. Own ban bookkeeping is not a finding.
+    pub fn finding_gaps_after(&self, ip: &str, after: i64) -> DbResult<Option<(i64, i64)>> {
         let mut args = vec![
-            SqlValue::Text(ip.into()),
             SqlValue::Integer(after),
-            SqlValue::Text(EVENT_BAN_APPLIED.into()),
-            SqlValue::Text(EVENT_BAN_LIFTED.into()),
-            SqlValue::Text(EVENT_LEGACY_BAN.into()),
-        ];
-        args.extend(OWN_BAN_DETAILS.iter().map(|d| SqlValue::Text((*d).into())));
-        args.push(SqlValue::Integer(limit));
-        let conn = self.lock();
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT ts FROM security_events WHERE ip = ? AND ts > ? \
-                 AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?)) \
-                 ORDER BY ts LIMIT ?",
-            )
-            .map_err(e)?;
-        let out = stmt
-            .query_map(params_from_iter(args.iter()), |r| r.get::<_, i64>(0))
-            .map_err(e)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(e)?;
-        Ok(out)
-    }
-
-    /// Timestamp of the newest finding (excluding ban events) for `ip` strictly
-    /// after `after`, if any. Used to detect long silence even when an address
-    /// produced more than `STRIKE_GAPS_CHECKED` findings during an earlier burst.
-    pub fn newest_finding_after(&self, ip: &str, after: i64) -> DbResult<Option<i64>> {
-        let mut args: Vec<SqlValue> = vec![
             SqlValue::Text(ip.into()),
             SqlValue::Integer(after),
             SqlValue::Text(EVENT_BAN_APPLIED.into()),
@@ -1044,12 +1016,21 @@ impl SecurityDatabase {
         let conn = self.lock();
         let mut stmt = conn
             .prepare_cached(
-                "SELECT MAX(ts) FROM security_events WHERE ip = ? AND ts > ? \
-                 AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?))",
+                "SELECT MAX(gap), MAX(ts) FROM (\
+                 SELECT ts, ts - LAG(ts, 1, ?) OVER (ORDER BY ts) AS gap \
+                 FROM security_events WHERE ip = ? AND ts > ? \
+                 AND event_type NOT IN (?, ?) AND NOT (event_type = ? AND detail IN (?,?,?)))",
             )
             .map_err(e)?;
-        stmt.query_row(params_from_iter(args.iter()), |r| r.get::<_, Option<i64>>(0))
-            .map_err(e)
+        let row = stmt
+            .query_row(params_from_iter(args.iter()), |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
+            })
+            .map_err(e)?;
+        Ok(match row {
+            (Some(gap), Some(newest)) => Some((gap, newest)),
+            _ => None,
+        })
     }
 
     /// Applied bans, oldest first, with the length each was given
@@ -1164,6 +1145,37 @@ impl SecurityDatabase {
                     category: r.get(4)?,
                     detail: r.get(5)?,
                     handled: r.get::<_, i64>(6)? != 0,
+                })
+            })
+            .map_err(e)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(e)
+    }
+
+    /// Like events_for, but only events at or before `until`, newest first.
+    pub fn events_until(
+        &self,
+        ip: &str,
+        since: i64,
+        until: i64,
+        limit: i64,
+    ) -> DbResult<Vec<StoredEvent>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT ts, event_type, site, category, detail, handled \
+                 FROM security_events WHERE ip = ?1 AND ts >= ?2 AND ts <= ?3 \
+                 ORDER BY ts DESC, id DESC LIMIT ?4",
+            )
+            .map_err(e)?;
+        let rows = stmt
+            .query_map(params![ip, since, until, limit], |r| {
+                Ok(StoredEvent {
+                    ts: r.get(0)?,
+                    event_type: r.get(1)?,
+                    site: r.get(2)?,
+                    category: r.get(3)?,
+                    detail: r.get(4)?,
+                    handled: r.get::<_, i64>(5)? != 0,
                 })
             })
             .map_err(e)?;

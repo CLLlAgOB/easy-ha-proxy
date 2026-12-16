@@ -279,8 +279,17 @@ impl Drop for Alive {
     }
 }
 
+/// Left next to the socket while guardd idles on purpose (protection off,
+/// request log off): metricsd then expects no answer. It cannot tell that
+/// from guardd.json alone, since the panel's request-log switch lives in
+/// the database. Gone from the moment guardd starts again.
+fn idle_marker(socket: &str) -> std::path::PathBuf {
+    std::path::Path::new(socket).with_file_name("guardd-idle")
+}
+
 pub fn run(paths: Paths) -> ExitCode {
     install_signal_handlers();
+    let _ = std::fs::remove_file(idle_marker(&paths.socket));
     let shipped = load_shipped_signatures(&paths.signatures);
     let config = load_config(&paths.config);
     let alerts = AlertClient::from_env().map(Arc::new);
@@ -305,6 +314,9 @@ pub fn run(paths: Paths) -> ExitCode {
         // earlier run no longer applies.
         if let Some(a) = &alerts {
             a.clear(ENGINE_FAILING_RULE, "guardd", "Adaptive protection is off");
+        }
+        if let Err(e) = std::fs::write(idle_marker(&paths.socket), b"off\n") {
+            eprintln!("[WARNING] easy-ha-proxy-guardd: cannot leave the idle marker: {e}");
         }
         while !STOP.load(Ordering::SeqCst) {
             wait_with_pings(Instant::now() + Duration::from_secs(5));

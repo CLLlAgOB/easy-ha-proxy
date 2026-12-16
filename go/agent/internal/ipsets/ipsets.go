@@ -125,15 +125,6 @@ func tempNameWithSuffix(name, suffix string) string {
 	return name + suffix
 }
 
-func growTempName(name string) string {
-	suffix := fmt.Sprintf("_g%x", os.Getpid()&0xffff)
-	t := tempNameWithSuffix(name, suffix)
-	if t == name {
-		t = tempNameWithSuffix(name, "_grw1")
-	}
-	return t
-}
-
 // RestoreLines turns "ipset save" output for one set into restore lines for
 // another: only its "add" lines, renamed. The create line is left out, the
 // copy already exists with the new size.
@@ -149,8 +140,10 @@ func RestoreLines(saved, from, to string) []string {
 	return lines
 }
 
+// grow runs under Ensure's lock, so one fixed temporary name is safe, and a
+// copy left by a run killed halfway is destroyed by the next one.
 func grow(run Runner, s Spec) error {
-	tmp := growTempName(s.Name)
+	tmp := TempName(s.Name)
 	_, _ = run("ipset", "destroy", tmp)
 	if _, err := run(s.CreateArgs(tmp)...); err != nil {
 		return fmt.Errorf("create %s: %w", tmp, err)

@@ -640,7 +640,6 @@ impl Engine {
                 None,
             )? {
                 written += 1;
-                self.late_findings.remove(&ip);
             }
         }
         self.apply_promotions();
@@ -689,7 +688,6 @@ impl Engine {
                     Some(format!("{ip}|{event_type}|{name}")),
                 )? {
                     written += 1;
-                    self.late_findings.remove(ip);
                 }
             }
         }
@@ -882,25 +880,24 @@ impl Engine {
         let recorded = self.sink.events_recorded;
         let result =
             self.observe_unexcluded(request, now, event_now, stamp, sigs, &matches, &actions);
-        if self.sink.events_recorded > recorded {
-            if event_now < now {
-                if event_now > now - self.sink.policy.window_seconds {
-                    let at = self
-                        .late_findings
-                        .entry(request.client_ip.clone())
-                        .or_insert(event_now);
-                    *at = (*at).max(event_now);
-                    if self.late_findings.len() > LATE_FINDINGS_MAX {
-                        // The oldest tenth goes at once, not one per new address.
-                        let mut times: Vec<i64> = self.late_findings.values().copied().collect();
-                        let cut = times.len() / 10;
-                        times.select_nth_unstable(cut);
-                        let bound = times[cut];
-                        self.late_findings.retain(|_, t| *t > bound);
-                    }
-                }
-            } else {
-                self.late_findings.remove(&request.client_ip);
+        // A late finding is judged at its own time as well as now (see
+        // reputation_for_decision); a fresh one does not drop that stamp.
+        if self.sink.events_recorded > recorded
+            && event_now < now
+            && event_now > now - self.sink.policy.window_seconds
+        {
+            let at = self
+                .late_findings
+                .entry(request.client_ip.clone())
+                .or_insert(event_now);
+            *at = (*at).max(event_now);
+            if self.late_findings.len() > LATE_FINDINGS_MAX {
+                // The oldest tenth goes at once, not one per new address.
+                let mut times: Vec<i64> = self.late_findings.values().copied().collect();
+                let cut = times.len() / 10;
+                times.select_nth_unstable(cut);
+                let bound = times[cut];
+                self.late_findings.retain(|_, t| *t > bound);
             }
         }
         self.apply_promotions();

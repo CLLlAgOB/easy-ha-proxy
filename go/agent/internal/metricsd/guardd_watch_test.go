@@ -51,20 +51,26 @@ func TestGuarddProblem(t *testing.T) {
 func TestGuarddExpected(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "guardd.json")
-	if !guarddExpected(path) {
+	idle := filepath.Join(dir, "guardd-idle")
+	if !guarddExpected(path, idle) {
 		t.Error("a missing file is guardd's default, monitor")
 	}
+	// Protection off, no marker: guardd runs for a request log switched on
+	// in the panel (kept in its database, not in this file) and must answer.
 	_ = os.WriteFile(path, []byte(`{"mode": "off"}`), 0o600)
-	if guarddExpected(path) {
-		t.Error("mode off with request log off idles")
+	if !guarddExpected(path, idle) {
+		t.Error("mode off without the idle marker runs")
 	}
+	// guardd idles and says so, even with the file's request log on (the
+	// panel switched it off in the database).
+	_ = os.WriteFile(idle, []byte("off\n"), 0o600)
 	_ = os.WriteFile(path, []byte(`{"mode": "off", "request_log": {"enabled": true}}`), 0o600)
-	if !guarddExpected(path) {
-		t.Error("mode off with request log on runs")
+	if guarddExpected(path, idle) {
+		t.Error("an idling guardd is not expected to answer")
 	}
 	_ = os.WriteFile(path, []byte(`{"mode": "enforce"}`), 0o600)
-	if !guarddExpected(path) {
-		t.Error("enforce runs")
+	if !guarddExpected(path, idle) {
+		t.Error("enforce runs, whatever a stale marker says")
 	}
 }
 

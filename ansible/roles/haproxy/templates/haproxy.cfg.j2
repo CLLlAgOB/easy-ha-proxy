@@ -879,9 +879,9 @@ frontend fe_https
     acl rate_ban_{{ id }} src_http_req_rate(tbl_rate_{{ id }}) ge {{ max_req_rate }}
     .endif
 
-    http-request set-var(txn.ban_code)   int(30) if host_{{ id }} rate_ban_{{ id }} !{ var(txn.ban_code) -m int gt 0 } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    http-request set-var(txn.ban_code)   int(30) if host_{{ id }} rate_ban_{{ id }} !{ var(txn.ban_code) -m int gt 0 } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
-    http-request set-var(txn.ban_reason) str("RATE_LIMIT_SITE name={{ s.name }} max_req_rate={{ max_req_rate }}") if host_{{ id }} rate_ban_{{ id }} !{ var(txn.ban_reason) -m found } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+    http-request set-var(txn.ban_reason) str("RATE_LIMIT_SITE name={{ s.name }} max_req_rate={{ max_req_rate }}") if host_{{ id }} rate_ban_{{ id }} !{ var(txn.ban_reason) -m found } !ip_whitelist{% if authelia_enabled %} !ip_auth_ok{% endif %}{% if admin_ips_enabled %} !allowed_admin{% endif %}
 
 {% endif %}
     .if !version_atleast(2.8)

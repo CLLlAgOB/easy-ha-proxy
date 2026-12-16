@@ -902,10 +902,10 @@ fn a_served_decisive_finding_is_marked() {
     assert_eq!(shared.db.signature_paths_since("203.0.113.61", 0), 1);
 }
 
-// A fresh finding clears an earlier late_findings stamp so the two are not
-// added at full weight; scoring at a historical timestamp also ignores future events.
+// A late finding and a fresh one are not added at full weight: scoring at the
+// late time ignores what came after, and the fresh one keeps the late stamp.
 #[test]
-fn fresh_finding_clears_late_stamp_and_historical_scoring_ignores_future_events() {
+fn fresh_finding_keeps_late_stamp_and_historical_scoring_ignores_future_events() {
     let shared = test_shared();
     let sigs = SignatureEngine::builtin();
     let now = utc_now();
@@ -914,12 +914,12 @@ fn fresh_finding_clears_late_stamp_and_historical_scoring_ignores_future_events(
     let r1 = crate::parser::parse_access_line(&line_at(7, ip, "/wp-login.php", 404), &sigs)
         .expect("parse");
     let mut e = shared.engine();
-    e.observe_request(&r1, now, Some(old as f64), &sigs).unwrap();
+    e.observe_request(&r1, now, Some(old as f64), &sigs)
+        .unwrap();
     assert_eq!(e.judge_at(ip, now), old);
 
     // A fresh finding at `now` (different event type, e.g. from rate tables)
-    // must clear the stale late_findings stamp and must not be folded into
-    // historical scoring at `old`.
+    // must not be folded into historical scoring at `old`.
     shared
         .db
         .record_events(&[crate::secdb::NewEvent {
@@ -939,11 +939,107 @@ fn fresh_finding_clears_late_stamp_and_historical_scoring_ignores_future_events(
         "historical scoring at old must ignore future events"
     );
 
-    // And a fresh observe_request finding clears late_findings[ip].
+    // Neither time reaches the ban score: 35 then, about 41 now.
+    let (rep, at) = e.reputation_for_decision(ip, now, None, None).unwrap();
+    assert_eq!(at, old);
+    assert!(!rep.would_ban, "score {}", rep.score);
+
+    // A fresh observe_request finding keeps the late stamp until it is judged.
     let r2 = crate::parser::parse_access_line(&line_at(8, ip, "/cgi-bin/test", 404), &sigs)
         .expect("parse");
-    e.observe_request(&r2, now, Some(now as f64), &sigs).unwrap();
-    assert_eq!(e.judge_at(ip, now), now, "live finding clears late stamp");
+    e.observe_request(&r2, now, Some(now as f64), &sigs)
+        .unwrap();
+    assert_eq!(
+        e.judge_at(ip, now),
+        old,
+        "a live finding keeps the late stamp"
+    );
+    e.judged(ip, old);
+    assert_eq!(
+        e.judge_at(ip, now),
+        now,
+        "judged at its time, the stamp goes"
+    );
+}
+
+// A decisive probe read late still bans when a fresh finding for the same
+// address arrives before the decision: the fresh one used to drop the late
+// stamp, and the probe, judged on the wall clock, had faded below the score.
+#[test]
+fn a_late_probe_still_bans_after_a_fresh_finding() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let old = now - 20 * 60;
+    let ip = "203.0.113.74";
+    // Someone signed in from it this morning: only a decisive attack bans.
+    shared
+        .db
+        .record_authenticated(&[ip.to_string()], now - 3 * 3600)
+        .unwrap();
+    let req =
+        crate::parser::parse_access_line(&line_at(7, ip, "/.env", 404), &sigs).expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&req, now, Some(old as f64), &sigs)
+        .unwrap();
+    // A rate finding written now, as ingest_rate_tables would.
+    shared
+        .db
+        .record_events(&[crate::secdb::NewEvent {
+            ts: now,
+            ip: ip.into(),
+            event_type: EVENT_RATE_EXCEEDED.into(),
+            source: "stick-table".into(),
+            category: "".into(),
+            site: "app".into(),
+            detail: "http_req_rate=999 limit=60".into(),
+            handled: false,
+        }])
+        .unwrap();
+    assert_eq!(e.judge_at(ip, now), old);
+    // On the wall clock the faded probe is no longer decisive, so the
+    // sign-in spares the address however high the minor findings go.
+    let walled = e.reputation(ip, now, None, None).unwrap();
+    assert!(!walled.decisive && !walled.would_ban, "{walled:?}");
+    let (rep, at) = e.reputation_for_decision(ip, now, None, None).unwrap();
+    assert_eq!(at, old);
+    assert!(rep.decisive && rep.would_ban, "{rep:?}");
+}
+
+// A burst of more than 500 findings after a late probe does not push the
+// probe out of what its late scoring reads.
+#[test]
+fn a_late_probe_is_scored_past_a_burst_after_it() {
+    let shared = test_shared();
+    let sigs = SignatureEngine::builtin();
+    let now = utc_now();
+    let old = now - 20 * 60;
+    let ip = "203.0.113.75";
+    shared
+        .db
+        .record_authenticated(&[ip.to_string()], now - 3 * 3600)
+        .unwrap();
+    let req =
+        crate::parser::parse_access_line(&line_at(7, ip, "/.env", 404), &sigs).expect("parse");
+    let mut e = shared.engine();
+    e.observe_request(&req, now, Some(old as f64), &sigs)
+        .unwrap();
+    let burst: Vec<crate::secdb::NewEvent> = (0..600)
+        .map(|i| crate::secdb::NewEvent {
+            ts: old + 1 + i,
+            ip: ip.into(),
+            event_type: EVENT_RATE_EXCEEDED.into(),
+            source: "stick-table".into(),
+            category: "".into(),
+            site: "app".into(),
+            detail: format!("http_req_rate=99 limit=60 n={i}"),
+            handled: false,
+        })
+        .collect();
+    shared.db.record_events(&burst).unwrap();
+    let (rep, at) = e.reputation_for_decision(ip, now, None, None).unwrap();
+    assert_eq!(at, old);
+    assert!(rep.decisive && rep.would_ban, "{rep:?}");
 }
 
 // A late backlog line older than policy.window_seconds must not be judged at
@@ -955,8 +1051,8 @@ fn late_finding_older_than_window_is_not_judged_as_live() {
     let now = utc_now();
     let ancient = now - 26 * 3600;
     let ip = "203.0.113.72";
-    let req = crate::parser::parse_access_line(&line_at(7, ip, "/.env", 404), &sigs)
-        .expect("parse");
+    let req =
+        crate::parser::parse_access_line(&line_at(7, ip, "/.env", 404), &sigs).expect("parse");
     let mut e = shared.engine();
     e.observe_request(&req, now, Some(ancient as f64), &sigs)
         .unwrap();
@@ -994,7 +1090,10 @@ fn decisive_attack_still_outweighs_sign_in_after_seconds_of_decay() {
     let e = shared.engine();
     let rep = e.reputation(ip, now, None, None).unwrap();
     assert_eq!(rep.score, WOULD_BAN_SCORE);
-    assert!(rep.decisive, "10s decay must remain decisive while score is 60");
+    assert!(
+        rep.decisive,
+        "10s decay must remain decisive while score is 60"
+    );
     assert!(rep.would_ban, "blockers={:?}", rep.blockers);
 }
 
@@ -1036,14 +1135,14 @@ fn manual_ban_refuses_allow_listed_and_admin_exempt_addresses() {
     }
 }
 
-// Even when an IP generated more than STRIKE_GAPS_CHECKED findings in a burst
+// Even when an IP generated more than 2000 findings in a burst
 // after a ban, long silence after the last finding still resets strike_level.
 #[test]
 fn strike_level_resets_after_silence_even_past_finding_cap() {
     let shared = test_shared();
     let ip = "203.0.113.79";
     let ban_ts = 1_700_000_000i64;
-    let mut events = Vec::with_capacity((STRIKE_GAPS_CHECKED + 10) as usize);
+    let mut events = Vec::with_capacity(2010);
     events.push(crate::secdb::NewEvent {
         ts: ban_ts,
         ip: ip.into(),
@@ -1054,7 +1153,7 @@ fn strike_level_resets_after_silence_even_past_finding_cap() {
         detail: "seconds=300".into(),
         handled: false,
     });
-    for i in 0..(STRIKE_GAPS_CHECKED + 5) {
+    for i in 0..2005 {
         events.push(crate::secdb::NewEvent {
             ts: ban_ts + 400 + i,
             ip: ip.into(),
@@ -1068,7 +1167,7 @@ fn strike_level_resets_after_silence_even_past_finding_cap() {
     }
     shared.db.record_events(&events).unwrap();
     let e = shared.engine();
-    let last_finding = ban_ts + 400 + STRIKE_GAPS_CHECKED + 4;
+    let last_finding = ban_ts + 400 + 2004;
     assert_eq!(
         e.strike_level(ip, last_finding + 60).unwrap(),
         1,
@@ -1080,4 +1179,60 @@ fn strike_level_resets_after_silence_even_past_finding_cap() {
         0,
         "long silence past memory must reset strike level even when findings exceeded cap"
     );
+}
+
+// A quiet stretch after the first few thousand findings counts too: an
+// address that went silent after a long burst and came back starts over.
+#[test]
+fn strike_level_sees_a_gap_after_a_long_burst() {
+    let shared = test_shared();
+    let ip = "203.0.113.80";
+    let ban_ts = 1_700_000_000i64;
+    let finding = |ts: i64| crate::secdb::NewEvent {
+        ts,
+        ip: ip.into(),
+        event_type: EVENT_SCANNER_PATH.into(),
+        source: "access-log".into(),
+        category: "wordpress".into(),
+        site: "app.example".into(),
+        detail: "/wp-login.php".into(),
+        handled: false,
+    };
+    let mut events = vec![crate::secdb::NewEvent {
+        ts: ban_ts,
+        ip: ip.into(),
+        event_type: EVENT_BAN_APPLIED.into(),
+        source: "guardd".into(),
+        category: "".into(),
+        site: "".into(),
+        detail: "seconds=300".into(),
+        handled: false,
+    }];
+    events.extend((0..2500).map(|i| finding(ban_ts + 400 + i)));
+    let e = shared.engine();
+    let memory = e.strike_memory(1);
+    let back = ban_ts + 400 + 2499 + memory + 3600;
+    events.push(finding(back));
+    shared.db.record_events(&events).unwrap();
+    assert_eq!(
+        e.strike_level(ip, back + 60).unwrap(),
+        0,
+        "a silence longer than the memory after the burst starts the ladder over"
+    );
+    // Without the silence the step holds.
+    let ip2 = "203.0.113.81";
+    let mut busy: Vec<crate::secdb::NewEvent> = events
+        .iter()
+        .filter(|ev| ev.ts != back)
+        .map(|ev| crate::secdb::NewEvent {
+            ip: ip2.into(),
+            ..ev.clone()
+        })
+        .collect();
+    busy.push(crate::secdb::NewEvent {
+        ip: ip2.into(),
+        ..finding(ban_ts + 400 + 2600)
+    });
+    shared.db.record_events(&busy).unwrap();
+    assert_eq!(e.strike_level(ip2, ban_ts + 400 + 2660).unwrap(), 1);
 }

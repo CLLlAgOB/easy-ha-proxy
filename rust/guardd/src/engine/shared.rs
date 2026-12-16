@@ -562,8 +562,8 @@ impl Shared {
              -> EResult<()> {
                 let (prep, at) = {
                     let e = self.engine();
-                    let at = e.judge_at(ip, now);
-                    let row = e.reputation_judged(ip, now, at, Some(&policy), Some(scheduled))?;
+                    let (row, at) =
+                        e.reputation_for_decision(ip, now, Some(&policy), Some(scheduled))?;
                     (
                         e.prepare_row_decision(&row, now, scheduled, codes, standing)?,
                         at,
@@ -694,8 +694,8 @@ impl Shared {
             for (ip, generation) in urgent_batch {
                 let (prep, at) = {
                     let e = self.engine();
-                    let at = e.judge_at(&ip, now);
-                    let row = e.reputation_judged(&ip, now, at, Some(&policy), Some(&scheduled))?;
+                    let (row, at) =
+                        e.reputation_for_decision(&ip, now, Some(&policy), Some(&scheduled))?;
                     (
                         e.prepare_row_decision(&row, now, &scheduled, &codes, &standing)?,
                         at,
@@ -764,7 +764,13 @@ impl Shared {
             // Refresh the hold after waiting on `decisions` so a long wait
             // cannot expire the grace window before we touch HAProxy/DB.
             e.mark_touched_by_hand(&checked);
-            e.sink.exclusions.reload_files(true);
+            // A list edit seen here first still starts the sweep poll_cycle
+            // would have started; the forced read catches a same-second edit.
+            if e.sink.exclusions.reload_files(false) {
+                e.force_sweep();
+            } else {
+                e.sink.exclusions.reload_files(true);
+            }
             let _ = e.refresh_ban_policy(now);
             let exempt = e.sink.exclusions.ban_exempt_source(&checked);
             (
@@ -1194,7 +1200,6 @@ impl Shared {
                 sink,
                 detection,
                 db,
-                late_findings,
                 ..
             } = &mut *e;
             if let Err(err) = login_correlations.poll(now, &sink.exclusions, detection, db) {
@@ -1214,10 +1219,7 @@ impl Shared {
                     false,
                     Some(format!("{ip}|{EVENT_CREDENTIAL_SPRAY}")),
                 ) {
-                    Ok(true) => {
-                        late_findings.remove(&ip);
-                    }
-                    Ok(false) => {}
+                    Ok(_) => {}
                     Err(err) => problems.push(err),
                 }
             }

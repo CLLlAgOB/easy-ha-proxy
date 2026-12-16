@@ -32,9 +32,6 @@ pub const STRIKE_RETENTION_BASE_MULTIPLIER: i64 = 1;
 /// A ban is remembered at least this long after it ends: the 1 h step's own
 /// retention (2 h) let a scanner that returns daily start over each time.
 pub const STRIKE_MEMORY_MIN_SECONDS: i64 = 86400;
-/// Findings after a ban read to check the address never went quiet (a scanner
-/// writes many; the gaps that matter show long before this many).
-pub const STRIKE_GAPS_CHECKED: i64 = 2000;
 /// A tbl_ban entry of ours with less than this left (the table's expire runs
 /// from the last write) is written again while its ban still has longer to go.
 pub const BAN_ENTRY_RENEW_SECONDS: i64 = 3600;

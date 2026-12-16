@@ -55,6 +55,27 @@ impl Engine {
         self.touched_by_hand.insert(ip.to_string(), t);
     }
 
+    /// The reputation a ban decision goes by, and the time its late finding
+    /// was scored at (for judged). An address with a late finding is scored
+    /// both then, without what came after, and now: a backlog probe that had
+    /// faded by now still bans, and a finding that arrived meanwhile is not
+    /// lost while the late one waits (nor added at full weight to it).
+    pub(super) fn reputation_for_decision(
+        &self,
+        ip: &str,
+        now: i64,
+        policy: Option<&ScoringPolicy>,
+        scheduled: Option<&BTreeMap<String, i64>>,
+    ) -> Result<(Reputation, i64), String> {
+        let at = self.judge_at(ip, now);
+        let live = self.reputation_judged(ip, now, now, policy, scheduled)?;
+        if at >= now || live.would_ban {
+            return Ok((live, at));
+        }
+        let late = self.reputation_judged(ip, now, at, policy, scheduled)?;
+        Ok((if late.would_ban { late } else { live }, at))
+    }
+
     /// A decision was made for `ip` scoring it at `at`: its late finding is
     /// done with, unless a newer one came in meanwhile.
     pub(super) fn judged(&mut self, ip: &str, at: i64) {
@@ -89,12 +110,16 @@ impl Engine {
                 &owned_sched
             }
         };
-        let mut events = self
-            .db
-            .events_for(ip, score_at - policy.window_seconds, 500)?;
-        if score_at < now {
-            events.retain(|ev| ev.ts <= score_at);
-        }
+        // Scored in the past (a late finding): only what had happened by
+        // then, read up to that time, so a burst after it cannot push the
+        // late finding out of the newest 500.
+        let events = if score_at < now {
+            self.db
+                .events_until(ip, score_at - policy.window_seconds, score_at, 500)?
+        } else {
+            self.db
+                .events_for(ip, score_at - policy.window_seconds, 500)?
+        };
         let result = score_events(&events, score_at, policy);
         // An attack no ordinary visitor makes (a secrets or admin probe, an
         // injection, a spray of user names) that reaches the ban score on its
@@ -276,27 +301,16 @@ impl Engine {
         // ban kept the chain alive for as long as events are kept. A ban
         // still running (a page being escalated) is never silence.
         let memory = self.strike_memory(level);
-        let mut previous = ended;
-        let findings = self
-            .db
-            .finding_times_after(ip, ended, STRIKE_GAPS_CHECKED)?;
-        // More findings than were read: the gap to now is not known, and an
-        // address that busy has not gone quiet.
-        let capped = findings.len() as i64 >= STRIKE_GAPS_CHECKED;
-        for ts in findings {
-            if ts - previous > memory {
-                return Ok(0);
-            }
-            previous = previous.max(ts);
-        }
-        if capped {
-            if let Some(latest) = self.db.newest_finding_after(ip, ended)? {
-                if now - latest > memory {
+        // All of them, in SQL: reading the first few thousand left the gaps
+        // after them unseen, so a scanner's burst kept its step for good.
+        match self.db.finding_gaps_after(ip, ended)? {
+            Some((largest_gap, newest)) => {
+                if largest_gap > memory || now - newest.max(ended) > memory {
                     return Ok(0);
                 }
             }
-        } else if now - previous > memory {
-            return Ok(0);
+            None if now - ended > memory => return Ok(0),
+            None => {}
         }
         Ok(level)
     }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseShowStatAndClassify(t *testing.T) {
@@ -107,5 +108,46 @@ func TestCommandLargeStream(t *testing.T) {
 	}
 	if len(out) != chunks*len(chunk) {
 		t.Fatalf("got %d bytes, want %d", len(out), chunks*len(chunk))
+	}
+}
+
+// The timeout counts silence, not the whole transfer: a dump that keeps
+// streaming for longer than Timeout finishes, a pause longer than it fails.
+func TestCommandTimeoutCountsSilence(t *testing.T) {
+	serve := func(pause time.Duration) string {
+		sock := filepath.Join(t.TempDir(), "s.sock")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			for i := 0; i < 6; i++ {
+				_, _ = conn.Write([]byte("0x1: key=192.0.2.1 gpc0=1\n"))
+				time.Sleep(pause)
+			}
+		}()
+		return sock
+	}
+	client := NewClient(serve(150 * time.Millisecond))
+	client.Timeout = 400 * time.Millisecond
+	out, err := client.Command(context.Background(), "show table tbl_ban")
+	if err != nil {
+		t.Fatalf("a reply streaming for ~0.9 s with 0.15 s pauses must finish under a 0.4 s timeout: %v", err)
+	}
+	if strings.Count(out, "\n") != 6 {
+		t.Fatalf("got %q", out)
+	}
+
+	client = NewClient(serve(time.Second))
+	client.Timeout = 200 * time.Millisecond
+	if _, err := client.Command(context.Background(), "show table tbl_ban"); err == nil {
+		t.Fatal("a pause longer than the timeout must fail")
 	}
 }

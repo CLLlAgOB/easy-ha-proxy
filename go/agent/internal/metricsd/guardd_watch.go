@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +21,11 @@ import (
 
 var GuarddConfigPath = envDefault("GUARDD_CONFIG", "/opt/haproxy-admin/guardd.json")
 
+// GuarddIdleMarker is left by guardd next to its socket while it idles on
+// purpose (protection off and the request log off, the latter possibly
+// switched in the panel and kept in guardd's database, not in guardd.json).
+var GuarddIdleMarker = envDefault("GUARDD_IDLE_MARKER", filepath.Join(filepath.Dir(GuarddSocket), "guardd-idle"))
+
 const (
 	guarddWatchEvery   = 60 * time.Second
 	guarddStaleSeconds = 300
@@ -31,9 +37,11 @@ type guarddWatch struct {
 }
 
 // guarddExpected says whether guardd should be answering: with adaptive
-// protection off (and the request log off) it idles without its API. A
-// missing or unreadable file is guardd's default, monitor.
-func guarddExpected(path string) bool {
+// protection off and the request log off it idles without its API, and says
+// so with its idle marker. A missing or unreadable file is guardd's default,
+// monitor. With protection off and no marker guardd runs for its request log
+// (switched on in the file or in the panel), or is starting, or is gone.
+func guarddExpected(path, idleMarker string) bool {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return true
@@ -46,12 +54,8 @@ func guarddExpected(path string) bool {
 	if strings.ToLower(strings.TrimSpace(mode)) != "off" {
 		return true
 	}
-	if rl, ok := cfg["request_log"].(map[string]any); ok {
-		if enabled, _ := rl["enabled"].(bool); enabled {
-			return true
-		}
-	}
-	return false
+	_, err = os.Stat(idleMarker)
+	return err != nil
 }
 
 // guarddProblem is what is wrong with guardd from outside, or "".
@@ -94,7 +98,7 @@ func (c *Collector) watchGuardd(now int64) {
 	}
 	c.guardd.last = time.Now()
 	health, err := unixGetJSON(c.guarddSocket, "/api/v1/guard/health", 10*time.Second)
-	problem, failures := guarddProblem(health, err, guarddExpected(GuarddConfigPath), now)
+	problem, failures := guarddProblem(health, err, guarddExpected(GuarddConfigPath, GuarddIdleMarker), now)
 	if problem != "" {
 		c.guardd.raised = true
 		observe(c.storage.alerts, alerts.Observation{Rule: "security.engine_failing", Subject: "guardd",
