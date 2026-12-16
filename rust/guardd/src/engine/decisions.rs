@@ -25,6 +25,27 @@ impl Engine {
             .unwrap_or(now)
     }
 
+    /// tbl_ban past 70% full: once full HAProxy drops the oldest entries,
+    /// manual bans among them, and new bans no longer hold. Logged once per
+    /// crossing; the fill is in the health answer.
+    pub(super) fn note_ban_table_fill(&mut self, fill: Option<(i64, i64)>) {
+        self.ban_table_fill = fill;
+        let Some((used, size)) = fill else { return };
+        if size <= 0 {
+            return;
+        }
+        if used * 10 > size * 7 && !self.ban_table_warned {
+            log_warn(&format!(
+                "tbl_ban is {}% full ({used} of {size} entries); once full HAProxy drops the oldest bans",
+                used * 100 / size
+            ));
+            self.ban_table_warned = true;
+        } else if used * 10 < size * 6 {
+            // Warned again only after it fell clearly below.
+            self.ban_table_warned = false;
+        }
+    }
+
     /// A ban on `ip` is being placed or cleared by hand now (see
     /// touched_by_hand); marks older than the hold go.
     pub fn mark_touched_by_hand(&mut self, ip: &str) {
@@ -909,6 +930,7 @@ impl Engine {
             "manual_bans": {"remembered": manual, "restored": self.manual_restored},
             "live_buffer": live_health,
             "unreadable_tables": self.unreadable_tables,
+            "ban_table": self.ban_table_fill.map(|(used, size)| json!({"used": used, "size": size})),
         }))
     }
 }

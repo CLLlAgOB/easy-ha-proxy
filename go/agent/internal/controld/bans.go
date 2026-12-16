@@ -2,6 +2,7 @@ package controld
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/ipsets"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
@@ -45,14 +47,26 @@ var (
 
 type flaggedRow struct{ left, code int64 }
 
+// socat sends one command to HAProxy's runtime socket. Directly, not
+// through a socat process: three or more of them ran every ten seconds.
 func (d *Daemon) socat(input string) (procResult, error) {
-	return runCmd([]string{"socat", d.Opts.HAProxyAdminSocket, "stdio"}, strPtr(input), 5*time.Second)
+	client := haproxy.NewClient(d.Opts.HAProxyAdminSocket)
+	client.Timeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := client.Command(ctx, input)
+	if err != nil {
+		return procResult{rc: 1, stderr: err.Error()}, err
+	}
+	return procResult{stdout: out}, nil
 }
 
 func atoi64(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
 
 func (d *Daemon) readFlaggedRows(table string) map[string]flaggedRow {
-	res, err := d.socat("show table " + table + "\n")
+	// Only the rows that hold (gpc0 > 0): a ban lifted stays in tbl_ban for
+	// its week, and every pass read all of them.
+	res, err := d.socat("show table " + table + " data.gpc0 gt 0\n")
 	if err != nil {
 		log.Printf("Failed to fetch table %s from HAProxy: %s", table, pyErr(err))
 		return nil

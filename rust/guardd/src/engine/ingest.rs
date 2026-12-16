@@ -3,13 +3,15 @@ use super::*;
 impl Engine {
     // -- collection -----------------------------------------------------------------
 
-    pub(super) fn read_tables(
-        socket: &str,
-        stop: &AtomicBool,
-    ) -> Result<(Tables, BTreeSet<String>), String> {
-        let available = list_tables(socket).map_err(|e| e.to_string())?;
+    pub(super) fn read_tables(socket: &str, stop: &AtomicBool) -> Result<TableRead, String> {
+        let available = list_tables_with_fill(socket).map_err(|e| e.to_string())?;
+        let ban_fill = available
+            .iter()
+            .find(|(n, _, _)| n == "tbl_ban")
+            .map(|(_, used, size)| (*used, *size));
         let wanted: Vec<String> = available
             .into_iter()
+            .map(|(name, _, _)| name)
             .filter(|n| {
                 ["tbl_ban", "tbl_ip_auth", "tbl_err_other", "tbl_nosni_tcp"].contains(&n.as_str())
                     || n.starts_with("tbl_err_")
@@ -18,11 +20,24 @@ impl Engine {
             .collect();
         let mut result: Tables = HashMap::new();
         let mut unreadable = BTreeSet::new();
+        let thresholds = read_thresholds("");
         for name in wanted {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            match read_table(socket, &name, "") {
+            // Only the rows guardd reads, filtered by HAProxy: bans and
+            // sign-ins that hold (gpc0 > 0; a ban lifted stays in tbl_ban for
+            // its week), counters over their limit. A busy gateway's full
+            // tables were dumped every ten seconds, and tbl_ban past 8 MiB
+            // could not be read at all.
+            let selector = table_filter(&name, &thresholds);
+            let read = match read_table(socket, &name, &selector) {
+                Err(RuntimeError::TableUnreadable(_)) if !selector.is_empty() => {
+                    read_table(socket, &name, "")
+                }
+                other => other,
+            };
+            match read {
                 Ok(rows) => {
                     result.insert(name, rows);
                 }
@@ -33,7 +48,22 @@ impl Engine {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        Ok((result, unreadable))
+        Ok((result, unreadable, ban_fill))
+    }
+
+    /// The rows of each counter table HAProxy keeps for one address: the
+    /// readings recorded with a legacy ban, which the filtered tables lack.
+    fn readings_for(&self, ip: &str, tables: &Tables) -> Tables {
+        let mut out: Tables = HashMap::new();
+        for name in tables.keys() {
+            if !(name.starts_with("tbl_rate_") || name.starts_with("tbl_err_")) {
+                continue;
+            }
+            if let Ok(rows) = read_table(&self.config.haproxy_socket, name, &format!("key {ip}")) {
+                out.insert(name.clone(), rows);
+            }
+        }
+        out
     }
 
     fn save_legacy_observed(&mut self) -> Result<(), String> {
@@ -60,6 +90,9 @@ impl Engine {
         let mut written = 0;
         let mut changed = false;
         let mut thresholds: Option<HashMap<String, i64>> = None;
+        // Readings are read per address and table, under the engine lock: a
+        // few per cycle (after a restart every standing ban is new).
+        let mut read_back = 0;
         for ip in newly {
             let empty = HashMap::new();
             let fields = bans.get(ip).unwrap_or(&empty);
@@ -82,7 +115,16 @@ impl Engine {
                     reason: Some(json!({
                         "first_seen": now,
                         "decided_at": null,
-                        "readings": legacy_ban_readings(ip, tables, th),
+                        "readings": legacy_ban_readings(
+                            ip,
+                            &if read_back < LEGACY_READINGS_PER_CYCLE {
+                                read_back += 1;
+                                self.readings_for(ip, tables)
+                            } else {
+                                HashMap::new()
+                            },
+                            th,
+                        ),
                     })),
                     ..Default::default()
                 },
@@ -423,8 +465,11 @@ impl Engine {
     }
 
     fn snapshot_bans(&self, now: i64) -> Result<String, String> {
-        let rows =
-            read_table(&self.config.haproxy_socket, "tbl_ban", "").map_err(|e| e.to_string())?;
+        // The bans that hold: the table also keeps lifted ones for a week,
+        // and a full table past the answer limit kept the switch from ever
+        // being recorded.
+        let rows = read_table(&self.config.haproxy_socket, "tbl_ban", "data.gpc0 gt 0")
+            .map_err(|e| e.to_string())?;
         let dir = self
             .db
             .path

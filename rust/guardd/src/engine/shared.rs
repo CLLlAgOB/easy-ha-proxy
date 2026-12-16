@@ -1102,7 +1102,7 @@ impl Shared {
     /// returned (joined), so the failure count and engine_failing see it.
     fn poll_cycle(
         &self,
-        tables: Result<(Tables, BTreeSet<String>), String>,
+        tables: Result<TableRead, String>,
         counters: Option<(i64, i64)>,
         read_at: i64,
     ) -> Result<Value, String> {
@@ -1119,8 +1119,9 @@ impl Shared {
             }
             let mut from_tables = 0;
             match tables {
-                Ok((tables, unreadable)) => {
+                Ok((tables, unreadable, fill)) => {
                     e.unreadable_tables = unreadable;
+                    e.note_ban_table_fill(fill);
                     match e.ingest_tables(&tables, now) {
                         Ok(n) => from_tables += n,
                         Err(err) => problems.push(err),

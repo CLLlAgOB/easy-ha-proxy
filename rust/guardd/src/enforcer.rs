@@ -28,6 +28,8 @@ pub struct Enforcer {
     pub lifted: u64,
 }
 
+type BanRows = HashMap<String, HashMap<String, String>>;
+
 impl Enforcer {
     pub fn new(config: &GuardConfig, mode_override: Option<&str>) -> Self {
         let mode = mode_override
@@ -87,6 +89,13 @@ impl Enforcer {
     }
 
     /// Read all active bans (`gpc0 > 0`) in `tbl_ban` mapped to their `gpt0` reason code.
+    /// The bans in tbl_ban: rows with gpc0 > 0, filtered by HAProxy (a ban
+    /// lifted stays in the table for its week; the full table could grow
+    /// past the answer limit while the bans that hold were few).
+    fn ban_rows(&self) -> Result<BanRows, RuntimeError> {
+        read_table(&self.haproxy_socket, "tbl_ban", "data.gpc0 gt 0")
+    }
+
     pub fn active_bans(&self) -> Result<HashMap<String, i64>, RuntimeError> {
         Ok(self
             .active_bans_with_expiry()?
@@ -100,7 +109,7 @@ impl Enforcer {
     /// An entry lives for the table's expire (168 h) from its last write, so
     /// a 30- or 90-day ban has to be written again before that runs out.
     pub fn active_bans_with_expiry(&self) -> Result<HashMap<String, (i64, i64)>, RuntimeError> {
-        let rows = read_table(&self.haproxy_socket, "tbl_ban", "")?;
+        let rows = self.ban_rows()?;
         let mut out = HashMap::new();
         for (ip, fields) in rows {
             let int = |name: &str| fields.get(name).and_then(|v| v.parse::<i64>().ok());
@@ -114,7 +123,7 @@ impl Enforcer {
 
     /// Read only entries owned by guardd (`gpt0 in {40, 41}` and `gpc0 > 0`).
     pub fn adaptive_bans(&self) -> Result<HashMap<String, HashMap<String, String>>, RuntimeError> {
-        let rows = read_table(&self.haproxy_socket, "tbl_ban", "")?;
+        let rows = self.ban_rows()?;
         let mut out = HashMap::new();
         for (ip, fields) in rows {
             let gpc0 = fields

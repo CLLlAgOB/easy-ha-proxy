@@ -432,6 +432,25 @@ pub fn frontend_requests(csv: &str) -> Option<i64> {
     Some(total)
 }
 
+/// The filter HAProxy applies to a table dump: only the rows guardd reads.
+/// Bans and sign-ins that hold (gpc0 > 0), counters over their limit (the
+/// limit from haproxy.cfg; no filter when it is not known).
+pub fn table_filter(name: &str, thresholds: &HashMap<String, i64>) -> String {
+    let over = |counter: &str| {
+        thresholds
+            .get(name)
+            .map(|limit| format!("data.{counter} gt {limit}"))
+            .unwrap_or_default()
+    };
+    match name {
+        "tbl_ban" | "tbl_ip_auth" => "data.gpc0 gt 0".to_string(),
+        "tbl_nosni_tcp" => over("conn_rate"),
+        n if n.starts_with("tbl_rate_") => over("http_req_rate"),
+        n if n.starts_with("tbl_err_") => over("http_err_rate"),
+        _ => String::new(),
+    }
+}
+
 /// Read and parse a HAProxy stick-table (`show table <table> [selector]`).
 pub fn read_table(
     socket_path: &str,
@@ -495,24 +514,42 @@ pub fn parse_table(payload: &str) -> HashMap<String, HashMap<String, String>> {
 
 /// List stick-table names via `show table`.
 pub fn list_tables(socket_path: &str) -> Result<Vec<String>, RuntimeError> {
+    Ok(list_tables_with_fill(socket_path)?
+        .into_iter()
+        .map(|(name, _, _)| name)
+        .collect())
+}
+
+/// Every stick table with its entries in use and its size (`show table`).
+pub fn list_tables_with_fill(socket_path: &str) -> Result<Vec<(String, i64, i64)>, RuntimeError> {
     let payload = runtime_command(socket_path, "show table")?;
-    let mut names = Vec::new();
+    let mut out = Vec::new();
     for line in payload.lines() {
-        if let Some(rest) = line.trim().strip_prefix("# table: ") {
-            if let Some(name) = rest.split(',').next() {
-                let n = name.trim();
-                if !n.is_empty() {
-                    names.push(n.to_string());
-                }
+        let Some(rest) = line.trim().strip_prefix("# table: ") else {
+            continue;
+        };
+        let mut parts = rest.split(',');
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (mut used, mut size) = (0, 0);
+        for part in parts {
+            let part = part.trim();
+            if let Some(v) = part.strip_prefix("size:") {
+                size = v.trim().parse().unwrap_or(0);
+            } else if let Some(v) = part.strip_prefix("used:") {
+                used = v.trim().parse().unwrap_or(0);
             }
         }
+        out.push((name.to_string(), used, size));
     }
-    Ok(names)
+    Ok(out)
 }
 
 /// Every address currently banned (`gpt0 > 0`) in `tbl_ban`.
 pub fn banned_now(socket_path: &str) -> Result<HashSet<String>, RuntimeError> {
-    let rows = read_table(socket_path, "tbl_ban", "")?;
+    let rows = read_table(socket_path, "tbl_ban", "data.gpc0 gt 0")?;
     let mut active = HashSet::new();
     for (ip, fields) in rows {
         let gpc0 = fields
@@ -614,5 +651,34 @@ mod tests {
             <HTTPCLIENT>,FRONTEND,0,9,http,OPEN\n";
         assert_eq!(frontend_requests(csv), Some(150));
         assert_eq!(frontend_requests("# pxname,svname\n"), None);
+    }
+
+    #[test]
+    fn dumps_are_filtered_to_the_rows_guardd_reads() {
+        let limits: HashMap<String, i64> = [
+            ("tbl_rate_site".to_string(), 200),
+            ("tbl_err_site".to_string(), 50),
+            ("tbl_nosni_tcp".to_string(), 30),
+        ]
+        .into();
+        assert_eq!(table_filter("tbl_ban", &limits), "data.gpc0 gt 0");
+        assert_eq!(table_filter("tbl_ip_auth", &limits), "data.gpc0 gt 0");
+        assert_eq!(
+            table_filter("tbl_rate_site", &limits),
+            "data.http_req_rate gt 200"
+        );
+        assert_eq!(
+            table_filter("tbl_err_site", &limits),
+            "data.http_err_rate gt 50"
+        );
+        assert_eq!(
+            table_filter("tbl_nosni_tcp", &limits),
+            "data.conn_rate gt 30"
+        );
+        assert_eq!(
+            table_filter("tbl_rate_other", &limits),
+            "",
+            "no limit known: no filter"
+        );
     }
 }

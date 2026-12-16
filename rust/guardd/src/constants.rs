@@ -102,6 +102,8 @@ pub const ADDRESSES_MAX_ROWS: i64 = 200_000;
 /// At most this many rows are deleted for the limits in one maintenance
 /// pass (the first after an update may find a large excess).
 pub const CAP_ROWS_PER_PASS: i64 = 50_000;
+/// HAProxy's own bans whose counter readings are read in one cycle.
+pub const LEGACY_READINGS_PER_CYCLE: usize = 20;
 /// A ban cleared by hand is left alone by the manual-ban check this long:
 /// longer than a cycle, whose table was read before the clearing.
 pub const FORGET_HOLD_SECONDS: i64 = 60;

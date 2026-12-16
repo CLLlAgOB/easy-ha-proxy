@@ -229,7 +229,7 @@ func TestGuarddDrainsAnActiveRequestOnSigterm(t *testing.T) {
 	active := dial(t, api, 2*time.Second)
 	send(t, active, "GET /api/v1/guard/live?banned=1 HTTP/1.0\r\n\r\n")
 	reply := accept(t, ln, 3*time.Second)
-	if got := strings.TrimSpace(string(recv(t, reply, 256))); got != "show table tbl_ban" {
+	if got := strings.TrimSpace(string(recv(t, reply, 256))); got != "show table tbl_ban data.gpc0 gt 0" {
 		t.Fatalf("live poll %q", got)
 	}
 
@@ -275,16 +275,16 @@ func TestGuarddAPIRespondsWhileEnforcementIOIsBlocked(t *testing.T) {
 	}
 	send(t, c1, guarddTable)
 	c1.Close()
-	// 2. read_tables: "show table tbl_ban"
+	// 2. read_tables: "show table tbl_ban data.gpc0 gt 0" (only bans that hold)
 	c2 := accept(t, ln, 3*time.Second)
-	if got := strings.TrimSpace(string(recv(t, c2, 256))); got != "show table tbl_ban" {
+	if got := strings.TrimSpace(string(recv(t, c2, 256))); got != "show table tbl_ban data.gpc0 gt 0" {
 		t.Fatalf("c2 %q", got)
 	}
 	send(t, c2, guarddTable)
 	c2.Close()
-	// 3. apply_enforcement: "show table tbl_ban" (active_bans) -- hold open.
+	// 3. apply_enforcement: "show table tbl_ban data.gpc0 gt 0" (active_bans) -- hold open.
 	blocked := accept(t, ln, 3*time.Second)
-	if got := strings.TrimSpace(string(recv(t, blocked, 256))); got != "show table tbl_ban" {
+	if got := strings.TrimSpace(string(recv(t, blocked, 256))); got != "show table tbl_ban data.gpc0 gt 0" {
 		t.Fatalf("blocked %q", got)
 	}
 	waitForPath(t, api, true, 6*time.Second)

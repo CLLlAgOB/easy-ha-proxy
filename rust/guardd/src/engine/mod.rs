@@ -28,7 +28,8 @@ use crate::livebuf::{
 use crate::parser::{parse_access_line, ParsedRequest};
 use crate::reqlog::RequestLog;
 use crate::runtime::{
-    list_tables, parse_table, read_table, runtime_command, GuardConfig, RuntimeError,
+    list_tables_with_fill, parse_table, read_table, runtime_command, table_filter, GuardConfig,
+    RuntimeError,
 };
 use crate::scoring::{enforceable, score_events, ExclusionModel, ScoreContribution, ScoringPolicy};
 use crate::secdb::{
@@ -368,6 +369,9 @@ pub struct Engine {
     pub live_budget: Value,
     refill_resume: Option<(u64, u64, f64)>,
     pub unreadable_tables: BTreeSet<String>,
+    /// tbl_ban's entries in use and size, and whether the fill warning is out.
+    pub ban_table_fill: Option<(i64, i64)>,
+    ban_table_warned: bool,
     cycle_bytes: usize,
     known_bans: BTreeSet<String>,
     legacy_observed: Vec<(String, i64)>,
@@ -410,6 +414,10 @@ pub struct Engine {
     pub running: Arc<AtomicBool>,
     pub lag_bytes: Arc<AtomicU64>,
 }
+
+/// One cycle's read of HAProxy's tables: the rows, the tables that could
+/// not be read, and tbl_ban's (entries in use, size).
+pub type TableRead = (Tables, BTreeSet<String>, Option<(i64, i64)>);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -626,6 +634,8 @@ impl Engine {
             live_budget: json!({"budget_mib": 0, "revision": 0, "changed_at": 0}),
             refill_resume: None,
             unreadable_tables: BTreeSet::new(),
+            ban_table_fill: None,
+            ban_table_warned: false,
             cycle_bytes: 0,
             known_bans,
             legacy_observed,
