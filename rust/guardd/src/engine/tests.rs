@@ -1012,11 +1012,13 @@ fn manual_ban_refuses_allow_listed_and_admin_exempt_addresses() {
     std::fs::write(&admin, "203.0.113.10/32\n").unwrap();
     std::fs::write(&cfg_path, "# guardd-ban-exempt allow-list admin-list\n").unwrap();
 
-    let mut config = GuardConfig::default();
-    config.whitelist_files = vec![
-        wl.to_string_lossy().into_owned(),
-        admin.to_string_lossy().into_owned(),
-    ];
+    let config = GuardConfig {
+        whitelist_files: vec![
+            wl.to_string_lossy().into_owned(),
+            admin.to_string_lossy().into_owned(),
+        ],
+        ..GuardConfig::default()
+    };
     let shared = test_shared();
     {
         let mut e = shared.engine();

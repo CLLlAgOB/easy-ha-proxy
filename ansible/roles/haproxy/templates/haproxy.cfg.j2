@@ -918,6 +918,7 @@ frontend fe_https
 
     acl ban_manual src_get_gpt0(tbl_ban) eq 50
     http-request set-var-fmt(txn.ban_log) " ban_val=1 ban_code=50 ban_reason=\"ALREADY_BANNED\"" if already_banned ban_manual !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
+
     http-request deny status 423 if already_banned ban_manual !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}
 {% endif %}
 
