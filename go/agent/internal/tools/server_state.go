@@ -254,6 +254,12 @@ func NormalizeServerState(stateText, configText string, hasConfig bool) (string,
 			}
 		}
 
+		// HCHK_STATUS_INI (1) is the lowest valid check status; HAProxy 3.4.10+
+		// rejects 0 (HCHK_STATUS_UNKNOWN) on state load, including legacy dumps.
+		if values["srv_check_status"] == "0" {
+			values["srv_check_status"] = "1"
+		}
+
 		if spec, found := servers[serverKey{backend: values["be_name"], server: values["srv_name"]}]; found {
 			adm, _ := strconv.Atoi(values["srv_admin_state"])
 			values["srv_admin_state"] = strconv.Itoa(adm &^ 0x40)
@@ -286,7 +292,9 @@ func NormalizeServerState(stateText, configText string, hasConfig bool) (string,
 			}
 			if !spec.check && !spec.agent {
 				values["srv_op_state"] = "2"
-				values["srv_check_status"] = "0"
+				// HCHK_STATUS_INI (1) is HAProxy's initial status for unchecked servers;
+				// HAProxy 3.4.10+ rejects 0 (HCHK_STATUS_UNKNOWN) on state load.
+				values["srv_check_status"] = "1"
 				values["srv_check_result"] = "0"
 				values["srv_check_health"] = "0"
 				values["srv_check_state"] = "0"

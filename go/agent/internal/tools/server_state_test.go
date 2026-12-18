@@ -84,7 +84,15 @@ func TestAnUnbracketedIPv6WithoutAPortIsNotReadAsPortOne(t *testing.T) {
 
 func TestAnOldFailureCannotPinAServerAfterItsChecksAreRemoved(t *testing.T) {
 	row := restoreRow(t, restoreCase{endpoint: "new.example.test:1026"})
-	if row["srv_op_state"] != "2" || row["srv_check_state"] != "0" || row["srv_agent_state"] != "0" || row["srv_admin_state"] != "9" {
+	if row["srv_op_state"] != "2" || row["srv_check_status"] != "1" || row["srv_check_state"] != "0" || row["srv_agent_state"] != "0" || row["srv_admin_state"] != "9" {
+		t.Fatalf("row %v", row)
+	}
+}
+
+func TestLegacyZeroCheckStatusIsNormalizedToInitial(t *testing.T) {
+	legacyRow := strings.Replace(stateRow, " 10 15 2 ", " 10 0 2 ", 1)
+	row := restoreRow(t, restoreCase{options: "check", row: legacyRow})
+	if row["srv_check_status"] != "1" {
 		t.Fatalf("row %v", row)
 	}
 }
