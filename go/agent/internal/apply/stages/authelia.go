@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
 
@@ -270,10 +271,30 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 	force := b.Bool("{{ authelia_force_restart | default(false) }}")
 	changed := false
 	trustSrc := filepath.Join(b.RoleDir, "files", "mail_relay.d", "10-trust.sh")
+	const path = "/opt/authelia/configuration.yml"
+	template := b.Template("configuration.yml.j2", path, "authelia", "authelia", "0640")
+	useRuntimeRules := b.Bool("{{ authelia_plan_use_runtime_rules | default(false) | bool }}")
 	steps := []engine.Step{
 		autheliaMailNotifyState(b),
 		{Name: "Deploy Authelia configuration", Register: "authelia_cfg_t",
-			Build: b.Template("configuration.yml.j2", "/opt/authelia/configuration.yml", "authelia", "authelia", "0640")},
+			Build: func(r *engine.Run) (engine.Resource, error) {
+				if r.Mode == engine.Plan && useRuntimeRules {
+					// Project the same sync that update does, without touching managed YAML.
+					managed, err := b.Set.Template("{{ authelia_access_control_rules | default([]) }}")
+					if err != nil {
+						return nil, err
+					}
+					if rules, ok := authelia.RuntimeAccessRules(r.Sys.Path(path), managed); ok {
+						b.Set.SetFact("authelia_access_control_rules", rules)
+					}
+				}
+				resource, err := template(r)
+				if err != nil {
+					return nil, err
+				}
+				resource.(*engine.File).Equivalent = authelia.EquivalentConfig
+				return resource, nil
+			}},
 		{Name: "Deploy Authelia users database (managed mode)", When: func(*engine.Run) bool { return managed }, Register: "authelia_users_t",
 			Build: b.Template("users_database.yml.j2", "{{ authelia_users_host_path }}", "authelia", "authelia", "0640")},
 		{Name: "Seed Authelia users database once (selfservice mode)", When: func(*engine.Run) bool { return selfservice }, Register: "authelia_users_t",

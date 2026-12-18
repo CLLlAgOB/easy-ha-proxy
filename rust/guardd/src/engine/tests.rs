@@ -43,6 +43,63 @@ fn invalid_unban_is_rejected_before_touching_haproxy() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn operator_unban_records_the_adaptive_code() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    let ip = "198.51.100.31";
+    let socket = std::env::temp_dir().join(format!("guardd-unban-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    for (active, scheduled, expected) in [
+        (Some(41), 40, 41),
+        (Some(40), 41, 40),
+        (None, 41, 41),
+        (None, 0, 40),
+    ] {
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut active = active;
+            let commands = if active.is_some() { 3 } else { 2 };
+            for _ in 0..commands {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut command = String::new();
+                BufReader::new(&stream).read_line(&mut command).unwrap();
+                match command.trim() {
+                    cmd if cmd == format!("show table tbl_ban key {ip}") => {
+                        writeln!(stream, "# table: tbl_ban, type: ip, size:1024, used:0").unwrap();
+                        if let Some(code) = active {
+                            writeln!(stream, "0x1: key={ip} exp=1000 gpc0=1 gpt0={code}").unwrap();
+                        }
+                    }
+                    cmd if cmd == format!("clear table tbl_ban key {ip}") => active = None,
+                    other => panic!("unexpected HAProxy command: {other}"),
+                }
+            }
+        });
+        let shared = test_shared();
+        shared.engine().enforcer.haproxy_socket = socket.to_string_lossy().into_owned();
+        let verdict = crate::scoring::Verdict {
+            excluded: false,
+            reason: String::new(),
+            source: String::new(),
+        };
+        shared.db.observe_ip(ip, 1, &verdict).unwrap();
+        shared.db.set_ban(ip, 3600, scheduled, 1).unwrap();
+        let result = shared.forget_ban(ip, Some(2)).unwrap();
+        assert_eq!(result["cleared"], true);
+        assert_eq!(result["lifted"], active.is_some());
+        assert!(shared.db.scheduled_ban(ip).unwrap().is_none());
+        let decisions = shared.db.ban_decisions(ip, 1).unwrap();
+        assert_eq!(decisions[0]["action"], "lifted");
+        assert_eq!(decisions[0]["source"], "operator");
+        assert_eq!(decisions[0]["code"], expected);
+        server.join().unwrap();
+        std::fs::remove_file(&socket).unwrap();
+    }
+}
+
 // Shared::apply_enforcement_locked acknowledges a queued address only
 // after its check succeeded: a failed check returns first, and the
 // address must still be in the next batch.

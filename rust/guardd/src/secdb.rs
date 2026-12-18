@@ -938,6 +938,17 @@ impl SecurityDatabase {
         .map_err(e)
     }
 
+    pub(crate) fn scheduled_ban(&self, ip: &str) -> DbResult<Option<(i64, i64)>> {
+        self.lock()
+            .query_row(
+                "SELECT banned_until, COALESCE(ban_code, 0) FROM ip_state WHERE ip = ?1 AND banned_until > 0",
+                params![ip],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(e)
+    }
+
     pub fn scheduled_bans(&self) -> DbResult<BTreeMap<String, i64>> {
         self.ip_pairs("SELECT ip, banned_until FROM ip_state WHERE banned_until > 0")
     }

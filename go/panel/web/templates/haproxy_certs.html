@@ -158,7 +158,7 @@
         <button type="button" class="btn btn-icon" id="material-choose">Choose file</button>
         {# The chosen file name is the operating system's, not ours. Left translatable, the substitution pass rewrites any catalogue word inside it -- site-backup.pem is shown as site-бэкап.pem. The fallback below is translated by the script instead. #}
         <span class="file-name" id="material-name"
-              data-i18n-skip translate="no">No file selected</span>
+              data-i18n-skip translate="no">{{ _("No file selected") }}</span>
       </div>
 
       <label class="u-mt-2 form-label" for="material-password" >
@@ -734,7 +734,7 @@
 
         <span class="file-name" id="backup_file_name"
               data-i18n-skip translate="no">
-          No file selected
+          {{ _("No file selected") }}
         </span>
       </div>
 

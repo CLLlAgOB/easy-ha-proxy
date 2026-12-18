@@ -144,20 +144,21 @@ impl Enforcer {
     /// Lift an adaptive ban after re-reading `tbl_ban` to ensure we never clear
     /// a manual or legacy HAProxy ban.
     pub fn lift(&mut self, ip: &str) -> Result<bool, RuntimeError> {
+        Ok(self.lift_with_code(ip)?.is_some())
+    }
+
+    pub(crate) fn lift_with_code(&mut self, ip: &str) -> Result<Option<i64>, RuntimeError> {
         let rows = read_table(&self.haproxy_socket, "tbl_ban", &format!("key {ip}"))?;
         let Some(fields) = rows.get(ip) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let gpt0 = fields
-            .get("gpt0")
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-        if !is_adaptive_code(gpt0) {
-            return Ok(false);
+        let code = field_i64(fields, "gpt0");
+        if !is_adaptive_code(code) {
+            return Ok(None);
         }
         self.clear_entry(ip)?;
         self.lifted += 1;
-        Ok(true)
+        Ok(Some(code))
     }
 
     /// Clear an entry only while it still carries `code`.

@@ -166,13 +166,14 @@ func adminConfig(b *Builder) []engine.Step {
 			When:  func(*engine.Run) bool { return sync },
 			Build: b.CopySrc(filepath.Join(configDir, name), filepath.Join(appDir, "config", name), user, group, "0644")})
 	}
-	for _, kv := range [][2]string{
-		{"haproxy_socket", b.S("{{ haproxy_socket | default('/run/haproxy/admin.sock', true) }}")},
-		{"haproxy_socket_group", b.S("{{ haproxy_socket_group | default('hadmin', true) }}")},
-	} {
+	runtimeVars := [][2]string{
+		{"haproxy_socket", pyJSON(b.S("{{ haproxy_socket | default('/run/haproxy/admin.sock', true) }}"))},
+		{"haproxy_socket_group", pyJSON(b.S("{{ haproxy_socket_group | default('hadmin', true) }}"))},
+	}
+	for _, kv := range runtimeVars {
 		steps = append(steps, engine.Step{Name: "Persist managed HAProxy runtime socket values",
 			Resource: &engine.LineInFile{Path: vars, Regexp: regexp.MustCompile(`^\s*` + regexp.QuoteMeta(kv[0]) + `\s*:`),
-				Line: kv[0] + ": " + pyJSON(kv[1]), Same: sameYAMLLine, Owner: owner, Group: grp, Mode: mode}})
+				Line: kv[0] + ": " + kv[1], Same: sameYAMLLine, Owner: owner, Group: grp, Mode: mode}})
 	}
 	steps = append(steps,
 		fact("Calculate effective HAProxy thread count for the UI renderer", nil, func() error {
@@ -182,6 +183,12 @@ func adminConfig(b *Builder) []engine.Step {
 		engine.Step{Name: "Persist effective HAProxy thread count in runtime vars",
 			Resource: &engine.LineInFile{Path: vars, Regexp: regexp.MustCompile(`^\s*haproxy_nbthread\s*:`),
 				Line: "haproxy_nbthread: " + nbthread, Same: sameYAMLLine, Owner: owner, Group: grp, Mode: mode}},
+		fact("Record installer-owned runtime vars for the applied snapshot",
+			func(*engine.Run) bool { return b.Shared[recordAppliedHAProxy] != nil }, func() error {
+				restored := b.Shared[recordAppliedHAProxy].(*appliedHAProxyState)
+				restored.runtimeVars = append(runtimeVars, [2]string{"haproxy_nbthread", nbthread})
+				return nil
+			}),
 		engine.Step{Name: "haproxy-admin | Ensure data dir exists (for container)", When: onDocker,
 			Resource: b.Dir("{{ haproxy_admin_data_dir }}", user, group, "0750")},
 	)

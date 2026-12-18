@@ -195,6 +195,13 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		ok, msg := d.cmdReload()
 		r.send(okPrefix(ok) + " " + msg + "\n")
 
+	case strings.HasPrefix(cmd, "global-allowlist "):
+		result, err := d.globalAllowlist(strings.Fields(cmd)[1:])
+		if err != nil {
+			result.Error = errText(err)
+		}
+		r.b64(err == nil, result)
+
 	case cmd == "sync-bans":
 		if err := d.syncBansOnce(); err != nil {
 			r.send("ERROR sync-bans: " + pyErr(err) + "\n")

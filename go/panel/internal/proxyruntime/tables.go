@@ -10,6 +10,7 @@ import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/allowlist"
 	"easy-ha-proxy/panel/shared/jinja"
 	"encoding/csv"
 	"errors"
@@ -34,6 +35,7 @@ type Config struct {
 	Socket               string
 	WhitelistFile        string
 	WhitelistGlobalFile  string
+	ControlSocket        string
 	ExcludeExact         string
 	ExcludePrefix        string
 	CountryReader        *geoip.Reader
@@ -585,8 +587,14 @@ func (service *Service) GetWhitelists() *pycompat.Map {
 		}
 		return out
 	}
+	global, err := service.ReadGlobalWhitelist()
+	if errors.Is(err, os.ErrNotExist) {
+		global = "(file is missing)"
+	} else if err != nil {
+		global = "(read error: " + err.Error() + ")"
+	}
 	return pycompat.NewMap("geo_file_path", service.config.WhitelistFile, "geo_file", file(service.config.WhitelistFile), "geo_runtime", runtime(service.config.WhitelistFile),
-		"global_file_path", service.config.WhitelistGlobalFile, "global_file", file(service.config.WhitelistGlobalFile),
+		"global_file_path", service.config.WhitelistGlobalFile, "global_file", global,
 		"global_runtime", runtime(service.config.WhitelistGlobalFile))
 }
 
@@ -678,11 +686,6 @@ func (service *Service) safeRuntimeACL(action, filePath, verb, cidr string) stri
 	return out
 }
 
-const (
-	minWhitelistIPv4Prefix = 8
-	minWhitelistIPv6Prefix = 32
-)
-
 // CanonicalCIDR is the network as the allow lists store it, if it may be added.
 func CanonicalCIDR(value string) (string, bool) {
 	cidr, addable, ok := ParseCIDR(value)
@@ -702,11 +705,7 @@ func ParseCIDR(value string) (cidr string, addable, ok bool) {
 		if !ok {
 			return "", false, false
 		}
-		minimum := minWhitelistIPv6Prefix
-		if p.Addr().Is4() {
-			minimum = minWhitelistIPv4Prefix
-		}
-		return p.String(), p.Bits() >= minimum, true
+		return p.String(), allowlist.MayAdd(p), true
 	}
 	a, ok := validation.PyIPAddress(text)
 	if !ok {
@@ -732,22 +731,7 @@ func ensureFile(path, header, label string) {
 }
 
 func (service *Service) ensureWhitelistGlobalFile() {
-	ensureFile(service.config.WhitelistGlobalFile, "# HAProxy global whitelist\n", "ensure_whitelist_global_file")
-}
-
-// splitKeepEnds is readlines(): lines with their endings (universal newlines read as "\n").
-func splitKeepEnds(text string) []string {
-	var out []string
-	for text != "" {
-		i := strings.IndexByte(text, '\n')
-		if i < 0 {
-			out = append(out, text)
-			break
-		}
-		out = append(out, text[:i+1])
-		text = text[i+1:]
-	}
-	return out
+	ensureFile(service.config.WhitelistGlobalFile, allowlist.Header, "ensure_whitelist_global_file")
 }
 
 // rewriteLocked is the open(path, "r+") + flock read-modify-write.
@@ -765,8 +749,7 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 	if err != nil {
 		return &daemon.OSError{Msg: daemon.FormatOSError(err)}
 	}
-	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\r", "\n")
-	kept, write := edit(splitKeepEnds(text))
+	kept, write := edit(allowlist.Lines(string(raw)))
 	if !write {
 		return nil
 	}
@@ -787,28 +770,8 @@ func rewriteLocked(path string, edit func(lines []string) ([]string, bool)) erro
 // it when it may be added. Neither means it was refused.
 func ToggleCIDRInFile(path, cidr string, addable bool) (removed, added bool, err error) {
 	err = rewriteLocked(path, func(lines []string) ([]string, bool) {
-		for _, l := range lines {
-			if pycompat.StripSpace(l) == cidr {
-				removed = true
-			}
-		}
-		var kept []string
-		if removed {
-			for _, l := range lines {
-				if pycompat.StripSpace(l) != cidr {
-					kept = append(kept, l)
-				}
-			}
-		} else if addable {
-			for _, l := range lines {
-				if !strings.HasSuffix(l, "\n") {
-					l += "\n"
-				}
-				kept = append(kept, l)
-			}
-			kept = append(kept, cidr+"\n")
-			added = true
-		}
+		kept, result := allowlist.Toggle(lines, cidr, addable)
+		removed, added = len(result.Removed) != 0, result.Added
 		return kept, removed || added
 	})
 	return removed, added, err
@@ -820,14 +783,16 @@ func (service *Service) ToggleWhitelist(ip string, global bool) (string, int) {
 		return "Invalid IP/network", 400
 	}
 	path, action := service.config.WhitelistFile, ""
+	var removed, added bool
+	var err error
 	if global {
 		path = service.config.WhitelistGlobalFile
-		service.ensureWhitelistGlobalFile()
 		action = "-global"
+		removed, added, err = service.toggleGlobalWhitelist(cidr, addable)
 	} else {
 		service.EnsureWhitelistFile()
+		removed, added, err = ToggleCIDRInFile(path, cidr, addable)
 	}
-	removed, added, err := ToggleCIDRInFile(path, cidr, addable)
 	if err != nil {
 		if global {
 			return "Global allow-list file write error: " + err.Error(), 500
@@ -863,23 +828,7 @@ func (service *Service) RemoveHostFromGlobalWhitelist(ip string) (bool, string) 
 	if !ok {
 		return false, "Invalid IP"
 	}
-	forms := map[string]bool{a.String(): true, fmt.Sprintf("%s/%d", a.String(), a.BitLen()): true}
-	service.ensureWhitelistGlobalFile()
-	var removedForms []string
-	err := rewriteLocked(service.config.WhitelistGlobalFile, func(lines []string) ([]string, bool) {
-		var kept []string
-		for _, l := range lines {
-			if forms[pycompat.StripSpace(l)] {
-				removedForms = append(removedForms, pycompat.StripSpace(l))
-			} else {
-				if !strings.HasSuffix(l, "\n") {
-					l += "\n"
-				}
-				kept = append(kept, l)
-			}
-		}
-		return kept, len(removedForms) > 0
-	})
+	removedForms, err := service.removeGlobalWhitelistHost(a)
 	if err != nil {
 		log.Printf("remove_host_from_global_whitelist: file error: %v", err)
 		return false, err.Error()

@@ -77,9 +77,9 @@ func counterLabel(counter string) string {
 	return counter
 }
 
-// networksIn is _networks: the networks a list file names, comments dropped.
-func networksIn(path string) []netip.Prefix {
-	text, err := proxyruntime.ReadTextUniversal(path)
+// globalAllowlistNetworks reads the live host allow list, without comments.
+func (deps *Deps) globalAllowlistNetworks() []netip.Prefix {
+	text, err := deps.runtime.ReadGlobalWhitelist()
 	if err != nil {
 		return nil
 	}
@@ -230,7 +230,7 @@ func (deps *Deps) currentBans() *pycompat.Map {
 }
 
 func (deps *Deps) addressStatus(ip string) *pycompat.Map {
-	entry := allowEntry(ip, networksIn(deps.WhitelistGlobalFile))
+	entry := allowEntry(ip, deps.globalAllowlistNetworks())
 	return pycompat.NewMap("ipv4", proxyruntime.IsDottedIPv4(ip), "allow_entry", strOrNone(entry),
 		"ban", deps.currentBans().Value(ip), "ban_known", true, "allow_listed", entry != "")
 }

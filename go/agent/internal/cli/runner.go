@@ -746,6 +746,8 @@ func CommandPlan(ctx *Context, args PlanArgs) error {
 	var extraVars map[string]any
 	if managedPending && component == "all" {
 		extraVars = map[string]any{"haproxy_admin_sync_managed_config": "true"}
+	} else if !managedPending && isRegularFile(filepath.Join(directory, "authelia.yml")) {
+		extraVars = map[string]any{"authelia_plan_use_runtime_rules": true}
 	}
 	if err := RunPlaybook(ctx, tags, PlaybookOptions{CheckMode: true, ExtraVars: extraVars}); err != nil {
 		return err
@@ -1278,7 +1280,10 @@ func CommandApplyRestored(ctx *Context, args ApplyRestoredArgs) error {
 		skipTags = RestoreSkipTags
 	}
 	if scope == "config" {
-		extraVars := map[string]any{"haproxy_admin_sync_managed_config": "true"}
+		extraVars := map[string]any{
+			"haproxy_admin_sync_managed_config": "true",
+			"haproxy_apply_restored_config":     "true",
+		}
 		if args.Offline {
 			extraVars["easy_ha_proxy_offline_restore"] = "true"
 		}

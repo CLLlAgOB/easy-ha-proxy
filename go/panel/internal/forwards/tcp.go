@@ -50,7 +50,7 @@ func (service *Service) normalizeTCPEntry(rawV any) (bool, string, *pycompat.Map
 		return false, err.Error(), nil
 	}
 	out.Set("bind_ip", bindIP)
-	port, err := validation.ValidatePort(out.Value("bind_port"), "bind_port")
+	port, err := validation.ValidateTCPBindPort(out.Value("bind_port"), "bind_port")
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -268,7 +268,7 @@ func (service *Service) DeleteTCPProxy(op *haproxy.Op, name string) (bool, strin
 		return ok, msg
 	}
 	service.Trash.TrashCommit(kept)
-	return ok, msg + " The TCP proxy was moved to the trash and can be restored there."
+	return true, "The TCP proxy configuration was saved. The TCP proxy was moved to the trash and can be restored there."
 }
 
 func (service *Service) tcpInSource(name string) bool {

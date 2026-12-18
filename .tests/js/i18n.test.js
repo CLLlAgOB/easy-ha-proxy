@@ -78,6 +78,38 @@ test("a string the catalogue knows comes back translated whole", () => {
   assert.equal(t("  Save\n      changes "), "Сохранить изменения");
 });
 
+test("site deletion and access page creation outcomes translate every sentence", () => {
+  const saved = "The site configuration was saved. ";
+  const savedRu = "Конфигурация сайта сохранена. ";
+  assert.equal(real(saved + "The site was moved to the trash and can be restored there."),
+    savedRu + "Сайт перемещён в корзину, оттуда его можно восстановить.");
+  assert.equal(real(saved + "The site was moved to the trash. Apply the configuration to disable its unused certificate and stop renewal."),
+    savedRu + "Сайт перемещён в корзину. Примените конфигурацию, чтобы отключить неиспользуемый сертификат сайта и остановить его продление.");
+  assert.equal(real(saved + "Authelia now has a one_factor access rule for this page. Authelia was restarted, so the rule is already active."),
+    savedRu + "В Authelia добавлено правило доступа one_factor для этой страницы. Authelia перезапущена, и правило уже действует.");
+});
+
+test("TCP deletion feedback translates as two complete sentences", () => {
+  assert.equal(real("The TCP proxy configuration was saved. The TCP proxy was moved to the trash and can be restored there."),
+    "Конфигурация TCP-прокси сохранена. TCP-прокси перемещён в корзину, оттуда его можно восстановить.");
+});
+
+test("TCP proxy list and add form captions translate cleanly", () => {
+  assert.equal(
+    real("Creates a minimal entry with one backend_host/backend_port pair. Other parameters can be configured on the edit page."),
+    "Создаёт минимальную запись с одной парой backend_host/backend_port. Остальные параметры можно настроить на странице редактирования."
+  );
+  assert.equal(real("Listening address"), "Адрес прослушивания");
+  assert.equal(real("Require sign-in"), "Требовать вход");
+  assert.equal(real("Ban check"), "Проверка банов");
+  assert.equal(real("Backends"), "Бэкенды");
+  assert.equal(real("Backend address *"), "Адрес бэкенда *");
+  assert.equal(real("Backend server port *"), "Порт бэкенда *");
+  assert.equal(real("Client IP (source)"), "По IP клиента (source)");
+  assert.equal(real("Round robin (roundrobin)"), "По очереди (roundrobin)");
+  assert.equal(real("Least connections (leastconn)"), "По наименьшему числу соединений (leastconn)");
+});
+
 test("nothing to translate is an empty string, not 'null'", () => {
   assert.equal(t(null), "");
   assert.equal(t(undefined), "");

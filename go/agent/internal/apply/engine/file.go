@@ -20,6 +20,8 @@ type File struct {
 	// Validate is the template module's validate: run on the new content in
 	// a temporary file before it replaces the old one; an error keeps the old.
 	Validate func(sys *System, tmpPath string) error
+	// Equivalent may recognize byte differences that leave a configuration unchanged.
+	Equivalent func(current, desired []byte) bool
 
 	writeContent, fixAttrs bool
 }
@@ -59,7 +61,7 @@ func (f *File) Check(sys *System) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
-	if !bytes.Equal(current, f.Content) {
+	if !bytes.Equal(current, f.Content) && (f.Equivalent == nil || !f.Equivalent(current, f.Content)) {
 		f.writeContent = true
 		notes = append(notes, fmt.Sprintf("content %d -> %d bytes", len(current), len(f.Content)))
 	}

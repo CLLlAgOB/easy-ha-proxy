@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}HAProxy – editing site {{ site.name }}{% endblock %}
-{% block header_title %}Edit site {{ site.name }}{% endblock %}
+{% block title_attributes %} data-i18n-skip translate="no"{% endblock %}
+{% block title %}{{ _("HAProxy – editing site {site}")|replace('{site}', site.name) }}{% endblock %}
+{% block header_title %}<span data-i18n-skip translate="no">{{ _("Edit site {site}")|replace('{site}', site.name) }}</span>{% endblock %}
 
 {% block header_buttons %}
 <button type="button" class="btn btn-danger" id="btn-show-delete">
@@ -36,12 +37,11 @@
 {# ───── Delete confirmation ────────────────────────────── #}
 <div id="delete-confirm" class="border-error u-mb-5 card"  hidden>
     <div class="card-header">
-        <h2>Delete site {{ site.name }}?</h2>
+        <h2 data-i18n-skip translate="no">{{ _("Delete site {site}?")|replace('{site}', site.name) }}</h2>
     </div>
     <div  class="u-p-12px-16px">
         <p  class="u-mt-0 u-mb-2">
-            Are you sure you want to <strong>delete</strong> site
-            <span class="mono">{{ site.name }}</span>?<br>
+            <span data-i18n-skip translate="no">{{ _("Are you sure you want to delete site {site}?")|replace('{site}', site.name) }}</span><br>
             It goes to the trash and can be restored from there.
         </p>
         <div  class="flex u-gap-2 items-center">
@@ -65,7 +65,7 @@
     <div class="card-header">
         <h2>Site parameters</h2>
         <div class="table-meta">
-            Empty optional fields → come from <code>site_defaults</code> in <code>vars.yml</code>.
+            {{ _("Empty optional fields inherit values from site_defaults in vars.yml.") }}
         </div>
     </div>
 
@@ -87,9 +87,9 @@
                 <input id="field-name" name="name" type="text" class="form-input" value="{{ site.name or '' }}" {% if
                     not is_new %}readonly{% endif %}>
                 <div class="table-meta mono">
-                    Used as a key in <code>websites.yml</code> and in the backend name.
+                    {{ _("Used as a key in websites.yml and in the backend name.") }}
                     {% if not is_new %}
-                    Rename an existing site manually in YAML.
+                    {{ _("Rename an existing site manually in YAML.") }}
                     {% endif %}
                 </div>
 
@@ -130,18 +130,18 @@
                 <select id="tcp_passthrough" name="tcp_passthrough" class="form-input"
                     data-eff-default="{{ 'true' if eff_tcp_passthrough else 'false' }}">
                     <option value="" {% if raw_tcp_passthrough is none %}selected{% endif %}>
-                        Default ({{ 'TCP passthrough (SNI)' if eff_tcp_passthrough else 'HTTP (TLS termination)' }})
+                        {% if eff_tcp_passthrough %}{{ _("Default (TCP passthrough by SNI)") }}{% else %}{{ _("Default (HTTP with TLS termination)") }}{% endif %}
                     </option>
                     <option value="false" {% if raw_tcp_passthrough is sameas false %}selected{% endif %}>
                         HTTP (TLS termination)
                     </option>
                     <option value="true" {% if raw_tcp_passthrough is sameas true %}selected{% endif %}>
-                        TCP passthrough (SNI)
+                        {{ _("TCP passthrough (SNI)") }}
                     </option>
                 </select>
                 <div class="table-meta" id="tcp-mode-help">
-                    HTTP: HAProxy terminates TLS and can inspect HTTP headers. TCP passthrough: HAProxy routes by SNI and
-                    does not decrypt traffic.
+                    {{ _("In HTTP mode, HAProxy terminates TLS and can inspect HTTP headers.") }}
+                    {{ _("In TCP passthrough mode, HAProxy routes by SNI without decrypting traffic.") }}
                 </div>
 
                 <label class="u-mt-2 form-label" for="field-backend-ip" >
@@ -176,12 +176,12 @@
                 </div>
 
                 {# ───── List backend-servers (main/backup, load balancing) ───── #}
-                <h3  class="u-mt-5">Backend servers (primary/backup, load balancing)</h3>
+                <h3  class="u-mt-5">{{ _("Backend servers and load balancing") }}</h3>
                 <div class="table-meta">
                     You can define several backend servers for one site.
                     <ul>
-                        <li>Several primary servers share the load; the algorithm is set in the balance field
-                            under «Load balancing / sticky / sessions».</li>
+                        <li>{{ _("Several primary servers share the load.") }}
+                        {{ _("Set the algorithm in the balance field under “Load balancing, persistence and sessions”.") }}</li>
                         <li>A backup server takes traffic only when no primary server answers.</li>
                     </ul>
                 </div>
@@ -289,8 +289,7 @@
                         <textarea id="field-alt-names" name="alt_names" class="form-input mono" rows="4"
                             placeholder="www.example.com">{{ alt_list | join("\n") }}</textarea>
                         <div class="table-meta" id="alt-names-help">
-                            Enter one domain per line. In HTTP mode it is added as a SAN to the Let's Encrypt certificate;
-                            in TCP passthrough it is used for SNI routing.
+                            {{ _("Enter one domain per line. In HTTP mode, these domains are added to the Let's Encrypt certificate as SANs. In TCP passthrough mode, they are used for SNI routing.") }}
                         </div>
                     </div>
 
@@ -332,14 +331,12 @@
 
                         <div id="cert-block-le"  class="u-mt-2" {% if cert_source != 'letsencrypt' %}hidden{% endif %}>
                             <div class="table-meta">
-                                In this mode the helper manages the Let's Encrypt certificate.
-                                You can issue or renew it through the interface.
+                                {{ _("The panel manages your Let's Encrypt certificate and lets you issue or renew it here.") }}
                             </div>
 
                             <label class="u-mt-2 form-label" >Key types</label>
                             <div class="table-meta">
-                                If nothing is selected — will be used global
-                                <code>cert_key_type</code> ({{ site_defaults.cert_key_type|default('ecdsa') }}).
+                                {{ _("If no key type is selected, the global cert_key_type value ({type}) is used.")|replace('{type}', site_defaults.cert_key_type|default('ecdsa')) }}
                             </div>
                             <div  class="u-mt-1">
                                 <label class="form-checkbox-inline">
@@ -356,9 +353,7 @@
 
                             <label class="u-mt-3 form-label" >Validation</label>
                             <div class="table-meta">
-                                HTTP-01 answers the challenge on port 80. DNS-01 writes a TXT record through a
-                                saved DNS provider profile, which works when port 80 is unreachable and is the
-                                only way to get a wildcard certificate.
+                                {{ _("HTTP-01 verifies the domain over port 80. DNS-01 uses a saved DNS provider profile to create a TXT record. It can verify a domain when port 80 is unreachable and is required for a wildcard certificate.") }}
                             </div>
                             {% set current_dns_profile = site.dns_profile|default('') %}
                             <div  class="u-mt-1 flex flex-wrap u-gap-4">
@@ -402,9 +397,7 @@
                                 <textarea id="field-cert-alt-names" name="cert_alt_names" class="form-input mono" rows="3"
                                     placeholder="*.example.com" data-i18n-skip translate="no">{{ cert_alt_list | join("\n") }}</textarea>
                                 <div class="table-meta">
-                                    One name per line. These are added to the certificate only and are never routed,
-                                    which is where a wildcard belongs: new subdomains can then be added to alt names
-                                    later without reissuing the certificate.
+                                    {{ _("Enter one name per line. These names are included in the certificate only. Add a wildcard name here so that you can add new subdomains to the site's alternative names without reissuing the certificate.") }}
                                 </div>
                             </div>
 
@@ -417,8 +410,7 @@
 
                         <div id="cert-block-external"  class="u-mt-2" {% if cert_source != 'external' %}hidden{% endif %}>
                             <div class="table-meta">
-                                Select an imported external CA, then upload a PEM containing the server certificate,
-                                matching private key, and intermediate chain. The chain is verified before installation.
+                                {{ _("Select an imported external CA, then upload a PEM with the server certificate, its private key and the intermediate certificate chain. The chain is verified before installation.") }}
                             </div>
 
                             <label class="u-mt-2 form-label" for="external_ca_id" >Certificate authority</label>
@@ -443,7 +435,7 @@
                                     Choose file
                                 </button>
                                 <span class="file-name" id="cert-file-name"
-                                      data-i18n-skip translate="no">No file selected</span>
+                                      data-i18n-skip translate="no">{{ _("No file selected") }}</span>
                             </div>
 
                             <button type="button" class="u-mt-2 btn" id="btn-upload-cert" >
@@ -468,7 +460,7 @@
 
                     {# ───── Load balancing / sticky / sessions (at the bottom of the left column) ───── #}
                     <div id="block-http-balance">
-                        <h3  class="u-mt-6">Load balancing / sticky / sessions</h3>
+                        <h3  class="u-mt-6">{{ _("Load balancing, persistence and sessions") }}</h3>
 
                                                 <div id="row-balance">
 
@@ -476,9 +468,8 @@
                         <input id="balance" name="balance" type="text" class="form-input"
                             value="{{ site.balance or '' }}" placeholder="{{ eff.balance or site_defaults.balance }}" data-i18n-skip translate="no">
                         <div class="table-meta">
-                            Backend load-balancing algorithm (for example, <code>roundrobin</code>,
-                            <code>leastconn</code>, <code>source</code>).
-                            Empty — use the value from <code>site_defaults</code>.
+                            {{ _("Backend load-balancing algorithm, for example roundrobin, leastconn or source.") }}
+                            {{ _("Leave empty to use the value from site_defaults.") }}
                         </div>
                         </div>
 
@@ -487,13 +478,13 @@
                         {% set raw_sticky = site.sticky if site.sticky is defined else None %}
                         <label class="u-mt-2 form-label" for="sticky" >sticky</label>
                         <select id="sticky" name="sticky" class="form-input">
-                            <option value="">Default (from site_defaults)</option>
-                            <option value="source" {% if raw_sticky=='source' %}selected{% endif %}>source</option>
-                            <option value="cookie" {% if raw_sticky=='cookie' %}selected{% endif %}>cookie</option>
-                            <option value="none" {% if raw_sticky=='none' %}selected{% endif %}>none</option>
+                            <option value="">{{ _("Default (from site_defaults)") }}</option>
+                            <option value="source" {% if raw_sticky=='source' %}selected{% endif %}>{{ _("Client IP (source)") }}</option>
+                            <option value="cookie" {% if raw_sticky=='cookie' %}selected{% endif %}>{{ _("Cookie (cookie)") }}</option>
+                            <option value="none" {% if raw_sticky=='none' %}selected{% endif %}>{{ _("No persistence (none)") }}</option>
                         </select>
                         <div class="table-meta">
-                            Mode «stickiness» client to backend: by IP (source), by cookie or without sticky.
+                            {{ _("Clients can be pinned to a backend by IP address or by cookie, or they can use any backend.") }}
                         </div>
 
                         <label class="u-mt-2 form-label" for="cookie_name" >cookie_name</label>
@@ -501,8 +492,8 @@
                             value="{{ site.cookie_name or '' }}"
                             placeholder="{{ eff.cookie_name or site_defaults.cookie_name }}" data-i18n-skip translate="no">
                         <div class="table-meta">
-                            Cookie name when using <code>sticky="cookie"</code>.
-                            Empty — value from <code>site_defaults</code>.
+                            {{ _("Name of the cookie when sticky=\"cookie\" is set.") }}
+                            {{ _("Leave empty to use the value from site_defaults.") }}
                         </div>
 
                         <label class="u-mt-2 form-label" for="cookie_attrs" >cookie_attrs</label>
@@ -510,19 +501,18 @@
                             value="{{ site.cookie_attrs or '' }}"
                             placeholder="{{ eff.cookie_attrs or site_defaults.cookie_attrs }}" data-i18n-skip translate="no">
                         <div class="table-meta">
-                            Cookie attributes (for example, <code>insert nocache</code>).
-                            Empty — use <code>site_defaults</code>.
+                            {{ _("Cookie attributes, for example insert nocache.") }}
+                            {{ _("Leave empty to use the value from site_defaults.") }}
                         </div>
 
                         {% set raw_http_reuse = site.http_reuse if site.http_reuse is defined else None %}
                         <label class="u-mt-2 form-label" for="http_reuse" >http_reuse</label>
                         <select id="http_reuse" name="http_reuse" class="form-input">
-                            <option value="">Default (from site_defaults)</option>
-                            <option value="safe" {% if raw_http_reuse=='safe' %}selected{% endif %}>safe</option>
-                            <option value="aggressive" {% if raw_http_reuse=='aggressive' %}selected{% endif %}>
-                                aggressive</option>
-                            <option value="always" {% if raw_http_reuse=='always' %}selected{% endif %}>always</option>
-                            <option value="never" {% if raw_http_reuse=='never' %}selected{% endif %}>never</option>
+                            <option value="">{{ _("Default (from site_defaults)") }}</option>
+                            <option value="safe" {% if raw_http_reuse=='safe' %}selected{% endif %}>{{ _("Safe reuse (safe)") }}</option>
+                            <option value="aggressive" {% if raw_http_reuse=='aggressive' %}selected{% endif %}>{{ _("Aggressive reuse (aggressive)") }}</option>
+                            <option value="always" {% if raw_http_reuse=='always' %}selected{% endif %}>{{ _("Always reuse (always)") }}</option>
+                            <option value="never" {% if raw_http_reuse=='never' %}selected{% endif %}>{{ _("Never reuse (never)") }}</option>
                         </select>
                         <div class="table-meta">
                             Controls reuse of HTTP connections to the backend (the http-reuse option).
@@ -535,8 +525,8 @@
                             value="{{ site.session_timeout or '' }}"
                             placeholder="{{ eff.session_timeout or site_defaults.session_timeout }}" data-i18n-skip translate="no">
                         <div class="table-meta">
-                            Backend session timeout (for example, <code>15m</code>, <code>1h</code>).
-                            Empty — use the value from <code>site_defaults</code>.
+                            {{ _("Backend session timeout, for example 15m or 1h.") }}
+                            {{ _("Leave empty to use the value from site_defaults.") }}
                         </div>
                         <div class="table-meta">The same limit applies to a silent WebSocket or RD Gateway connection before HAProxy closes it.</div>
 
@@ -546,7 +536,8 @@
                             value="{{ site.http_keepalive_timeout or '' }}"
                             placeholder="{{ eff.http_keepalive_timeout or site_defaults.http_keepalive_timeout }}" data-i18n-skip translate="no">
                         <div class="table-meta">
-                            HTTP keep-alive timeout. Empty — use <code>site_defaults</code>.
+                            {{ _("Time to wait for the next request on an HTTP connection.") }}
+                            {{ _("Leave empty to use the value from site_defaults.") }}
                         </div>
 
                         {% set raw_prefer_last_server = site.prefer_last_server if site.prefer_last_server is defined
@@ -554,14 +545,14 @@
                         <label class="u-mt-2 form-label" for="prefer_last_server"
                             >prefer_last_server</label>
                         <select id="prefer_last_server" name="prefer_last_server" class="form-input">
-                            <option value="">Default (from site_defaults)</option>
+                            <option value="">{{ _("Default (from site_defaults)") }}</option>
                             <option value="true" {% if raw_prefer_last_server is sameas true %}selected{% endif %}>
                                 Enabled</option>
                             <option value="false" {% if raw_prefer_last_server is sameas false %}selected{% endif %}>
                                 Disabled</option>
                         </select>
                         <div class="table-meta">
-                            Controls option <code>option prefer-last-server</code> in backend.
+                            {{ _("Controls option prefer-last-server for the backend.") }}
                         </div>
 
                         </div>
@@ -590,8 +581,7 @@
                     <label class="form-label" for="redirect_to_https">redirect_to_https</label>
                     <select name="redirect_to_https" id="redirect_to_https" class="form-input">
                         <option value="" {% if raw_redirect is none %}selected{% endif %}>
-                            Default ({{
-                            eff.redirect_to_https|default(site_defaults.redirect_to_https|default(true)) }})
+                            {% if eff.redirect_to_https|default(site_defaults.redirect_to_https|default(true)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_redirect is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_redirect is sameas false %}selected{% endif %}>Disabled
@@ -604,8 +594,7 @@
                         data-eff-default="{{ 'true' if site_defaults.authelia_enabled|default(false) else 'false' }}"{% if login.cookie_domains %}
                         data-signin-domains="{{ login.cookie_domains | join(' ') }}"{% endif %}>
                         <option value="" {% if raw_authelia is none %}selected{% elif login.uncovered and site_defaults.authelia_enabled|default(false) %}disabled{% endif %}>
-                            Default ({{ eff.authelia_enabled|default(site_defaults.authelia_enabled|default(false))
-                            }})
+                            {% if eff.authelia_enabled|default(site_defaults.authelia_enabled|default(false)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_authelia is sameas true %}selected{% elif login.uncovered %}disabled{% endif %}>Enabled</option>
                         <option value="false" {% if raw_authelia is sameas false %}selected{% endif %}>Disabled
@@ -707,19 +696,19 @@
                     <label class="u-mt-2 form-label" for="zero_trust" >zero_trust</label>
                     <select name="zero_trust" id="zero_trust" class="form-input">
                         <option value="" {% if raw_zt is none %}selected{% endif %}>
-                            Default ({{ eff.zero_trust|default(site_defaults.zero_trust|default(false)) }})
+                            {% if eff.zero_trust|default(site_defaults.zero_trust|default(false)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_zt is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_zt is sameas false %}selected{% endif %}>Disabled</option>
                     </select>
                     <div class="table-meta">
-                        When enabled — access only for IP from <code>tbl_ip_auth</code>.
+                        {{ _("When enabled, only IP addresses in tbl_ip_auth can access the site.") }}
                     </div>
 
                     <label class="u-mt-2 form-label" for="backend_ssl" >backend_ssl</label>
                     <select name="backend_ssl" id="backend_ssl" class="form-input">
                         <option value="" {% if raw_bssl is none %}selected{% endif %}>
-                            Default ({{ eff.backend_ssl|default(site_defaults.backend_ssl|default(false)) }})
+                            {% if eff.backend_ssl|default(site_defaults.backend_ssl|default(false)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_bssl is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_bssl is sameas false %}selected{% endif %}>Disabled</option>
@@ -729,28 +718,27 @@
                         >backend_ssl_verify</label>
                     <select name="backend_ssl_verify" id="backend_ssl_verify" class="form-input">
                         <option value="" {% if raw_bverify is none %}selected{% endif %}>
-                            Default ({{
-                            eff.backend_ssl_verify|default(site_defaults.backend_ssl_verify|default(false)) }})
+                            {% if eff.backend_ssl_verify|default(site_defaults.backend_ssl_verify|default(false)) %}{{ _("Default (verify the certificate)") }}{% else %}{{ _("Default (do not verify the certificate)") }}{% endif %}
                         </option>
-                        <option value="true" {% if raw_bverify is sameas true %}selected{% endif %}>verify required
+                        <option value="true" {% if raw_bverify is sameas true %}selected{% endif %}>{{ _("verify required") }}
                         </option>
-                        <option value="false" {% if raw_bverify is sameas false %}selected{% endif %}>verify none
+                        <option value="false" {% if raw_bverify is sameas false %}selected{% endif %}>{{ _("verify none") }}
                         </option>
                     </select>
 
                     <label class="u-mt-2 form-label" for="maintenance" >maintenance</label>
                     <select name="maintenance" id="maintenance" class="form-input">
                         <option value="" {% if raw_maint is none %}selected{% endif %}>
-                            Default ({{ eff.maintenance|default(site_defaults.maintenance|default(false)) }})
+                            {% if eff.maintenance|default(site_defaults.maintenance|default(false)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_maint is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_maint is sameas false %}selected{% endif %}>Disabled</option>
                     </select>
 
                     {% set raw_alert_enabled = site.alert_enabled if site.alert_enabled is defined else None %}
-                    <label class="u-mt-2 form-label" for="alert_enabled" >Availability email alerts</label>
+                    <label class="u-mt-2 form-label" for="alert_enabled" >{{ _("Email alerts about site availability") }}</label>
                     <select name="alert_enabled" id="alert_enabled" class="form-input">
-                        <option value="" {% if raw_alert_enabled is none %}selected{% endif %}>Default (false)</option>
+                        <option value="" {% if raw_alert_enabled is none %}selected{% endif %}>{{ _("Default (disabled)") }}</option>
                         <option value="true" {% if raw_alert_enabled is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_alert_enabled is sameas false %}selected{% endif %}>Disabled</option>
                     </select>
@@ -784,7 +772,7 @@
                     <label class="u-mt-2 form-label" for="rate_ban" >rate_ban</label>
                     <select name="rate_ban" id="rate_ban" class="form-input">
                         <option value="" {% if raw_rateban is none %}selected{% endif %}>
-                            Default ({{ eff.rate_ban|default(site_defaults.rate_ban|default(true)) }})
+                            {% if eff.rate_ban|default(site_defaults.rate_ban|default(true)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_rateban is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_rateban is sameas false %}selected{% endif %}>Disabled</option>
@@ -793,7 +781,7 @@
                     <label class="u-mt-2 form-label" for="compress" >compress</label>
                     <select name="compress" id="compress" class="form-input">
                         <option value="" {% if raw_compress is none %}selected{% endif %}>
-                            Default ({{ eff.compress|default(site_defaults.compress|default(false)) }})
+                            {% if eff.compress|default(site_defaults.compress|default(false)) %}{{ _("Default (enabled)") }}{% else %}{{ _("Default (disabled)") }}{% endif %}
                         </option>
                         <option value="true" {% if raw_compress is sameas true %}selected{% endif %}>Enabled (gzip)
                         </option>
@@ -806,29 +794,25 @@
                         value="{{ site.max_req_rate if site.max_req_rate is defined and site.max_req_rate is not none else '' }}"
                         placeholder="{{ eff.max_req_rate or site_defaults.max_req_rate or 200 }}" data-i18n-skip translate="no">
                     <div class="table-meta">
-                        Maximum request rate per IP for this site.
-                        If value &gt; 0, then when exceeding limit:
+                        {{ _("Maximum request rate from a single IP address. If the limit is above 0 and the rate exceeds it:") }}
                         <ul>
-                            <li>the client receives the answer 429 Too Many Requests;</li>
-                            <li>if <code>rate_ban=true</code>, IP may be added in <code>tbl_ban</code>.</li>
+                            <li>{{ _("The client receives HTTP 429.") }}</li>
+                            <li>{{ _("If rate_ban=true, HAProxy can add the IP address to tbl_ban.") }}</li>
                         </ul>
-                        Empty — the default value (from <code>site_defaults</code>); 0 — no limit for this site.
+                        {{ _("Leave empty to use the value from site_defaults.") }}
+                        {{ _("Set 0 to remove the request limit for this site.") }}
                     </div>
 
-                    <h3  class="u-mt-5">Errors / error-based bans</h3>
+                    <h3  class="u-mt-5">{{ _("Errors and error-based bans") }}</h3>
 
                     <label class="u-mt-2 form-label" for="err_limit" >err_limit</label>
                     <input id="err_limit" name="err_limit" type="number" min="0" class="form-input"
                         value="{{ site.err_limit if site.err_limit is defined and site.err_limit is not none else '' }}"
                         placeholder="{{ eff.err_limit or site_defaults.err_limit or 8 }}" data-i18n-skip translate="no">
                     <div class="table-meta">
-                        Error-rate threshold for this site.
-                        Used in ACL form:
-                        <code>src_http_err_rate(tbl_err_SITE) gt err_limit</code>.
-                        If IP for this site generates more errors, than <code>err_limit</code>
-                        (in window <code>err_window</code>), IP may be added in <code>tbl_ban</code>.
-                        Empty — use the default value (from <code>site_defaults.err_limit</code> or default
-                        8).
+                        {{ _("This threshold is used by the ACL src_http_err_rate(tbl_err_SITE) gt err_limit.") }}
+                        {{ _("When an IP address exceeds err_limit during err_window, HAProxy can add it to tbl_ban.") }}
+                        {{ _("Leave empty to use site_defaults.err_limit, or 8 if it is unset.") }}
                         <br>0 — the strictest: the first error may already ban the address.
                     </div>
 
@@ -837,11 +821,9 @@
                         value="{{ site.err_window or '' }}"
                         placeholder="{{ eff.err_window or site_defaults.err_window or '20s' }}" data-i18n-skip translate="no">
                     <div class="table-meta">
-                        Time window used to count errors and storage entries stick-table.
-                        Examples: <code>10s</code>, <code>20s</code>, <code>1m</code>.
-                        A shorter window reacts faster and more aggressively to error spikes.
-                        Empty — use the default value (from <code>site_defaults.err_window</code> or default
-                        <code>20s</code>).
+                        {{ _("Time window for counting errors and retaining stick-table entries, for example 10s, 20s or 1m.") }}
+                        {{ _("A shorter window reacts faster to spikes in errors.") }}
+                        {{ _("Leave empty to use site_defaults.err_window, or 20s if it is unset.") }}
                     </div>
 
                     <label class="u-mt-2 form-label" for="err_size" >err_size</label>
@@ -849,22 +831,20 @@
                         value="{{ site.err_size or '' }}"
                         placeholder="{{ eff.err_size or site_defaults.err_size or '50k' }}" data-i18n-skip translate="no">
                     <div class="table-meta">
-                        Error stick-table size for this site (number IP-entries),
-                        for example <code>50k</code>, <code>100k</code>, <code>200k</code>.
-                        Affects memory usage and the number of distinct IP addresses that can be tracked
-                        simultaneously, but does not change the ban threshold itself.
-                        Empty — use the default value (or default <code>50k</code>, if in
-                        <code>site_defaults</code> not defined).
+                        {{ _("Maximum number of IP addresses in the site's error table, for example 50k, 100k or 200k.") }}
+                        {{ _("The table size affects memory use and how many addresses are tracked at once.") }}
+                        {{ _("The ban threshold stays the same.") }}
+                        {{ _("Leave empty to use site_defaults.err_size, or 50k if it is unset.") }}
                     </div>
 
                     {% set raw_err_ignore = site.err_ignore_rules if site.err_ignore_rules is defined else None %}
                     <label class="u-mt-2 form-label" for="err_ignore_rules" >err_ignore_rules</label>
                     <select id="err_ignore_rules" name="err_ignore_rules" class="form-input">
                         <option value="" {% if raw_err_ignore is none %}selected{% endif %}>
-                            Default (see <code>site_defaults.err_ignore_rules_default</code>)
+                            {{ _("Default (see site_defaults.err_ignore_rules_default)") }}
                         </option>
                         <option value="rules" {% if raw_err_ignore is sameas true %}selected{% endif %}>
-                            Use list <code>err_exclude</code> for the site
+                            {{ _("Use the site's err_exclude list") }}
                         </option>
                         <option value="ignore" {% if raw_err_ignore=='ignore' %}selected{% endif %}>
                             Ignore this site's errors when calculating bans
@@ -873,15 +853,10 @@
                     <div class="table-meta">
                         Controls how site errors are counted:
                         <ul>
-                            <li><strong>Default</strong> — use global value
-                                <code>site_defaults.err_ignore_rules_default</code>.
+                            <li>{{ _("The default comes from site_defaults.err_ignore_rules_default.") }}
                             </li>
-                            <li><strong>Use the err_exclude list</strong> —
-                                errors matching paths/methods in <code>err_exclude</code> are excluded
-                                from <code>http_err_rate</code> and therefore do not trigger an error-based ban.</li>
-                            <li><strong>Ignore errors completely</strong> —
-                                this site does not participate in error-based bans, while other mechanisms
-                                (rate_ban, GEO, and manual bans) continue to work.</li>
+                            <li>{{ _("With err_exclude, errors on matching paths and methods do not count toward http_err_rate or error-based bans.") }}</li>
+                            <li>{{ _("If you ignore all errors, rate_ban, GeoIP and manual bans still apply.") }}</li>
                         </ul>
                     </div>
 
@@ -921,12 +896,11 @@
                             <tr class="err-exclude-row">
                                 <td>
                                     <select class="form-input err-path-type">
-                                        <option value="path" {% if path_type=='path' %}selected{% endif %}>path (exact
-                                            match)</option>
+                                        <option value="path" {% if path_type=='path' %}selected{% endif %}>{{ _("path (exact match)") }}</option>
                                         <option value="path_beg" {% if path_type=='path_beg' %}selected{% endif %}>
-                                            path_beg (prefix)</option>
+                                            {{ _("path_beg (prefix)") }}</option>
                                         <option value="path_reg" {% if path_type=='path_reg' %}selected{% endif %}>
-                                            path_reg (regular expression)</option>
+                                            {{ _("path_reg (regular expression)") }}</option>
                                     </select>
                                 </td>
                                 <td>
@@ -966,27 +940,26 @@
                             </li>
                             <li><strong>Methods</strong> — comma-separated list (GET,POST,...). If empty,
                                 the rule applies to all methods.</li>
-                            <li>List <code>err_exclude</code> active only if
-                                <code>err_ignore_rules</code> set in mode «Use the err_exclude list».
+                            <li>{{ _("The err_exclude list applies when err_ignore_rules is set to use the site's list.") }}
                             </li>
                         </ul>
                     </div>
 
                     <div id="block-geo">
-                        <h3  class="u-mt-5">Geo / ACL</h3>
+                        <h3  class="u-mt-5">{{ _("GeoIP filtering") }}</h3>
 
                         {% set raw_geo = site.geo if site.geo is defined else None %}
                         <label class="form-label" for="geo">geo</label>
                         <select id="geo" name="geo" class="form-input">
-                            <option value="">Default (from site_defaults)</option>
+                            <option value="">{{ _("Default (from site_defaults)") }}</option>
                             <option value="true" {% if raw_geo is sameas true %}selected{% endif %}>Enable Geo ACL
                             </option>
                             <option value="false" {% if raw_geo is sameas false %}selected{% endif %}>Disable Geo ACL
                             </option>
                         </select>
                         <div class="table-meta">
-                            Enable or disable GeoIP filtering for this site.
-                            The default comes from <code>site_defaults</code>.
+                            {{ _("Enable or disable GeoIP filtering for this site.") }}
+                            {{ _("The default value comes from site_defaults.") }}
                         </div>
 
                         <label class="form-label" for="geo_countries">Allowed/blocked countries for this site</label>
@@ -994,12 +967,12 @@
                             translate="no" data-i18n-skip rows="3"
                             placeholder="{% if geoip_country_codes %}{{ geoip_country_codes | join(', ') }}{% else %}RU, PL{% endif %}">{% if site.geo_countries is defined and site.geo_countries %}{{ site.geo_countries | join(', ') }}{% endif %}</textarea>
                         <div class="table-meta">
-                            Leave empty to use the global country selection. A custom list must be a subset of the
-                            globally selected countries.
+                            {{ _("Leave empty to use the global country selection.") }}
+                            {{ _("A custom list may only include countries selected globally.") }}
                             {% if geoip_country_codes %}
                             <span>Available:</span> <code class="notranslate" translate="no" data-i18n-skip>{{ geoip_country_codes | join(', ') }}</code>.
                             {% else %}
-                            No countries are selected globally.
+                            {{ _("No countries are selected globally.") }}
                             <a href="{{ url_for('routes.haproxy_geoip_page') }}">Open GeoIP database</a>.
                             {% endif %}
                         </div>
@@ -1013,7 +986,7 @@
                 </div>
 
                 {# ───── Health check / HSTS / WAF (partly used for TCP too) ───── #}
-                <h3  class="u-mt-5">Health check / HSTS / WAF</h3>
+                <h3  class="u-mt-5">{{ _("Health checks, HSTS and WAF") }}</h3>
 
                 {# --- choosing the backend check type (L7 vs L4) --- #}
 {# tcp_check:
@@ -1034,14 +1007,14 @@
     <select id="tcp_check" name="tcp_check" class="form-input"
         data-eff-default="{{ 'true' if eff_tcp_check else 'false' }}">
         <option value="" {% if raw_tcp_check is none %}selected{% endif %}>
-            Default ({{ 'L4 TCP connect' if eff_tcp_check else 'L7 HTTP-check' }})
+            {% if eff_tcp_check %}{{ _("Default (L4 TCP connection)") }}{% else %}{{ _("Default (L7 HTTP check)") }}{% endif %}
         </option>
-        <option value="false" {% if raw_tcp_check is sameas false %}selected{% endif %}>L7 (HTTP-check)</option>
-        <option value="true" {% if raw_tcp_check is sameas true %}selected{% endif %}>L4 (TCP connect)</option>
+        <option value="false" {% if raw_tcp_check is sameas false %}selected{% endif %}>{{ _("L7 HTTP check") }}</option>
+        <option value="true" {% if raw_tcp_check is sameas true %}selected{% endif %}>{{ _("L4 TCP connection") }}</option>
     </select>
     <div class="table-meta" id="tcp-check-help">
-        If <code>false</code> — use L7 HTTP health-check (fields below).
-        If <code>true</code> — L4 TCP connect (fields below are hidden).
+        {{ _("With false, HAProxy uses an L7 HTTP health check with the settings below.") }}
+        {{ _("With true, HAProxy checks the TCP connection on L4 and hides the HTTP settings.") }}
     </div>
 </div>
 
@@ -1050,14 +1023,13 @@
     <label class="form-label" for="tcp_passthrough_check">tcp_passthrough_check</label>
     <select id="tcp_passthrough_check" name="tcp_passthrough_check" class="form-input">
         <option value="" {% if raw_tcp_passthrough_check is none %}selected{% endif %}>
-            Default (TCP connect)
+            {{ _("Default (TCP connection)") }}
         </option>
-        <option value="tcp" {% if raw_tcp_passthrough_check == 'tcp' %}selected{% endif %}>TCP connect</option>
-        <option value="ssl" {% if raw_tcp_passthrough_check == 'ssl' %}selected{% endif %}>SSL (check-ssl, verify none, SNI)</option>
+        <option value="tcp" {% if raw_tcp_passthrough_check == 'tcp' %}selected{% endif %}>{{ _("TCP connection") }}</option>
+        <option value="ssl" {% if raw_tcp_passthrough_check == 'ssl' %}selected{% endif %}>{{ _("SSL (check-ssl, no certificate verification, SNI)") }}</option>
     </select>
     <div class="table-meta" id="tcp-passthrough-check-help">
-        Selects the backend check type for <code>tcp_passthrough</code>.
-        <code>tcp</code> — standard TCP connect; <code>ssl</code> — <code>check-ssl</code> (without CA verification).
+        {{ _("For tcp_passthrough, tcp checks the TCP connection and ssl uses check-ssl without verifying the certificate authority.") }}
     </div>
 </div>
 
@@ -1082,7 +1054,7 @@
                         placeholder="{% if eff.hsts is defined and eff.hsts is not none %}{{ eff.hsts }}{% elif site_defaults.hsts is defined and site_defaults.hsts is not none %}{{ site_defaults.hsts }}{% else %}15552000{% endif %}"
                         pattern="(?:true|false|[0-9]+|[0-9]+d)" data-i18n-skip translate="no">
                     <div class="table-meta">
-                        true/false, seconds, or a duration such as <code>365d</code>.
+                        {{ _("Enter true or false, a number of seconds, or a duration such as 365d.") }}
                     </div>
                 </div>
 
@@ -1090,7 +1062,7 @@
                     {% set raw_default_favicon = site.default_favicon if site.default_favicon is defined else None %}
                     <label class="u-mt-2 form-label" for="default_favicon" >default_favicon</label>
                     <select id="default_favicon" name="default_favicon" class="form-input">
-                        <option value="">Default (from site_defaults)</option>
+                        <option value="">{{ _("Default (from site_defaults)") }}</option>
                         <option value="true" {% if raw_default_favicon is sameas true %}selected{% endif %}>Enabled</option>
                         <option value="false" {% if raw_default_favicon is sameas false %}selected{% endif %}>Disabled</option>
                     </select>

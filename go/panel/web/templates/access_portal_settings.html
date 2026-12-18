@@ -34,7 +34,7 @@
     <form id="portal-settings-form">
       <div class="form-group"><label for="portal-language">Access-page language</label><select id="portal-language"><option value="auto">Use browser language</option>{% for language in supported_languages %}<option value="{{ language.code }}" lang="{{ language.code }}" data-i18n-skip translate="no">{{ language.label }}</option>{% endfor %}</select></div>
       <p class="text-muted">The language applies to all built-in page messages. Your instructions and file descriptions stay as entered. Text and files are optional.</p>
-      <div class="form-group"><label for="portal-text">Instructions</label><textarea id="portal-text" rows="7" maxlength="12000" placeholder="Explain which file to choose and what to do after downloading."></textarea></div>
+      <div class="form-group"><label for="portal-text">Instructions</label><textarea id="portal-text" rows="7" maxlength="12000" placeholder='{{ _("Explain which file to choose and what to do after downloading.") }}'></textarea></div>
       <p class="text-muted">The first save on an existing static page may require applying the HAProxy configuration. Later language, text and file changes take effect immediately. Instructions use plain text.</p>
       <p><a href="{{ url_for('routes.haproxy_config_page') }}">Open HAProxy configuration to apply changes</a></p>
       <div id="portal-files" class="portal-files" data-i18n-skip translate="no"></div>

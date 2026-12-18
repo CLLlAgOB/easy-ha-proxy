@@ -878,7 +878,8 @@
       progress.set("save", "done");
       try {
         await applyConfiguration(progress, 3);
-        progress.finish(true, t("Done. The access page opens at {url}.", { url: "https://" + created.name }));
+        const done = t("Done. The access page opens at {url}.", { url: "https://" + created.name });
+        progress.finish(true, created.message ? t(created.message) + " " + done : done);
         window.setTimeout(() => window.location.reload(), 2500);
       } catch (error) {
         progress.finish(false, (error.message || String(error)) + " " + t("The access page is saved; put it into effect again with the button at the top of the page."));

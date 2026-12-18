@@ -225,6 +225,8 @@
     "Set it up anyway": "Всё равно создать",
     "The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or set it up anyway if you are sure.": "Адрес пока не указывает на этот шлюз, поэтому сертификат не выпустить. Исправьте запись DNS и подождите несколько минут или создайте страницу всё равно, если уверены.",
     "The access page could not be saved.": "Не удалось сохранить страницу доступа.",
+    "Authelia now has a one_factor access rule for this page.": "В Authelia добавлено правило доступа one_factor для этой страницы.",
+    "Authelia was restarted, so the rule is already active.": "Authelia перезапущена, и правило уже действует.",
     "Done. The access page opens at {url}.": "Готово. Страница доступа открывается по адресу {url}.",
     "The access page is saved; put it into effect again with the button at the top of the page.": "Страница доступа сохранена; примените её ещё раз кнопкой вверху страницы.",
     "Visitors sign in once on the access page; after that the site opens from their address without asking.": "Посетитель один раз входит на странице доступа; после этого сайт открывается с его адреса без вопросов.",

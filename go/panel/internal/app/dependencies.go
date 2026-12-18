@@ -46,21 +46,21 @@ type Deps struct {
 	backupUploadLimit       int64
 	haproxy.Paths
 	SOCKET, WhitelistFile, WhitelistGlobalFile, AdminAllowlistFile, LogFile, BanTable, ControlSocket string
-	LogLimit                                                                     int
-	haproxyControlSocket                                                         string
-	haproxyControlTimeout, haproxyGuardedTimeout, haproxyConfirmTimeout          int
-	configTemplates                                                              haproxy.TemplateCache
-	mtlsDir, uiPrefsPath                                                         string
-	uiPrefsMu                                                                    sync.Mutex
-	uiPrefsMemo                                                                  fileMemo[map[string]string]
-	uiDefaultMemo                                                                fileMemo[string]
-	countryReader                                                                *geoip.Reader
-	buildInfoCache                                                               buildinfo.Cache
-	auditLog                                                                     *audit.AuditLog
-	clients                                                                      daemon.Clients
-	portalRootDir, trashDirectory                                                string
-	updateSocket, backupSocket, autheliaConfigdSocket                            string
-	metricsSocket, healthSocket, healthToken, alertSocket, alertToken            string
+	LogLimit                                                                                         int
+	haproxyControlSocket                                                                             string
+	haproxyControlTimeout, haproxyGuardedTimeout, haproxyConfirmTimeout                              int
+	configTemplates                                                                                  haproxy.TemplateCache
+	mtlsDir, uiPrefsPath                                                                             string
+	uiPrefsMu                                                                                        sync.Mutex
+	uiPrefsMemo                                                                                      fileMemo[map[string]string]
+	uiDefaultMemo                                                                                    fileMemo[string]
+	countryReader                                                                                    *geoip.Reader
+	buildInfoCache                                                                                   buildinfo.Cache
+	auditLog                                                                                         *audit.AuditLog
+	clients                                                                                          daemon.Clients
+	portalRootDir, trashDirectory                                                                    string
+	updateSocket, backupSocket, autheliaConfigdSocket                                                string
+	metricsSocket, healthSocket, healthToken, alertSocket, alertToken                                string
 
 	signInPortals             func() map[string]bool
 	autheliaSetCookies        func([]*pycompat.Map) (bool, string)
@@ -151,6 +151,7 @@ func newDeps(cfg *config.Config) *Deps {
 	deps.monitoring = monitoring.Service{Socket: deps.metricsSocket, Display: &deps.displayNames, Audit: deps.Audit(), AlertGet: deps.alertdGet}
 	deps.runtime = proxyruntime.New(proxyruntime.Config{
 		Socket: deps.SOCKET, WhitelistFile: deps.WhitelistFile, WhitelistGlobalFile: deps.WhitelistGlobalFile,
+		ControlSocket: deps.ControlSocket,
 		ExcludeExact:  envOr("UI_EXCLUDE_EXACT", "be_admin,be_stats,be_http_challenge,be_tls_terminator,be_maintenance"),
 		ExcludePrefix: envOr("UI_EXCLUDE_PREFIX", "tbl_"),
 		CountryReader: deps.countryReader, Clients: deps.clients,

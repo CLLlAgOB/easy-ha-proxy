@@ -1,0 +1,26 @@
+{
+  "meta": {
+    "code": "ru",
+    "label": "Русский"
+  },
+  "messages": {
+    "Listening address": "Адрес прослушивания",
+    "Listening IP address": "IP-адрес прослушивания",
+    "Listening port *": "Порт прослушивания *",
+    "Backend address *": "Адрес бэкенда *",
+    "Backend server port": "Порт бэкенда",
+    "Backend server port *": "Порт бэкенда *",
+    "Require sign-in": "Требовать вход",
+    "Ban check": "Проверка банов",
+    "Creates a minimal entry with one backend_host/backend_port pair. Other parameters can be configured on the edit page.": "Создаёт минимальную запись с одной парой backend_host/backend_port. Остальные параметры можно настроить на странице редактирования.",
+    "Health check interval (inter)": "Интервал проверки доступности (inter)",
+    "Require sign-in (tbl_ip_auth)": "Требовать вход (tbl_ip_auth)",
+    "Use TLS for backend health checks": "Проверять доступность бэкендов по TLS",
+    "Backend server list (optional)": "Список серверов бэкенда (необязательно)",
+    "If the list of servers is empty, the proxy uses backend_host and backend_port.": "Если список серверов пуст, прокси использует backend_host и backend_port.",
+    "With a list of servers, the proxy uses the address and port of each server.": "Если список заполнен, прокси использует адрес и порт каждого сервера из списка.",
+    "Round robin (roundrobin)": "По очереди (roundrobin)",
+    "Least connections (leastconn)": "По наименьшему числу соединений (leastconn)",
+    "This action removes the entry from tcp.yml. The HAProxy configuration must be applied separately.": "Запись будет удалена из tcp.yml. Конфигурацию HAProxy нужно применить отдельно."
+  }
+}

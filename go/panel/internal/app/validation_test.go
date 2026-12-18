@@ -2,6 +2,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/proxyruntime"
+	"easy-ha-proxy/panel/internal/pycompat"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,5 +54,32 @@ func TestAllowListKeepsTooWideNetworksRemovable(t *testing.T) {
 		if err != nil || removed != step.removed || added != step.added || string(raw) != step.content {
 			t.Fatalf("%s: removed %v, added %v, %v, file %q", step.value, removed, added, err, raw)
 		}
+	}
+}
+
+func TestTCPProxySaveRejectsHTTPSBindWithoutChangingDraft(t *testing.T) {
+	simpleFixture(t, "root_domain: example.test\n", "sites: []\n")
+	service := testDeps.forwardsService()
+	entry := func(name string, bindPort int64) *pycompat.Map {
+		return pycompat.NewMap("name", name, "bind_port", bindPort,
+			"backend_host", "127.0.0.1", "backend_port", int64(443))
+	}
+	if ok, msg, err := service.SaveTCPFromJSON(testDeps.NewOp(), entry("valid", 8444), "", nil); !ok || err != nil {
+		t.Fatalf("saving a valid proxy to HTTPS backend: ok=%v, message=%q, err=%v", ok, msg, err)
+	}
+	path := testDeps.TCPYAML
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, original := range []string{"", "valid"} {
+		ok, msg, err := service.SaveTCPFromJSON(testDeps.NewOp(), entry("blocked", 443), original, nil)
+		if ok || err != nil || msg != "Port 443 is reserved for HTTPS. Choose a different listening port for the TCP proxy." {
+			t.Errorf("save with original %q: ok=%v, message=%q, err=%v", original, ok, msg, err)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("the rejected saves changed the draft: file=%q, err=%v", after, err)
 	}
 }

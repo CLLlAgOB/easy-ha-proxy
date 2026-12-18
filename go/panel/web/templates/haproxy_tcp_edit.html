@@ -60,7 +60,7 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-bind-ip">Bind IP</label>
+          <label class="form-label" for="field-bind-ip">{{ _("Listening IP address") }}</label>
           <input id="field-bind-ip" name="bind_ip" type="text" class="form-input" placeholder="0.0.0.0"
             value="{{ tcp.bind_ip|default('0.0.0.0') }}">
           <div class="form-help">
@@ -69,7 +69,7 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-bind-port">Bind port *</label>
+          <label class="form-label" for="field-bind-port">{{ _("Listening port *") }}</label>
           <input id="field-bind-port" name="bind_port" type="number" min="1" max="65535" class="form-input" required
             value="{{ tcp.bind_port }}">
           <div class="form-help">
@@ -82,17 +82,16 @@
 
       <div class="form-grid">
         <div class="form-group">
-          <label class="form-label" for="field-backend-host">backend_host</label>
+          <label class="form-label" for="field-backend-host">{{ _("Backend address") }}</label>
           <input id="field-backend-host" name="backend_host" type="text" class="form-input" placeholder="10.0.0.10"
             value="{{ tcp.backend_host|default('') }}">
           <div class="form-help">
-            If no <code>servers</code> list is defined, the
-            <code>backend_host/backend_port</code> pair is used.
+            {{ _("If the list of servers is empty, the proxy uses backend_host and backend_port.") }}
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-backend-port">backend_port</label>
+          <label class="form-label" for="field-backend-port">{{ _("Backend server port") }}</label>
           <input id="field-backend-port" name="backend_port" type="number" min="1" max="65535" class="form-input"
             value="{{ tcp.backend_port|default('') }}">
         </div>
@@ -101,16 +100,16 @@
           <label class="form-label" for="field-balance">Load balancing</label>
           {% set bal = tcp.balance|default('source') %}
           <select id="field-balance" name="balance" class="form-input">
-            <option value="source" {% if bal=='source' %}selected{% endif %}>source</option>
-            <option value="roundrobin" {% if bal=='roundrobin' %}selected{% endif %}>roundrobin</option>
-            <option value="leastconn" {% if bal=='leastconn' %}selected{% endif %}>leastconn</option>
+            <option value="source" {% if bal=='source' %}selected{% endif %}>{{ _("Client IP (source)") }}</option>
+            <option value="roundrobin" {% if bal=='roundrobin' %}selected{% endif %}>{{ _("Round robin (roundrobin)") }}</option>
+            <option value="leastconn" {% if bal=='leastconn' %}selected{% endif %}>{{ _("Least connections (leastconn)") }}</option>
           </select>
         </div>
       </div>
 
       <div class="form-grid">
         <div class="form-group">
-          <label class="form-label" for="field-inter">inter (health-check interval)</label>
+          <label class="form-label" for="field-inter">{{ _("Health check interval (inter)") }}</label>
           <input id="field-inter" name="inter" type="text" class="form-input" placeholder="3s"
             value="{{ tcp.inter|default('3s') }}">
         </div>
@@ -118,7 +117,7 @@
         <div class="form-group">
           <label class="form-label" for="field-zero-trust">
             <input id="field-zero-trust" name="zero_trust" type="checkbox" {% if tcp.zero_trust %}checked{% endif %}>
-            Zero trust (tbl_ip_auth)
+            {{ _("Require sign-in (tbl_ip_auth)") }}
           </label>
           <div class="form-help">
             Require an IP entry in <code>tbl_ip_auth</code> (through Authelia).
@@ -139,7 +138,7 @@
         <div class="form-group">
           <label class="form-label" for="field-ssl-check">
             <input id="field-ssl-check" name="ssl_check" type="checkbox" {% if tcp.ssl_check %}checked{% endif %}>
-            check-ssl for backend servers
+            {{ _("Use TLS for backend health checks") }}
           </label>
           <div class="form-help">
             Only the health check is a TLS handshake; the traffic passes through unchanged.
@@ -149,11 +148,9 @@
 
       <hr>
 
-      <h3>Backend servers (optional)</h3>
+      <h3>{{ _("Backend server list (optional)") }}</h3>
       <p class="form-help">
-        If the server list is not defined, a single
-        <code>backend_host/backend_port</code>. If there is more than one server,
-        <code>backend_host/backend_port</code> are ignored.
+        {{ _("With a list of servers, the proxy uses the address and port of each server.") }}
       </p>
 
       {% set picker_current = tcp.servers_preset or '' %}
@@ -166,7 +163,7 @@
         <thead>
           <tr>
             <th>Name</th>
-            <th>Host</th>
+            <th>{{ _("Backend address") }}</th>
             <th>Port</th>
             <th>Backup</th>
             <th  class="u-w-1">&nbsp;</th>
@@ -228,7 +225,7 @@
     <strong>Delete TCP proxy {{ tcp.name }}?</strong>
   </div>
   <div class="card-body">
-    <p>This action removes the entry from <code>tcp.yml</code>. The HAProxy configuration must be applied separately.</p>
+    <p>{{ _("This action removes the entry from tcp.yml. The HAProxy configuration must be applied separately.") }}</p>
     <form id="form-delete-tcp" method="post" action="{{ url_for('routes.haproxy_tcp_page') }}">
       <input type="hidden" name="action" value="delete">
       <input type="hidden" name="name" value="{{ tcp.name }}">

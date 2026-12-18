@@ -411,7 +411,7 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 		ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 		if ok {
 			ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{domain})
-			return true, withGateRuleOutcome(msg, domain, ruleOK, ruleMsg)
+			return true, withGateRuleOutcome(domain, ruleOK, ruleMsg)
 		}
 		return ok, msg
 	}
@@ -592,9 +592,9 @@ func (service *Service) deleteSiteByName(op *haproxy.Op, name string, disableCer
 	}
 	service.config.Trash.TrashCommit(kept)
 	if disableCertificate {
-		return ok, msg + " The site was moved to the trash. Apply the configuration to disable its unused certificate and stop renewal."
+		return true, siteConfigurationSaved + " The site was moved to the trash. Apply the configuration to disable its unused certificate and stop renewal."
 	}
-	return ok, msg + " The site was moved to the trash and can be restored there."
+	return true, siteConfigurationSaved + " The site was moved to the trash and can be restored there."
 }
 
 func (service *Service) siteInSource(name string) bool {
@@ -681,7 +681,7 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 			}
 		}
 		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, names)
-		message := withGateRuleOutcome(msg, domain, ruleOK, ruleMsg)
+		message := withGateRuleOutcome(domain, ruleOK, ruleMsg)
 		if !ruleOK {
 			info.Set("warning", gateRuleWarning)
 		}
@@ -1054,22 +1054,24 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 			}
 		}
 		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, names)
-		return true, withGateRuleOutcome(msg, domain, ruleOK, ruleMsg), nil
+		return true, withGateRuleOutcome(domain, ruleOK, ruleMsg), nil
 	}
 	return ok, msg, nil
 }
 
-func withGateRuleOutcome(msg, domain string, ruleOK bool, ruleMsg string) string {
+const siteConfigurationSaved = "The site configuration was saved."
+
+func withGateRuleOutcome(domain string, ruleOK bool, ruleMsg string) string {
 	if !ruleOK {
-		return fmt.Sprintf("%s Note: the Authelia login rule for the gate could not be added automatically (%s); add a one_factor rule for %s on the Authelia access rules page.", msg, ruleMsg, domain)
+		return fmt.Sprintf("%s Note: the Authelia login rule for the gate could not be added automatically (%s); add a one_factor rule for %s on the Authelia access rules page.", siteConfigurationSaved, ruleMsg, domain)
 	}
 	if ruleMsg == "rule added" {
-		return msg + " Authelia now has a one_factor access rule for this gate and was restarted to load it; that took effect at once, before the HAProxy apply."
+		return siteConfigurationSaved + " Authelia now has a one_factor access rule for this page. Authelia was restarted, so the rule is already active."
 	}
 	if strings.HasPrefix(ruleMsg, "rule saved") {
-		return fmt.Sprintf("%s The Authelia access rule for this gate was saved, but Authelia could not be restarted to load it; restart it on the Authelia page (%s).", msg, ruleMsg)
+		return fmt.Sprintf("%s The Authelia access rule for this gate was saved, but Authelia could not be restarted to load it; restart it on the Authelia page (%s).", siteConfigurationSaved, ruleMsg)
 	}
-	return msg
+	return siteConfigurationSaved
 }
 
 func (service *Service) ensureAccessGateAutheliaRule(op *haproxy.Op, domains []string) (bool, string) {
@@ -1216,7 +1218,7 @@ func (service *Service) SaveAccessSiteIdentity(op *haproxy.Op, name string, doma
 	ok, message := service.SaveSiteRawLocked(op, name, updated)
 	if ok && !validation.PyEqual(d, raw.Value("domain")) {
 		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{d})
-		message = withGateRuleOutcome(message, d, ruleOK, ruleMsg)
+		message = withGateRuleOutcome(d, ruleOK, ruleMsg)
 	}
 	return ok, message, nil
 }

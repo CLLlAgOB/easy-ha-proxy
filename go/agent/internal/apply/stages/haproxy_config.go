@@ -103,6 +103,7 @@ func haproxyConfig(b *Builder) []engine.Step {
 	shieldDir := b.S("{{ (whitelist_global_file | default('/etc/haproxy/whitelist.ip')) | dirname }}")
 	secret := b.S("{{ haproxy_admin_proxy_secret }}")
 	notify := []string{validateHaproxy, applyHaproxy}
+	applyRestored := b.Bool("{{ haproxy_apply_restored_config | default(false) | bool }}")
 	metrics := b.Bool("{{ metrics_export_enabled | default(false) | bool }}")
 
 	var stats []os.FileInfo // nil entry: absent
@@ -253,6 +254,17 @@ func haproxyConfig(b *Builder) []engine.Step {
 				return nil, err
 			}
 			f := res.(*engine.File)
+			if applyRestored && b.Shared != nil {
+				raw := managedRaw
+				if active {
+					raw = runtimeRaw
+				}
+				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: raw}
+			} else if r.Mode == engine.Apply && active && b.Shared != nil &&
+				imageUpdateKeepsAppliedHAProxy(b.Sys, filepath.Join(b.S("{{ app_dir }}"), "backups", "haproxy"), f, runtimeRaw) {
+				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: runtimeRaw}
+				r.Notify(recordAppliedHAProxy)
+			}
 			f.Validate = func(sys *engine.System, tmp string) error {
 				// The secret reaches haproxy -c in its environment, as the
 				// task's environment: gives it, never in the argument list.
@@ -268,6 +280,14 @@ func haproxyConfig(b *Builder) []engine.Step {
 			}
 			return f, nil
 		}},
+		// The archive can put the desired file on disk before reconciliation
+		// sees it, while the running HAProxy still serves the old config.
+		engine.Step{Name: "Apply restored HAProxy configuration",
+			When: func(*engine.Run) bool { return applyRestored },
+			Build: func(r *engine.Run) (engine.Resource, error) {
+				r.Notify(validateHaproxy, applyHaproxy, recordAppliedHAProxy)
+				return nil, nil
+			}},
 		engine.Step{Name: "server-state | Refresh administrative state without transport overrides", When: onState,
 			Resource: &engine.Command{Argv: []string{"/usr/local/sbin/haproxy-state-dump"}}},
 		engine.Step{Name: "Ensure HAProxy is enabled and running after configuration", Resource: Unit("haproxy", engine.Bool(true), "started")},

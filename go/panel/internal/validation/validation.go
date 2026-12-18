@@ -235,6 +235,18 @@ func ValidatePort(value any, label string) (int64, error) {
 	return port, nil
 }
 
+// ValidateTCPBindPort reserves the public HTTPS listener for HAProxy's sites and panel.
+func ValidateTCPBindPort(value any, label string) (int64, error) {
+	port, err := ValidatePort(value, label)
+	if err != nil {
+		return 0, err
+	}
+	if port == 443 {
+		return 0, ValueErr("Port 443 is reserved for HTTPS. Choose a different listening port for the TCP proxy.")
+	}
+	return port, nil
+}
+
 func ControlPlaneDomains(configText string) map[string][]string {
 	domains := map[string][]string{}
 	for _, m := range controlPlaneACL.FindAllStringSubmatch(configText, -1) {
@@ -767,7 +779,7 @@ func validateTCP(proxyV any, index int) error {
 	if _, err := ValidateHost(pycompat.OrValue(proxy.Value("bind_ip"), "0.0.0.0"), p+".bind_ip"); err != nil {
 		return err
 	}
-	if _, err := ValidatePort(proxy.Value("bind_port"), p+".bind_port"); err != nil {
+	if _, err := ValidateTCPBindPort(proxy.Value("bind_port"), p+".bind_port"); err != nil {
 		return err
 	}
 	balance := pycompat.Strip(pycompat.OrValue(proxy.Value("balance"), "source"))

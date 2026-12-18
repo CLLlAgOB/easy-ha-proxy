@@ -9,6 +9,7 @@ import (
 
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -48,34 +49,7 @@ func (service *Service) haproxyCfgEnv() *jinja.Environment {
 	return env
 }
 
-// Spec is _spec_from_documents.
-type Spec struct {
-	Sites      any
-	TCP        any
-	ConfigVars *pycompat.Map
-}
-
-func specFromDocuments(sitesDoc, tcpDoc, configVars *pycompat.Map) Spec {
-	sites, has := sitesDoc.Get("sites")
-	if !has {
-		sites = []any{}
-	}
-	if _, ok := pycompat.AsList(sites); !ok {
-		sites = []any{}
-	}
-	tcp := tcpDoc.Value("tcp_proxies")
-	if tcp == nil {
-		tcp = tcpDoc.Value("tcp")
-	}
-	if _, ok := pycompat.AsList(tcp); !ok {
-		tcp = []any{}
-	}
-	cv := configVars
-	if cv == nil || cv.Len() == 0 {
-		cv = pyyaml.NewMap()
-	}
-	return Spec{Sites: sites, TCP: tcp, ConfigVars: cv}
-}
+type Spec = configsnapshot.Spec
 
 func sourceBundleDocuments(b Bundle) (*pycompat.Map, *pycompat.Map, *pycompat.Map, error) {
 	if !bundleComplete(b) {
@@ -101,11 +75,11 @@ func specFromSourceBundle(b Bundle) (Spec, error) {
 	if err != nil {
 		return Spec{}, err
 	}
-	return specFromDocuments(w, t, v), nil
+	return configsnapshot.FromDocuments(w, t, v), nil
 }
 
 func (service *Service) renderHAProxyCfgFromDocuments(sitesDoc, tcpDoc, configVars *pycompat.Map, extra map[string]any) (string, error) {
-	spec := specFromDocuments(sitesDoc, tcpDoc, configVars)
+	spec := configsnapshot.FromDocuments(sitesDoc, tcpDoc, configVars)
 	ctx := map[string]any{}
 	configVars.Each(func(k, v any) { ctx[jinja.Str(k)] = v })
 	ctx["sites"] = spec.Sites

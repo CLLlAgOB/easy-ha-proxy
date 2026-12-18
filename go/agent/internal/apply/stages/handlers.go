@@ -17,6 +17,7 @@ var handlerOrder = []Part{
 	{Name: "handler/build_pems_and_reload", Role: "cert", File: "build_pems_and_reload", Build: handlerBuildPEMs},
 	{Name: "handler/validate haproxy", Role: "haproxy", File: validateHaproxy, Build: handlerValidateHaproxy},
 	{Name: "handler/apply haproxy", Role: "haproxy", File: applyHaproxy, Build: handlerApplyHaproxy},
+	{Name: "handler/record applied HAProxy state", Role: "haproxy-admin", File: recordAppliedHAProxy, Build: handlerRecordAppliedHAProxy},
 	{Name: "handler/apparmor rsyslogd reload", Role: "haproxy", File: apparmorRsyslog, Build: handlerAppArmor},
 	{Name: "handler/rsyslog | restart", Role: "haproxy", File: "rsyslog | restart", Build: func(*Builder) []engine.Step {
 		return []engine.Step{{Name: "rsyslog | restart", Resource: Unit("rsyslog", nil, "restarted")}}

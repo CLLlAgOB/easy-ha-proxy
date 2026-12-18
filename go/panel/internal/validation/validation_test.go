@@ -39,6 +39,8 @@ func TestProtectedVarsIncludeHostOwnedPaths(t *testing.T) {
 
 func TestSiteAndDefaultValidationCoverRenderedValues(t *testing.T) {
 	for _, tc := range []struct{ kind, yaml, field string }{
+		{"tcp", "tcp_proxies:\n- name: test\n  bind_port: 443\n", "Port 443 is reserved for HTTPS."},
+		{"tcp", "tcp_proxies:\n- name: test\n  bind_port: 8444\n  backend_host: 127.0.0.1\n  backend_port: 443\n", ""},
 		{"vars", "site_defaults:\n  health_uri: '/status extra'\n", "health_uri"},
 		{"vars", "site_defaults:\n  err_window: '20s extra'\n", "err_window"},
 		{"vars", "site_defaults:\n  add_headers:\n    X-Test: '100%'\n", "add_headers"},

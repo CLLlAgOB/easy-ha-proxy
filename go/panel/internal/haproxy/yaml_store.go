@@ -18,6 +18,7 @@ import (
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -128,29 +129,6 @@ func loadYAMLDoc(raw []byte, invalidMsg string) (any, error) {
 	return v, nil
 }
 
-func sourceBundleSHA256(b Bundle) *pycompat.Map {
-	names := make([]string, 0, len(b))
-	for n := range b {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	m := pyyaml.NewMap()
-	for _, n := range names {
-		sum := sha256.Sum256(b[n])
-		m.Set(n, hex.EncodeToString(sum[:]))
-	}
-	return m
-}
-
-// pyUTCNowZ is datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z".
-func pyUTCNowZ() string {
-	t := time.Now().UTC()
-	if t.Nanosecond()/1000 == 0 {
-		return t.Format("2006-01-02T15:04:05") + "Z"
-	}
-	return t.Format("2006-01-02T15:04:05.000000") + "Z"
-}
-
 func (service *Service) persistAppliedStateBundle(cfgText string, b Bundle) error {
 	if !bundleComplete(b) {
 		return &validation.ValueError{Msg: "The applied configuration source bundle is incomplete"}
@@ -166,10 +144,7 @@ func (service *Service) persistAppliedStateBundle(cfgText string, b Bundle) erro
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte(cfgText))
-	state := pycompat.NewMap("ts", pyUTCNowZ(), "haproxy_cfg_sha256", hex.EncodeToString(sum[:]),
-		"haproxy_cfg_len", int64(len(cfgText)), "source_sha256", sourceBundleSHA256(b),
-		"sites", spec.Sites, "tcp", spec.TCP, "config_vars", spec.ConfigVars)
+	state := configsnapshot.Metadata([]byte(cfgText), b, spec)
 	snap := map[string]string{"vars.yml": service.StateVars, "websites.yml": service.StateWebsites, "tcp.yml": service.StateTCP}
 	for _, n := range []string{"vars.yml", "websites.yml", "tcp.yml"} {
 		if err := AtomicWriteSnapshot(snap[n], b[n], 0o600); err != nil {
@@ -257,7 +232,7 @@ func (service *Service) getCurrentSpec() (Spec, error) {
 	if err != nil {
 		return Spec{}, err
 	}
-	return specFromDocuments(w, t, v), nil
+	return configsnapshot.FromDocuments(w, t, v), nil
 }
 
 // SaveAppliedStateStrict is save_applied_state_strict.

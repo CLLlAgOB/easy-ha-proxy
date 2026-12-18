@@ -14,6 +14,7 @@ import (
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
 	"golang.org/x/sys/unix"
 )
 
@@ -920,32 +921,13 @@ func SyncRuntimeAutheliaRulesToManaged(out io.Writer, directory, runtimeConfig s
 	if !isRegularFile(managedPath) || !isRegularFile(runtimeConfig) {
 		return false, nil
 	}
-	runtimeDoc, err := loadBoundedRuntimeYAML(runtimeConfig)
-	if err != nil {
-		return false, nil
-	}
-	access, ok := runtimeDoc.Value("access_control").(*pyyaml.Map)
-	if !ok || access == nil {
-		return false, nil
-	}
-	rules, ok := access.Value("rules").([]any)
-	if !ok {
-		return false, nil
-	}
-	for _, r := range rules {
-		if _, isMap := r.(*pyyaml.Map); !isMap {
-			return false, nil
-		}
-	}
 	managed, err := LoadYAMLMapping(managedPath)
 	if err != nil {
 		return false, err
 	}
 	current := managed.Value("authelia_access_control_rules")
-	if yamlValuesEqual(rules, current) {
-		return false, nil
-	}
-	if len(rules) == 0 && truthy(current) {
+	rules, ok := authelia.RuntimeAccessRules(runtimeConfig, current)
+	if !ok || yamlValuesEqual(rules, current) {
 		return false, nil
 	}
 	if _, err := BackupConfiguration(out, directory); err != nil {

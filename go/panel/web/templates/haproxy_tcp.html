@@ -22,7 +22,7 @@
     <strong>Message</strong>
   </div>
   <div class="card-body">
-    <pre class="pre-wrap mono" >{{ message }}</pre>
+    <pre class="pre-wrap mono" >{{ _(message) }}</pre>
   </div>
 </div>
 {% endif %}
@@ -42,10 +42,10 @@
       <thead>
         <tr>
           <th>Name</th>
-          <th>Bind</th>
-          <th>Zero trust</th>
-          <th>Ban check</th>
-          <th>Backend(s)</th>
+          <th>{{ _("Listening address") }}</th>
+          <th>{{ _("Require sign-in") }}</th>
+          <th>{{ _("Ban check") }}</th>
+          <th>{{ _("Backends") }}</th>
           <th  class="u-w-1">&nbsp;</th>
         </tr>
       </thead>
@@ -116,8 +116,7 @@
   <div class="card-header">
     <h2>Add TCP proxy</h2>
     <div class="table-meta">
-      Creates a minimal entry with one <code>backend_host/backend_port</code> pair.
-      Other parameters can be configured on the edit page.
+      {{ _("Creates a minimal entry with one backend_host/backend_port pair. Other parameters can be configured on the edit page.") }}
     </div>
   </div>
 
@@ -133,13 +132,13 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-new-bind-ip">Bind IP</label>
+          <label class="form-label" for="field-new-bind-ip">{{ _("Listening IP address") }}</label>
           <input id="field-new-bind-ip" name="bind_ip" type="text" class="form-input" placeholder="0.0.0.0"
             value="0.0.0.0">
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-new-bind-port">Bind port *</label>
+          <label class="form-label" for="field-new-bind-port">{{ _("Listening port *") }}</label>
           <input id="field-new-bind-port" name="bind_port" type="number" min="1" max="65535" class="form-input" required
             placeholder="6690">
         </div>
@@ -158,13 +157,13 @@
         </div>
 
         <div class="form-group" id="field-new-backend-host-group">
-          <label class="form-label" for="field-new-backend-host">backend_host *</label>
+          <label class="form-label" for="field-new-backend-host">{{ _("Backend address *") }}</label>
           <input id="field-new-backend-host" name="backend_host" type="text" class="form-input" required
             placeholder="10.0.0.10">
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="field-new-backend-port">backend_port *</label>
+          <label class="form-label" for="field-new-backend-port">{{ _("Backend server port *") }}</label>
           <input id="field-new-backend-port" name="backend_port" type="number" min="1" max="65535" class="form-input"
             required placeholder="6690">
         </div>
@@ -172,9 +171,9 @@
         <div class="form-group">
           <label class="form-label" for="field-new-balance">Load balancing</label>
           <select id="field-new-balance" name="balance" class="form-input">
-            <option value="source" selected>source</option>
-            <option value="roundrobin">roundrobin</option>
-            <option value="leastconn">leastconn</option>
+            <option value="source" selected>{{ _("Client IP (source)") }}</option>
+            <option value="roundrobin">{{ _("Round robin (roundrobin)") }}</option>
+            <option value="leastconn">{{ _("Least connections (leastconn)") }}</option>
           </select>
         </div>
       </div>
@@ -183,7 +182,7 @@
         <div class="form-group">
           <label class="form-label">
             <input type="checkbox" name="zero_trust" checked>
-            Zero trust (tbl_ip_auth)
+            {{ _("Require sign-in (tbl_ip_auth)") }}
           </label>
         </div>
 

@@ -911,19 +911,14 @@ impl Shared {
             e.enforcer.clone()
         };
         let before = enforcer.clone();
-        let held = self
-            .db
-            .scheduled_bans()?
-            .get(&checked)
-            .copied()
-            .unwrap_or(0);
+        let (held, scheduled_code) = self.db.scheduled_ban(&checked)?.unwrap_or_default();
         let mut refused = String::new();
-        let mut lifted = false;
+        let mut lifted_code = None;
         let mut released = false;
         let io_res: EResult<()> = (|| {
-            match enforcer.lift(&checked) {
-                Ok(l) => {
-                    lifted = l;
+            match enforcer.lift_with_code(&checked) {
+                Ok(code) => {
+                    lifted_code = code;
                     match enforcer.release(&checked) {
                         Ok(r) => released = r,
                         Err(e) if e.ban_table_unsure() => {
@@ -942,6 +937,7 @@ impl Shared {
             Ok(())
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
+        let lifted = lifted_code.is_some();
         // The schedule stays when HAProxy answered but would not let the ban
         // go (refused, table unreadable): a ban left in the table without
         // its schedule is an orphan, which the enforcement pass takes on
@@ -974,7 +970,11 @@ impl Shared {
         let legacy = e.settle_legacy_observed(&checked);
         if held != 0 || lifted || manual || legacy != 0 {
             let code = if held != 0 || lifted {
-                ADAPTIVE_BAN_CODE
+                lifted_code
+                    .or_else(|| {
+                        crate::enforcer::is_adaptive_code(scheduled_code).then_some(scheduled_code)
+                    })
+                    .unwrap_or(ADAPTIVE_BAN_CODE)
             } else if manual {
                 MANUAL_BAN_CODE
             } else {

@@ -229,7 +229,7 @@ func (c *Ctx) liveView() (*pycompat.Map, error) {
 	connOrder, connections := c.App.Deps.connectionTable()
 	limits := c.App.Deps.connectionLimits()
 	burst, concurrent := limits.Value("burst").(int64), limits.Value("concurrent").(int64)
-	allowed := networksIn(c.App.Deps.WhitelistGlobalFile)
+	allowed := c.App.Deps.globalAllowlistNetworks()
 	authTable, err := c.App.Deps.runtime.GetIPAuthTable()
 	if err != nil {
 		authTable = pycompat.NewMap()
@@ -479,7 +479,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 	if adminListExemptsBans(deps.HAProxyCfgPath) && listedIn(ip, adminAllowlistNetworks(deps)) {
 		return &api.LiveBan{Error: "The address is on the admin allow list, so a ban would not apply"}, nil
 	}
-	if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
+	if listedIn(ip, deps.globalAllowlistNetworks()) {
 		if !dropAllowlist {
 			return &api.LiveBan{AllowListed: true, Error: "The address is on the global allow list, so a ban would not apply"}, nil
 		}
@@ -487,7 +487,7 @@ func (deps *Deps) banAddress(ip, clientIP string, dropAllowlist bool) (*api.Live
 		if errText != "" {
 			return &api.LiveBan{Error: "Could not update the allow list: " + errText}, nil
 		}
-		if listedIn(ip, networksIn(deps.WhitelistGlobalFile)) {
+		if listedIn(ip, deps.globalAllowlistNetworks()) {
 			return &api.LiveBan{Error: "The address is allowed by a network range, not its own entry. Remove or narrow that range first, then ban."}, nil
 		}
 		if !removed {

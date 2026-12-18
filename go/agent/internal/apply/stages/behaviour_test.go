@@ -649,9 +649,37 @@ func TestTheUpgradeGuardGetsItsArgumentsWithoutShellSplitting(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+func TestRestoredHAProxyConfigNotifiesValidationAndApply(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		restore  bool
+		notified bool
+		want     string
+	}{
+		{name: "unchanged regular apply"},
+		{name: "already restored on disk", restore: true, want: "validate haproxy,apply haproxy,record applied HAProxy state"},
+		{name: "restore also changed the file", restore: true, notified: true, want: "validate haproxy,apply haproxy,record applied HAProxy state"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := &engine.System{}
+			extra := map[string]any{"haproxy_apply_restored_config": tc.restore}
+			steps := buildPart(t, "haproxy/config", sys, extra)
+			run := engine.NewRun(engine.Apply, sys, nil)
+			if tc.notified {
+				run.Notify(validateHaproxy, applyHaproxy)
+			}
+			if err := run.Do("haproxy/config", pick(t, steps, "Apply restored HAProxy configuration")); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(run.Notified(), ","); got != tc.want {
+				t.Fatalf("notified %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A changed HAProxy environment or secret drop-in needs a restart: a reload
 // keeps the old environment.
-
 func TestAChangedHAProxyEnvironmentRestartsInsteadOfReloading(t *testing.T) {
 	for _, changed := range []string{"", "haproxy_runtime_environment", "haproxy_secret_dropin"} {
 		var calls []string
