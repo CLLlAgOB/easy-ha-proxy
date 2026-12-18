@@ -188,17 +188,18 @@ func (a *App) registerRuntimeTables() {
 
 	change := func(action, field string, apply func(backend, server, value any) (*pycompat.Map, error)) HandlerFunc {
 		return func(c *Ctx) error {
-			raw := c.silentJSONMap()
-			payload, ok := pycompat.AsMap(raw)
-			if !ok {
-				return pycompat.MissingAttribute(raw, "get")
-			}
-			entry := AuditEntry{ObjectType: "server", ObjectID: c.serverTarget(payload)}
+			entry := AuditEntry{ObjectType: "server"}
 			if !c.Superadmin() {
 				entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 				c.RecordRequest(action, entry)
 				return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 			}
+			raw := c.silentJSONMap()
+			payload, ok := pycompat.AsMap(raw)
+			if !ok {
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid request format"))
+			}
+			entry.ObjectID = c.serverTarget(payload)
 			result, err := apply(payload.Value("backend"), payload.Value("server"), payload.Value(field))
 			if err != nil {
 				entry.Result, entry.Detail = auditResultFailure, err.Error()

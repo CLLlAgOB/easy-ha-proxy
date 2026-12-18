@@ -18,6 +18,7 @@ type quiescer interface {
 // stopped for a restore.
 type quiesce struct {
 	enabled, stopContainers bool
+	configurationOnly       bool
 	units, containers       []string
 	// released were unpaused early; exit still waits for their health.
 	released []string
@@ -26,6 +27,10 @@ type quiesce struct {
 // newQuiesce is replaced by the tests.
 var newQuiesce = func(enabled, stopContainers bool) quiescer {
 	return &quiesce{enabled: enabled, stopContainers: stopContainers}
+}
+
+var newConfigurationQuiesce = func() quiescer {
+	return &quiesce{enabled: true, stopContainers: true, configurationOnly: true}
 }
 
 func (q *quiesce) enter() (err error) {
@@ -39,7 +44,7 @@ func (q *quiesce) enter() (err error) {
 			q.exit()
 		}
 	}()
-	if which("systemctl") {
+	if !q.configurationOnly && which("systemctl") {
 		for _, unit := range quiesceUnits {
 			r, err := run([]string{"systemctl", "is-active", "--quiet", unit}, runOptions{})
 			if err != nil || r.Code != 0 {
@@ -52,8 +57,13 @@ func (q *quiesce) enter() (err error) {
 		}
 	}
 	if which("docker") {
-		_, _ = run([]string{"docker", "exec", "authelia-redis", "redis-cli", "SAVE"}, runOptions{})
-		for _, container := range quiesceContainers {
+		containers := quiesceContainers
+		if q.configurationOnly {
+			containers = []string{"haproxy-admin", "authelia"}
+		} else {
+			_, _ = run([]string{"docker", "exec", "authelia-redis", "redis-cli", "SAVE"}, runOptions{})
+		}
+		for _, container := range containers {
 			if strings.TrimSpace(commandOutput("docker", "inspect", "-f", "{{.State.Running}}", container)) != "true" {
 				continue
 			}

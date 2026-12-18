@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CERTS_DIR="{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}"
-CERTS_AVAILABLE="{{ haproxy_certs_available_dir | default('/etc/haproxy/certs-available') }}"
+CERTS_DIR={{ haproxy_certs_dir | default('/etc/haproxy/certs') | quote }}
+CERTS_AVAILABLE={{ haproxy_certs_available_dir | default('/etc/haproxy/certs-available') | quote }}
 HAPROXY_SERVICE="haproxy"
 HAPROXY_GROUP="haproxy"      # the group haproxy runs under
 LIVE_DIR="/etc/letsencrypt/live"
@@ -27,7 +27,7 @@ is_pinned() {
   [[ -s "$CERTS_AVAILABLE/$stem/.pinned" ]]
 }
 
-build_pem() {
+build_pem() (
   local lineage="$1"   # the lineage name (domain.local, domain.local-ecdsa ...)
   local dest="$2"      # /etc/haproxy/certs/domain.local-ecdsa.pem
 
@@ -42,7 +42,6 @@ build_pem() {
     return 0
   fi
 
-  local tmp="${dest}.tmp.$$"
   local fc="$LIVE_DIR/$lineage/fullchain.pem"
   local pk="$LIVE_DIR/$lineage/privkey.pem"
 
@@ -51,7 +50,15 @@ build_pem() {
     return 0
   fi
 
+  if [[ "${dest%/*}" != "$CERTS_DIR" || "${dest##*/}" != *.pem ]]; then
+    echo "ERROR: certificate manifest has an invalid destination: $dest" >&2
+    return 1
+  fi
+  local tmp
   umask 077
+  tmp="$(mktemp -- "$CERTS_DIR/.pem.XXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
   cat "$fc" "$pk" > "$tmp"
 
   # Permissions: root:haproxy, 0640
@@ -63,9 +70,9 @@ build_pem() {
   fi
   chmod 0640 "$tmp"
 
-  mv -f "$tmp" "$dest"
+  mv -fT -- "$tmp" "$dest"
   echo "Built: $dest"
-}
+)
 
 MANIFEST="$CERTS_DIR/manifest.json"
 

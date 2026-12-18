@@ -246,13 +246,15 @@ func (deps *Deps) simpleAccessPageReady() bool {
 	return false
 }
 
+const simplePassthroughAccess = "This site passes encrypted traffic straight to its server. HAProxy cannot enforce sign-in or the access page for it."
+
 const simpleNoAccessPage = "There is no working access page yet. Set it up on the Access page first."
 
 // simpleZeroTrust mirrors the HAProxy template: zero trust refuses addresses
 // that did not sign in on an access page, except on the gate itself and on a
 // site already limited to a list of addresses.
 func simpleZeroTrust(eff *pycompat.Map) bool {
-	if !truthy(eff.Value("zero_trust")) || eff.Value("access_gate") == true {
+	if truthy(eff.Value("tcp_passthrough")) || !truthy(eff.Value("zero_trust")) || eff.Value("access_gate") == true {
 		return false
 	}
 	allow, _ := pycompat.AsList(eff.Value("allow_ips"))
@@ -319,7 +321,8 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 	domain := strings.ToLower(pycompat.OrStr(pycompat.OrValue(eff.Value("domain"), eff.Value("name"))))
 	host, port, serverEditable := simpleServer(raw)
 	var reasons []any
-	if truthy(eff.Value("tcp_passthrough")) {
+	passthrough := truthy(eff.Value("tcp_passthrough"))
+	if passthrough {
 		reasons = append(reasons, handPassthrough)
 	}
 	if !serverEditable {
@@ -329,7 +332,7 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 		reasons = append(reasons, handClientCerts)
 	}
 	zeroTrust := simpleZeroTrust(eff)
-	accessEditable := true
+	accessEditable := !passthrough
 	if allow, ok := pycompat.AsList(eff.Value("allow_ips")); ok && len(allow) > 0 {
 		reasons = append(reasons, handAllowIPs)
 		accessEditable = false
@@ -403,7 +406,7 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 		backendsets.PresetField, pycompat.OrStr(raw.Value(backendsets.PresetField)),
 		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
 		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
-		"access", access, "two_factor", twoFactor, "access_editable", accessEditable,
+		"access", access, "two_factor", twoFactor, "access_editable", accessEditable, "passthrough", passthrough,
 		"access_text", simpleAccessText(access, twoFactor, zeroTrust), "zero_trust", zeroTrust,
 		"paused", truthy(eff.Value("paused")), "status", status, "status_text", simpleStatusText[status],
 		"certificate", certState,
@@ -617,8 +620,16 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 		return false, simpleNoAccessPage, ""
 	}
 	extra := pycompat.NewMap("backend_ssl", req.TLS, "backend_ssl_verify", req.Verify)
-	if req.Access == "gate" {
-		extra.Set("zero_trust", true)
+	probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain)
+	eff, err := deps.EffectiveSiteSettings(probe)
+	if err != nil {
+		return false, err.Error(), ""
+	}
+	if truthy(eff.Value("tcp_passthrough")) && (req.Access == "gate" || req.Access == "signin") {
+		return false, simplePassthroughAccess, ""
+	}
+	if req.Access == "gate" || truthy(eff.Value("zero_trust")) {
+		extra.Set("zero_trust", req.Access == "gate")
 	}
 	if req.BackendSet != "" {
 		extra.Set(backendsets.PresetField, req.BackendSet)
@@ -627,8 +638,7 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 		// "Everyone" and the access page mean no sign-in, as they do when a
 		// site is changed: site defaults that turn Authelia on do not get
 		// to put it back (where it may not even reach the address).
-		probe := pycompat.NewMap("name", req.Domain, "domain", req.Domain)
-		if eff, err := deps.EffectiveSiteSettings(probe); err == nil && siteLoginApplies(eff) {
+		if truthy(eff.Value("authelia_enabled")) {
 			extra.Set("authelia_enabled", false)
 		}
 	}
@@ -660,6 +670,20 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 // when it is not the simple pages' to change. What was ignored is cleared
 // from req, so the audit record names only what the save could change.
 func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, revision any) (bool, string, string, *pycompat.Map, error) {
+	_, previous, preview, err := deps.sitesService().SiteRawAndEffective(name)
+	if err != nil {
+		return false, "", "", nil, err
+	}
+	var login *siteLogin
+	var cookies []string
+	var cookiesKnown bool
+	if siteLoginApplies(preview) {
+		current := deps.LoadSiteLogin(preview)
+		login = &current
+		cookies, cookiesKnown = current.CookieDomains, current.CookiesKnown
+	} else if req.Access == "signin" {
+		cookies, cookiesKnown = deps.AutheliaCookieDomains()
+	}
 	release, err := op.Lock("websites")
 	if err != nil {
 		return false, "", "", nil, err
@@ -682,10 +706,19 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 			msg = serr.Error()
 			return nil
 		}
-		var login *siteLogin
-		if siteLoginApplies(before) {
-			l := deps.LoadSiteLogin(before)
-			login = &l
+		if revision == nil {
+			if changed := haproxy.CheckEntryRevision(raw, haproxy.EntryRevision(previous), "This site"); changed != nil {
+				msg = changed.Error()
+				return nil
+			}
+		}
+		if !validation.PyEqual(before, preview) {
+			msg = "The site settings changed in another session. Reload the page and try again."
+			return nil
+		}
+		if truthy(before.Value("tcp_passthrough")) && (req.Access == "gate" || req.Access == "signin") {
+			msg = simplePassthroughAccess
+			return nil
 		}
 		view := simpleSiteView(raw, before, simpleBackendState{known: true}, pycompat.NewMap(), login)
 		site := pycompat.CopyMap(raw)
@@ -767,7 +800,7 @@ func (deps *Deps) simpleUpdateSite(op *Op, name string, req *simpleSiteRequest, 
 		if e != nil {
 			return e
 		}
-		if refusal := deps.loginRefusal(before, after); refusal != "" {
+		if refusal := loginRefusalForCookies(before, after, cookies, cookiesKnown); refusal != "" {
 			msg = simpleLoginUncovered
 			return nil
 		}

@@ -118,11 +118,8 @@ func (deps *Deps) LoadRulesYAML() (string, error) {
 }
 
 // SaveRulesFromYAML is save_rules_from_yaml.
-func (deps *Deps) SaveRulesFromYAML(rulesYAML string, expectedRevision string, haveRevision bool) (bool, string) {
-	payload := pycompat.NewMap("action", "rules_set", "rules_yaml", rulesYAML)
-	if haveRevision {
-		payload.Set("expected_revision", expectedRevision)
-	}
+func (deps *Deps) SaveRulesFromYAML(rulesYAML string, expectedRevision string) (bool, string) {
+	payload := pycompat.NewMap("action", "rules_set", "rules_yaml", rulesYAML, "expected_revision", expectedRevision)
 	resp := deps.ConfigdRequest(payload)
 	if !truthy(resp.Value("ok")) {
 		return false, pyStr(pycompat.OrValue(resp.Value("error"), "Failed to save rules via authelia-configd"))
@@ -132,7 +129,9 @@ func (deps *Deps) SaveRulesFromYAML(rulesYAML string, expectedRevision string, h
 
 func (deps *Deps) initAutheliaACL() {
 	deps.autheliaLoadRulesYAML = deps.LoadRulesYAML
-	deps.autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) { return deps.SaveRulesFromYAML(text, "", false) }
+	deps.autheliaSaveRulesFromYAML = func(_ *Op, text string, original []any) (bool, string) {
+		return deps.SaveRulesFromYAML(text, rulesRevision(original))
+	}
 	deps.autheliaConfigdRequest = func(p *pycompat.Map) (*pycompat.Map, error) { return deps.ConfigdRequest(p), nil }
 }
 
@@ -820,7 +819,7 @@ func (a *App) registerAutheliaACL() {
 			if err != nil {
 				return err
 			}
-			ok, msg := a.Deps.SaveRulesFromYAML(dumped, rulesRevision(original), true)
+			ok, msg := a.Deps.SaveRulesFromYAML(dumped, rulesRevision(original))
 			cat := "danger"
 			if ok {
 				cat = "success"

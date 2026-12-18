@@ -358,3 +358,14 @@ func TestTransactionStateRoundTrip(t *testing.T) {
 		t.Fatalf("status: %v", status)
 	}
 }
+
+func TestTLSPathPolicyRequiresAnAbsoluteFileName(t *testing.T) {
+	for _, option := range []string{"crt", "ca-file", "crl-file", "issuers-chain-path"} {
+		if err := policyFilePaths("frontend", "bind", []string{"bind", "127.0.0.1:8443", option, "test.pem"}, ""); err == nil {
+			t.Fatalf("accepted a relative %s path", option)
+		}
+	}
+	if err := policyFilePaths("backend", "default-server", []string{"default-server", "ca-file", "/etc/haproxy/ca/test.pem"}, ""); err != nil {
+		t.Fatal(err)
+	}
+}

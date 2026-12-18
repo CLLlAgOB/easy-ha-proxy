@@ -7,16 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // File is the template and copy modules: a regular file with this content,
 // owner, group and mode.
 type File struct {
-	Path          string
-	Content       []byte
-	Owner, Group  string
-	Mode          os.FileMode
-	OnlyIfMissing bool // force: false -- write it if absent, never touch it after
+	Path           string
+	Content        []byte
+	Owner, Group   string
+	Mode           os.FileMode
+	OnlyIfMissing  bool  // force: false -- write it if absent, never touch it after
+	PinnedMaxBytes int64 // use a bounded, no-follow read and a descriptor-relative write
 	// Validate is the template module's validate: run on the new content in
 	// a temporary file before it replaces the old one; an error keeps the old.
 	Validate func(sys *System, tmpPath string) error
@@ -57,7 +60,11 @@ func (f *File) Check(sys *System) (Change, error) {
 		return Change{Needed: true, Summary: "replace a " + fi.Mode().Type().String() + " with a file"}, nil
 	}
 	var notes []string
-	current, err := os.ReadFile(sys.Path(f.Path))
+	read := os.ReadFile
+	if f.PinnedMaxBytes > 0 {
+		read = func(path string) ([]byte, error) { return hostfile.ReadRegular(path, f.PinnedMaxBytes) }
+	}
+	current, err := read(sys.Path(f.Path))
 	if err != nil {
 		return Change{}, err
 	}
@@ -80,6 +87,18 @@ func (f *File) Apply(sys *System, _ Change) error {
 	uid, gid, err := sys.ids(f.Owner, f.Group)
 	if err != nil {
 		return err
+	}
+	if f.PinnedMaxBytes > 0 && (f.writeContent || f.fixAttrs) {
+		if f.Validate != nil {
+			return fmt.Errorf("a pinned file cannot use a path-based validator: %s", f.Path)
+		}
+		path := sys.Path(f.Path)
+		dir, err := hostfile.OpenDirectory(filepath.Dir(path), 0)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		return hostfile.WriteAtomicOwnedAt(dir, filepath.Base(path), f.Content, f.Mode, uid, gid)
 	}
 	if f.writeContent {
 		var check func(string) error

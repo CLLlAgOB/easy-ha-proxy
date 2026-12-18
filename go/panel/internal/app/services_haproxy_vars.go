@@ -585,7 +585,3 @@ func (deps *Deps) SaveACMEEmail(op *Op, email any, expected any) (*pycompat.Map,
 	result.Delete("vars_yaml")
 	return result, nil
 }
-
-func clientInAdminAllowlist(clientIP string, entries []any) bool {
-	return validation.ClientInAdminAllowlist(clientIP, entries)
-}

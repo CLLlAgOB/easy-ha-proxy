@@ -2131,10 +2131,8 @@ mod tests {
     #[test]
     fn status_and_flush_do_not_deadlock() {
         use std::sync::Arc;
-        let dir = std::env::temp_dir().join(format!(
-            "guardd-reqlog-lock-order-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("guardd-reqlog-lock-order-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cfg = GuardConfig::default();
         let log = Arc::new(RequestLog::open(dir.join("requests.db"), &cfg).unwrap());

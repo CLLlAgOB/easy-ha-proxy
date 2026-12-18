@@ -314,3 +314,18 @@ test("a daemon's sentence comes out in one language", () => {
   assert.equal(real("the rule is switched off"), "условие выключено");
   assert.equal(real("/usr/local/bin/update-geoip.sh"), "/usr/local/bin/update-geoip.sh");
 });
+
+test("simple mode passthrough and conflict messages translate into Russian", () => {
+  assert.equal(
+    real("This site passes encrypted traffic straight to its server. HAProxy cannot enforce sign-in or the access page for it."),
+    "Сайт передаёт зашифрованный трафик напрямую на сервер. HAProxy не может требовать для него вход или страницу доступа."
+  );
+  assert.equal(
+    real("The site settings changed in another session. Reload the page and try again."),
+    "Настройки сайта изменились в другой сессии. Обновите страницу и повторите попытку."
+  );
+  assert.equal(
+    real("The sign-in settings changed in another session. Reload the page and try again."),
+    "Настройки входа изменились в другой сессии. Обновите страницу и повторите попытку."
+  );
+});

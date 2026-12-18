@@ -1320,7 +1320,11 @@ fn wait_for_connection(listener: &UnixListener, timeout: Duration) -> bool {
 fn resolve_panel_uid() -> Option<libc::uid_t> {
     let raw = std::env::var("EASY_HA_PROXY_PANEL_SOCKET_USER").unwrap_or_default();
     let name = raw.trim();
-    let name = if name.is_empty() { "haproxyadmin" } else { name };
+    let name = if name.is_empty() {
+        "haproxyadmin"
+    } else {
+        name
+    };
     if let Ok(uid) = name.parse::<libc::uid_t>() {
         return Some(uid);
     }

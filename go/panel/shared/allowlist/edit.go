@@ -34,7 +34,11 @@ func Lines(text string) []string {
 
 // Toggle removes existing matches, or adds the CIDR when policy allows it.
 func Toggle(lines []string, cidr string, addable bool) ([]string, Reply) {
-	kept, removed := remove(lines, cidr, cidr)
+	bare := cidr
+	if prefix, err := netip.ParsePrefix(cidr); err == nil && prefix.Bits() == prefix.Addr().BitLen() {
+		bare = prefix.Addr().String()
+	}
+	kept, removed := remove(lines, bare, cidr)
 	if len(removed) != 0 {
 		return kept, Reply{Removed: []string{cidr}}
 	}
@@ -60,7 +64,8 @@ func terminateLastLine(lines []string) {
 
 func remove(lines []string, bare, prefix string) (kept, removed []string) {
 	for _, line := range lines {
-		value := strings.TrimSpace(line)
+		value, _, _ := strings.Cut(line, "#")
+		value = strings.TrimSpace(value)
 		if value == bare || value == prefix {
 			removed = append(removed, value)
 			continue

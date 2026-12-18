@@ -143,15 +143,20 @@ global
 
     localpeer {{ localpeer }}
 
-{% if authelia_enabled %}
+{% if authelia_enabled or (guardd_shield | default(true)) %}
     # Let the executing binary select the syntax, including UI renders and
     # rollback to 2.8. Lua booleans remain booleans on versions supporting it.
     .if version_atleast(3.1)
     tune.lua.bool-sample-conversion normal
     .endif
+{% endif %}
+{% if authelia_enabled %}
     lua-prepend-path /etc/haproxy/lua/?/http.lua
     lua-prepend-path /etc/haproxy/lua/?.lua
     lua-load /etc/haproxy/lua/auth-request.lua
+{% endif %}
+{% if guardd_shield | default(true) %}
+    lua-load-per-thread /etc/haproxy/lua/path-shield.lua
 {% endif %}
 
 #################################
@@ -393,9 +398,9 @@ frontend fe_https
 {% set mtls_dir = haproxy_mtls_dir | default('/etc/haproxy/mtls') %}
 {% set mtls_bind = ' ca-file ' ~ mtls_dir ~ '/clients-ca.pem verify optional ca-ignore-err all crt-ignore-err all' if mtls_sites else '' %}
 {% if has_passthru %}
-    bind 127.0.0.1:8443 ssl crt {{ haproxy_certs_dir }}{{ mtls_bind }} alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
+    bind 127.0.0.1:8443 ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }}{{ mtls_bind }} alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
 {% else %}
-    bind ipv4@*:443 ssl crt {{ haproxy_certs_dir }}{{ mtls_bind }} alpn h2,http/1.1 no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
+    bind ipv4@*:443 ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }}{{ mtls_bind }} alpn h2,http/1.1 no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
 {% endif %}
     mode http
     option dontlognull
@@ -549,8 +554,9 @@ frontend fe_https
 {% set shield_dir = guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')).rsplit('/', 1)[0]) %}
     # guardd-shield segments={{ shield_dir }}/guardd-shield-segments.lst paths={{ shield_dir }}/guardd-shield-paths.lst exempt={{ shield_dir }}/guardd-shield-exempt.lst
     acl guardd_shield_exempt req.hdr(host),lower,field(1,:) -m str -f {{ shield_dir }}/guardd-shield-exempt.lst
-    acl guardd_shield_segment path,url_dec -m dir -i -f {{ shield_dir }}/guardd-shield-segments.lst
-    acl guardd_shield_path path,url_dec -m str -f {{ shield_dir }}/guardd-shield-paths.lst
+    http-request set-var(txn.guardd_shield_path) path,lua.guardd_shield_path
+    acl guardd_shield_segment var(txn.guardd_shield_path) -m dir -i -f {{ shield_dir }}/guardd-shield-segments.lst
+    acl guardd_shield_path var(txn.guardd_shield_path) -m str -f {{ shield_dir }}/guardd-shield-paths.lst
     http-request deny deny_status 404 if guardd_shield_segment !guardd_shield_exempt !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}{% if authelia_enabled %} !ip_auth_ok{% endif %}
 
     http-request deny deny_status 404 if guardd_shield_path !guardd_shield_exempt !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}{% if authelia_enabled %} !ip_auth_ok{% endif %}
@@ -1580,9 +1586,12 @@ backend be_{{ id }}
     http-response set-header Referrer-Policy strict-origin-when-cross-origin unless { res.hdr(Referrer-Policy) -m found }
 {% endif %}
 
-{# HAProxy would put an environment variable in place of "$NAME". #}
+{# Keep a hand-edited header on one HAProxy configuration line. #}
 {% for k, v in (s.add_headers | default({})).items() %}
-    http-response set-header {{ k }} "{{ v | string | replace('$', '\\$') }}"
+{% set header_value = v | string %}
+{% if (k | string | regex_replace('^[A-Za-z0-9-]+$', '')) == '' and k and (header_value | regex_replace('[\\x00-\\x1f\\x7f]', '')) == header_value %}
+    http-response set-header {{ k }} "{{ header_value | replace('\\', '\\\\') | replace('"', '\\"') | replace('$', '\\$') }}"
+{% endif %}
 {% endfor %}
 
 {% endif %}
@@ -1678,7 +1687,7 @@ backend be_stats
 
 {% if export_prometheus | default(false) %}
 listen stats_prom
-    bind ipv4@*:{{ prometheus_port | default(8404) }}
+    bind ipv4@127.0.0.1:{{ prometheus_port | default(8404) }}
     mode http
     stats enable
     stats uri /

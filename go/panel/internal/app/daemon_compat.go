@@ -5,7 +5,6 @@ import (
 	"easy-ha-proxy/panel/internal/router"
 	"fmt"
 	"net/http"
-	"syscall"
 	"time"
 
 	"easy-ha-proxy/panel/internal/daemon"
@@ -25,8 +24,7 @@ const maxDaemonResponseBytes = daemon.MaxResponseBytes
 func JSONLineRequest(path string, payload any, service string, timeout time.Duration, maxRequest, maxResponse int) (*pyyaml.Map, error) {
 	return daemon.JSONLineRequest(path, payload, service, timeout, maxRequest, maxResponse)
 }
-func pyOSError(err error) string          { return daemon.FormatOSError(err) }
-func pyStrerror(err syscall.Errno) string { return daemon.ErrnoText(err) }
+func pyOSError(err error) string { return daemon.FormatOSError(err) }
 func readBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
 	return daemon.ReadBoundedBody(resp, limit)
 }

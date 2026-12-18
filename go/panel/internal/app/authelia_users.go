@@ -765,7 +765,7 @@ func (a *App) registerAutheliaUsers() {
 		if username == "" {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Empty username"), 302)
 		}
-		if username == strings.TrimFunc(c.User(), pycompat.IsSpace) {
+		if strings.EqualFold(username, strings.TrimFunc(c.User(), pycompat.IsSpace)) {
 			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "The currently authenticated user cannot be deleted"), 303)
 		}
 		if e := a.Deps.deleteAutheliaUser(username); e != "" {

@@ -745,7 +745,7 @@ func CommandPlan(ctx *Context, args PlanArgs) error {
 	}
 	var extraVars map[string]any
 	if managedPending && component == "all" {
-		extraVars = map[string]any{"haproxy_admin_sync_managed_config": "true"}
+		extraVars = map[string]any{"haproxy_admin_sync_managed_config": "true", "haproxy_apply_restored_config": "true"}
 	} else if !managedPending && isRegularFile(filepath.Join(directory, "authelia.yml")) {
 		extraVars = map[string]any{"authelia_plan_use_runtime_rules": true}
 	}
@@ -937,6 +937,7 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 	extraVars := map[string]any{}
 	if managedPending && component == "all" {
 		extraVars["haproxy_admin_sync_managed_config"] = "true"
+		extraVars["haproxy_apply_restored_config"] = "true"
 	}
 	if args.AutomaticOS {
 		extraVars["easy_ha_proxy_automatic_os_upgrade"] = true
@@ -1309,6 +1310,7 @@ func CommandApplyRestored(ctx *Context, args ApplyRestoredArgs) error {
 		"authelia_force_restart":            "true",
 		"haproxy_admin_force_recreate":      "true",
 		"haproxy_admin_sync_managed_config": "true",
+		"haproxy_apply_restored_config":     "true",
 	}
 	if args.Offline {
 		extraVars["easy_ha_proxy_offline_restore"] = "true"

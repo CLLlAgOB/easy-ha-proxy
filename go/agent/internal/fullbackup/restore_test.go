@@ -49,7 +49,7 @@ func fakeArchive(t *testing.T, root string) string {
 	archive := filepath.Join(root, "backup.enc")
 	writeText(t, archive, "encrypted")
 	payload := filepath.Join(root, "payload.tar.gz")
-	writeText(t, payload, "payload")
+	writeTar(t, payload, []tarEntry{file("etc/easy-ha-proxy/vars.yml", "fixture")})
 	manifest := map[string]any{"hostname": "proxy.example.test", "created_at": "20260718T120000Z",
 		"payload_expanded_bytes": jsonInt(1), "ssh_payload_expanded_bytes": nil}
 	swap(t, &openBackupArchive, func(string, string, bool, bool) (*openedArchive, error) {
@@ -489,6 +489,8 @@ type configRestore struct {
 }
 
 func newConfigRestore(t *testing.T) configRestore {
+	var events []string
+	swap(t, &newConfigurationQuiesce, func() quiescer { return fakeQuiesce{&events} })
 	base := t.TempDir()
 	c := configRestore{existing: filepath.Join(base, "haproxy"), absent: filepath.Join(base, "letsencrypt")}
 	swap(t, &configScopePaths, []string{c.existing, c.absent})
@@ -650,17 +652,14 @@ func TestReplaceManagedPreservesBrokerSpoolAndRecoverySource(t *testing.T) {
 		}
 	}
 
-	// Full extractPayload must exclude preserved subtrees so an archive cannot clobber live jobs.
-	r := record(t, nil)
-	if err := extractPayload("/tmp/payload.tar.gz", nil); err != nil {
-		t.Fatalf("extractPayload: %v", err)
+	// Full extraction keeps the live broker subtrees even in legacy archives.
+	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
+	writeTar(t, payload, []tarEntry{file(strings.TrimPrefix(localBackup, "/"), "from archive")})
+	if err := extractPayloadAt(t.TempDir(), payload, nil); err != nil {
+		t.Fatal(err)
 	}
-	if len(r.calls) != 1 {
-		t.Fatalf("expected 1 tar call, got %v", r.calls)
-	}
-	wantExclude := "--exclude=" + strings.TrimLeft(filepath.Join(varLib, "backup-web"), "/")
-	if !contains(r.calls[0], wantExclude) {
-		t.Fatalf("extractPayload argv missing %q: %v", wantExclude, r.calls[0])
+	if got, err := os.ReadFile(localBackup); err != nil || string(got) == "from archive" {
+		t.Fatalf("live job file changed: %q, %v", got, err)
 	}
 }
 

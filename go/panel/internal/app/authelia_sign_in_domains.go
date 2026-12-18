@@ -277,14 +277,11 @@ func (deps *Deps) dnsProfileKnown(name string) bool {
 // AddSignInDomain adds an extra sign-in domain, or writes one already in the
 // list back into Authelia. It answers ok, the message and further notes.
 func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []string) {
+	deps.signInDomainsMu.Lock()
+	defer deps.signInDomainsMu.Unlock()
 	if pending, msg := deps.signInPending(op); pending {
 		return false, msg, nil
 	}
-	release, err := op.Lock("vars")
-	if err != nil {
-		return false, err.Error(), nil
-	}
-	defer release()
 	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return false, err.Error(), nil
@@ -382,15 +379,7 @@ func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []st
 	if existing < 0 {
 		list, _ := pycompat.AsList(vars.Value("authelia_extra_domains"))
 		list = append(append([]any{}, list...), want.entry())
-		vars.Set("authelia_extra_domains", list)
-		dumped, err := dumpYAMLWide(vars)
-		if err != nil {
-			if changedAuthelia {
-				deps.autheliaSetCookies(previous)
-			}
-			return false, signInErrVarsWrite + " " + err.Error(), nil
-		}
-		if ok, msg := deps.haproxyService().ReplaceYAMLSource("vars", deps.ConfigYAML, dumped, "authelia_extra_domains"); !ok {
+		if ok, msg := deps.saveSignInDomains(op, vars, list); !ok {
 			if changedAuthelia {
 				deps.autheliaSetCookies(previous)
 			}
@@ -408,10 +397,10 @@ func (deps *Deps) AddSignInDomain(op *Op, req signInRequest) (bool, string, []st
 			}
 		}
 		if !found {
-			rules = append(append([]any{}, rules...), pycompat.NewMap("domain", want.Portal, "policy", "one_factor", "resources", []any{signInPortalResource}))
-			if dumped, err := dumpYAML(rules); err != nil {
+			updated := append(append([]any{}, rules...), pycompat.NewMap("domain", want.Portal, "policy", "one_factor", "resources", []any{signInPortalResource}))
+			if dumped, err := dumpYAML(updated); err != nil {
 				notes = append(notes, signInMsgRuleFailed)
-			} else if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped); ok {
+			} else if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped, rules); ok {
 				changedAuthelia = true
 			} else {
 				notes = append(notes, signInMsgRuleFailed)
@@ -472,14 +461,11 @@ func (deps *Deps) signInDomainUsers(domain string) []string {
 // RemoveSignInDomain takes an extra sign-in domain away.
 func (deps *Deps) RemoveSignInDomain(op *Op, domain string) (bool, string, []string) {
 	domain = strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
+	deps.signInDomainsMu.Lock()
+	defer deps.signInDomainsMu.Unlock()
 	if pending, msg := deps.signInPending(op); pending {
 		return false, msg, nil
 	}
-	release, err := op.Lock("vars")
-	if err != nil {
-		return false, err.Error(), nil
-	}
-	defer release()
 	vars, err := haproxy.LoadYAML(deps.ConfigYAML)
 	if err != nil {
 		return false, err.Error(), nil
@@ -521,26 +507,16 @@ func (deps *Deps) RemoveSignInDomain(op *Op, domain string) (bool, string, []str
 			kept = append(kept, it)
 		}
 	}
-	if len(kept) == 0 {
-		vars.Delete("authelia_extra_domains")
-	} else {
-		vars.Set("authelia_extra_domains", kept)
-	}
-	dumped, err := dumpYAMLWide(vars)
-	if err != nil {
-		if changedAuthelia {
-			deps.autheliaSetCookies(cookies)
-		}
-		return false, signInErrVarsWrite + " " + err.Error(), nil
-	}
-	if ok, msg := deps.haproxyService().ReplaceYAMLSource("vars", deps.ConfigYAML, dumped, "authelia_extra_domains"); !ok {
+	if ok, msg := deps.saveSignInDomains(op, vars, kept); !ok {
 		if changedAuthelia {
 			deps.autheliaSetCookies(cookies)
 		}
 		return false, signInErrVarsWrite + " " + msg, nil
 	}
 	var notes []string
-	if rules, err := deps.loadAutheliaRuleList(); err == nil {
+	if rules, err := deps.loadAutheliaRuleList(); err != nil {
+		notes = append(notes, signInMsgRuleFailed)
+	} else {
 		keptRules := []any{}
 		for _, r := range rules {
 			if m, ok := pycompat.AsMap(r); ok && isPortalRule(m, target.Portal) {
@@ -549,10 +525,12 @@ func (deps *Deps) RemoveSignInDomain(op *Op, domain string) (bool, string, []str
 			keptRules = append(keptRules, r)
 		}
 		if len(keptRules) != len(rules) {
-			if dumped, err := dumpYAML(keptRules); err == nil {
-				if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped); ok {
-					changedAuthelia = true
-				}
+			if dumped, err := dumpYAML(keptRules); err != nil {
+				notes = append(notes, signInMsgRuleFailed)
+			} else if ok, _ := deps.autheliaSaveRulesFromYAML(op, dumped, rules); ok {
+				changedAuthelia = true
+			} else {
+				notes = append(notes, signInMsgRuleFailed)
 			}
 		}
 	}
@@ -562,6 +540,34 @@ func (deps *Deps) RemoveSignInDomain(op *Op, domain string) (bool, string, []str
 		}
 	}
 	return true, signInMsgRemoved, notes
+}
+
+// Only the YAML merge needs the vars lock. Keep concurrent unrelated edits.
+func (deps *Deps) saveSignInDomains(op *Op, before *pycompat.Map, entries []any) (bool, string) {
+	release, err := op.Lock("vars")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer release()
+	current, err := haproxy.LoadYAML(deps.ConfigYAML)
+	if err != nil {
+		return false, err.Error()
+	}
+	for _, key := range []string{"authelia_extra_domains", "authelia_enabled", "aut_domain", "root_domain", "admin_domain", "site_defaults"} {
+		if !validation.PyEqual(before.Value(key), current.Value(key)) {
+			return false, "The sign-in settings changed in another session. Reload the page and try again."
+		}
+	}
+	if len(entries) == 0 {
+		current.Delete("authelia_extra_domains")
+	} else {
+		current.Set("authelia_extra_domains", entries)
+	}
+	dumped, err := dumpYAMLWide(current)
+	if err != nil {
+		return false, err.Error()
+	}
+	return deps.haproxyService().ReplaceYAMLSource("vars", deps.ConfigYAML, dumped, "authelia_extra_domains")
 }
 
 // IssueSignInPortalCertificate is the page's Issue certificate button.

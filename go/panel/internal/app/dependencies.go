@@ -66,10 +66,11 @@ type Deps struct {
 	autheliaSetCookies        func([]*pycompat.Map) (bool, string)
 	issueSignInPortalCert     func(signInDomain, *pycompat.Map, bool) *pycompat.Map
 	signInDNSProfileKnown     func(string) bool
+	signInDomainsMu           sync.Mutex
 	signInPending             func(*Op) (bool, string)
 	autheliaConfigView        func() *pycompat.Map
 	autheliaLoadRulesYAML     func() (string, error)
-	autheliaSaveRulesFromYAML func(*Op, string) (bool, string)
+	autheliaSaveRulesFromYAML func(*Op, string, []any) (bool, string)
 	autheliaConfigdRequest    func(*pycompat.Map) (*pycompat.Map, error)
 	accessPortalDiscard       func(string) (string, error)
 	accessPortalRestore       func(string, string) (bool, error)

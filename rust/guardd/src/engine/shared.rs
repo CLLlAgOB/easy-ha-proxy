@@ -301,6 +301,17 @@ impl Shared {
         };
         let mut scheduled = self.db.scheduled_bans()?;
         let mut codes = self.db.scheduled_ban_codes()?;
+        let manual = self.db.manual_bans()?;
+        for ip in manual.keys() {
+            if scheduled.remove(ip).is_some() && !db_failed.get() {
+                defer(
+                    "Could not clear the superseded adaptive ban",
+                    ip,
+                    self.db.clear_ban(ip),
+                );
+            }
+            codes.remove(ip);
+        }
         let (mut enforcer, ban_policy) = {
             let mut e = self.engine();
             e.enforcement_checked = 0;
@@ -452,6 +463,7 @@ impl Shared {
                         (*code == ADAPTIVE_BAN_CODE || *code == ADAPTIVE_PAGE_CODE)
                             && !scheduled.contains_key(*ip)
                             && !waiting.contains(*ip)
+                            && !manual.contains_key(*ip)
                     })
                     .map(|(ip, (code, left))| (ip, *code, *left))
                     .collect();
@@ -850,7 +862,8 @@ impl Shared {
         }
         let outcome = self
             .db
-            .write_manual_ban(&checked, now, until, now, 0)
+            .clear_ban(&checked)
+            .and_then(|_| self.db.write_manual_ban(&checked, now, until, now, 0))
             .and_then(|_| {
                 self.db.record_decision(
                     &checked,
@@ -914,13 +927,13 @@ impl Shared {
         let (held, scheduled_code) = self.db.scheduled_ban(&checked)?.unwrap_or_default();
         let mut refused = String::new();
         let mut lifted_code = None;
-        let mut released = false;
+        let mut released_code = None;
         let io_res: EResult<()> = (|| {
             match enforcer.lift_with_code(&checked) {
                 Ok(code) => {
                     lifted_code = code;
                     match enforcer.release(&checked) {
-                        Ok(r) => released = r,
+                        Ok(code) => released_code = code,
                         Err(e) if e.ban_table_unsure() => {
                             refused = e.to_string();
                             log_warn(&refused);
@@ -937,7 +950,8 @@ impl Shared {
             Ok(())
         })();
         self.merge_enforcer_deltas(&before, &enforcer);
-        let lifted = lifted_code.is_some();
+        let actual_code = lifted_code.or(released_code);
+        let lifted = actual_code.is_some();
         // The schedule stays when HAProxy answered but would not let the ban
         // go (refused, table unreadable): a ban left in the table without
         // its schedule is an orphan, which the enforcement pass takes on
@@ -969,17 +983,19 @@ impl Shared {
         }
         let legacy = e.settle_legacy_observed(&checked);
         if held != 0 || lifted || manual || legacy != 0 {
-            let code = if held != 0 || lifted {
-                lifted_code
-                    .or_else(|| {
-                        crate::enforcer::is_adaptive_code(scheduled_code).then_some(scheduled_code)
-                    })
-                    .unwrap_or(ADAPTIVE_BAN_CODE)
-            } else if manual {
-                MANUAL_BAN_CODE
-            } else {
-                legacy
-            };
+            let code = actual_code.unwrap_or_else(|| {
+                if manual {
+                    MANUAL_BAN_CODE
+                } else if held != 0 {
+                    if crate::enforcer::is_adaptive_code(scheduled_code) {
+                        scheduled_code
+                    } else {
+                        ADAPTIVE_BAN_CODE
+                    }
+                } else {
+                    legacy
+                }
+            });
             e.db.record_decision(
                 &checked,
                 now,
@@ -1005,7 +1021,7 @@ impl Shared {
             "refused": refused,
             "ip": checked,
             "was_scheduled": held != 0,
-            "lifted": lifted || released,
+            "lifted": lifted,
             "cleared": refused.is_empty(),
         }))
     }

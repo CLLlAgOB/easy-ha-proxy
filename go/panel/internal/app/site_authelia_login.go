@@ -370,7 +370,7 @@ const (
 	loginRuleNoRestart = "The site's Authelia access rule was saved, but Authelia could not be restarted to load it; restart it on the Authelia settings page."
 )
 
-func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, rules []any, done string) string {
+func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, original, rules []any, done string) string {
 	if deps.autheliaSaveRulesFromYAML == nil || deps.autheliaConfigdRequest == nil {
 		return "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable."
 	}
@@ -378,7 +378,7 @@ func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, rules []any, done string) 
 	if err != nil {
 		return "The site's Authelia access rule could not be changed: " + err.Error()
 	}
-	if ok, msg := deps.autheliaSaveRulesFromYAML(op, dumped); !ok {
+	if ok, msg := deps.autheliaSaveRulesFromYAML(op, dumped, original); !ok {
 		return "The site's Authelia access rule could not be changed: " + msg
 	}
 	restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart"))
@@ -410,16 +410,16 @@ func (deps *Deps) EnsureSiteLoginRule(op *Op, names []string, req *siteLoginRequ
 		if req == nil || (req.Policy == state.Policy && sameNameSet(req.Groups, state.Groups)) {
 			return ""
 		}
-		rules = append([]any{}, rules...)
-		rules[state.Index] = buildSiteLoginRule(names, *req)
-		return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
+		updated := append([]any{}, rules...)
+		updated[state.Index] = buildSiteLoginRule(names, *req)
+		return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleUpdated)
 	default:
 		want := siteLoginRequest{Policy: "one_factor"}
 		if req != nil {
 			want = *req
 		}
-		rules = append(append([]any{}, rules...), buildSiteLoginRule(names, want))
-		return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleAdded)
+		updated := append(append([]any{}, rules...), buildSiteLoginRule(names, want))
+		return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleAdded)
 	}
 }
 
@@ -437,8 +437,8 @@ func (deps *Deps) RemoveSiteLoginRule(op *Op, names []string) string {
 	if state.State != loginStateSimple {
 		return ""
 	}
-	rules = append(append([]any{}, rules[:state.Index]...), rules[state.Index+1:]...)
-	return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleRemoved)
+	updated := append(append([]any{}, rules[:state.Index]...), rules[state.Index+1:]...)
+	return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleRemoved)
 }
 
 // loginRefusal is the save's answer when Authelia would be turned on for a
@@ -484,7 +484,11 @@ func (deps *Deps) loginRefusal(before, after *pycompat.Map) string {
 		return ""
 	}
 	cookies, known := deps.AutheliaCookieDomains()
-	if !known {
+	return loginRefusalForCookies(before, after, cookies, known)
+}
+
+func loginRefusalForCookies(before, after *pycompat.Map, cookies []string, known bool) string {
+	if !known || !siteLoginApplies(after) {
 		return ""
 	}
 	names := siteLoginNames(after)
@@ -522,9 +526,9 @@ func (deps *Deps) SyncSiteLoginAfterSave(op *Op, before, after *pycompat.Map, re
 			if req != nil {
 				want = *req
 			}
-			rules = append([]any{}, rules...)
-			rules[old.Index] = buildSiteLoginRule(newNames, want)
-			return deps.saveAutheliaRulesAndRestart(op, rules, loginRuleUpdated)
+			updated := append([]any{}, rules...)
+			updated[old.Index] = buildSiteLoginRule(newNames, want)
+			return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleUpdated)
 		}
 	}
 	return deps.EnsureSiteLoginRule(op, newNames, req)

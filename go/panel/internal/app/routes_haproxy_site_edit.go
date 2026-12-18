@@ -207,6 +207,13 @@ func (a *App) registerSiteEdit() {
 				if _, has := c.Form("access_gate"); has {
 					return Abort(400, "Use the service-site editor")
 				}
+				var cookies []string
+				var cookiesKnown bool
+				if preview, msg := mergeSiteFromEditForm(c, name, raw); msg == "" {
+					if effective, err := a.Deps.EffectiveSiteSettings(preview); err == nil && siteLoginApplies(effective) {
+						cookies, cookiesKnown = a.Deps.AutheliaCookieDomains()
+					}
+				}
 				release, err := op.Lock("websites")
 				if err != nil {
 					return err
@@ -254,7 +261,7 @@ func (a *App) registerSiteEdit() {
 						abortErr = err
 						return
 					}
-					if refusal := a.Deps.loginRefusal(beforeEff, afterEff); refusal != "" {
+					if refusal := loginRefusalForCookies(beforeEff, afterEff, cookies, cookiesKnown); refusal != "" {
 						errMsg = refusal
 						return
 					}

@@ -179,7 +179,7 @@ func TestApplyRestoredKeepsTheRestoredSites(t *testing.T) {
 		if extra["haproxy_admin_sync_managed_config"] != "true" {
 			t.Fatalf("scope %s: the reconcile no longer syncs the managed config: %v", scope, extra)
 		}
-		if got := extra["haproxy_apply_restored_config"] == "true"; got != (scope == "config") {
+		if extra["haproxy_apply_restored_config"] != "true" {
 			t.Fatalf("scope %s: unexpected HAProxy restore apply flag: %v", scope, extra)
 		}
 		vars, _ := LoadYAMLMapping(filepath.Join(managed, "vars.yml"))

@@ -2,6 +2,7 @@ package vars
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 
@@ -27,7 +28,7 @@ func TestLiteralEvalReadsWhatPythonPrints(t *testing.T) {
 		{"['a\\nb\\t\\x41\\u00e9\\\\']", []any{"a\nb\tAé\\"}},
 		{"['ab' 'cd']", []any{"abcd"}},
 		{"[r'\\d+']", []any{"\\d+"}},
-		{"[1.5e3, .5, -0.0]", []any{1500.0, 0.5, -0.0}},
+		{"[1.5e3, .5, -0.0]", []any{1500.0, 0.5, math.Copysign(0, -1)}},
 		{"{}", pyyaml.NewMap()},
 	}
 	for _, c := range cases {

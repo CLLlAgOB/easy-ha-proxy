@@ -32,7 +32,7 @@ type Config struct {
 	RestoreTrashedPortal func(string, string) string
 	SignInCertificates   func() []any
 	AutheliaLoadRules    func() (string, error)
-	AutheliaSaveRules    func(*haproxy.Op, string) (bool, string)
+	AutheliaSaveRules    func(*haproxy.Op, string, []any) (bool, string)
 	AutheliaRequest      func(*pycompat.Map) (*pycompat.Map, error)
 }
 
@@ -410,6 +410,7 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 		}
 		ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 		if ok {
+			release()
 			ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{domain})
 			return true, withGateRuleOutcome(domain, ruleOK, ruleMsg)
 		}
@@ -1045,6 +1046,7 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 		return ok, msg, nil
 	}
 	if out.Value("access_gate") == true {
+		release()
 		names := []string{domain}
 		if alts, isList := pycompat.AsList(pycompat.OrValue(out.Value("alt_names"), []any{})); isList {
 			for _, a := range alts {
@@ -1118,14 +1120,15 @@ func (service *Service) ensureAccessGateAutheliaRule(op *haproxy.Op, domains []s
 	if len(missing) == 0 {
 		return true, "already present"
 	}
+	updated := append([]any{}, rules...)
 	for _, d := range missing {
-		rules = append(rules, pycompat.NewMap("domain", d, "policy", "one_factor"))
+		updated = append(updated, pycompat.NewMap("domain", d, "policy", "one_factor"))
 	}
-	dumped, err := dumpYAML(rules)
+	dumped, err := dumpYAML(updated)
 	if err != nil {
 		return false, "Failed to serialize Authelia rules: " + err.Error()
 	}
-	ok, msg := service.config.AutheliaSaveRules(op, dumped)
+	ok, msg := service.config.AutheliaSaveRules(op, dumped, rules)
 	if !ok {
 		return ok, msg
 	}
@@ -1217,6 +1220,7 @@ func (service *Service) SaveAccessSiteIdentity(op *haproxy.Op, name string, doma
 	}
 	ok, message := service.SaveSiteRawLocked(op, name, updated)
 	if ok && !validation.PyEqual(d, raw.Value("domain")) {
+		release()
 		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{d})
 		message = withGateRuleOutcome(d, ruleOK, ruleMsg)
 	}

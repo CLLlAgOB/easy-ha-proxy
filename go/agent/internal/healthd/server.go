@@ -178,7 +178,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	case action != "start" && action != "stop" && action != "restart" && action != "reload":
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "action must be start|stop|restart|reload"})
 		return
-	case kind == "systemd" && !st.allowedUnit(name):
+	case kind == "systemd" && (strings.ContainsAny(name, "*?[]") || !st.allowedUnit(name)):
 		writeJSON(w, 403, map[string]any{"ok": false, "error": "unit not allowed"})
 		return
 	case kind == "docker" && !st.allowedContainer(name):

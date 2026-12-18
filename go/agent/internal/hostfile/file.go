@@ -94,6 +94,11 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 // behind a symbolic link. name must be a single path component; the file
 // itself is never followed through a link.
 func WriteAtomicAt(dir *os.File, name string, data []byte, mode os.FileMode) error {
+	return WriteAtomicOwnedAt(dir, name, data, mode, -1, -1)
+}
+
+// WriteAtomicOwnedAt sets ownership on the new inode before publishing it.
+func WriteAtomicOwnedAt(dir *os.File, name string, data []byte, mode os.FileMode, uid, gid int) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
 		return fmt.Errorf("invalid file name %q", name)
 	}
@@ -113,6 +118,11 @@ func WriteAtomicAt(dir *os.File, name string, data []byte, mode os.FileMode) err
 	defer f.Close()
 	if _, err := f.Write(data); err != nil {
 		return err
+	}
+	if uid >= 0 || gid >= 0 {
+		if err := f.Chown(uid, gid); err != nil {
+			return err
+		}
 	}
 	if err := f.Chmod(mode); err != nil {
 		return err

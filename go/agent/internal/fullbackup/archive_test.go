@@ -224,14 +224,16 @@ func TestPayloadPreservesHostPaths(t *testing.T) {
 	if _, err := validatePayload(payload, false); err == nil {
 		t.Fatal("accepted a link to a protected file")
 	}
-	r := record(t, func([]string) (runResult, error) { return runResult{}, nil })
-	if err := extractPayload(payload, []string{"etc/easy-ha-proxy"}); err != nil {
+	root := t.TempDir()
+	writeTar(t, payload, []tarEntry{
+		file("etc/easy-ha-proxy/recovery[1]/state", "archive recovery"),
+		file("etc/easy-ha-proxy/vars.yml", "data"),
+	})
+	if err := extractPayloadAt(root, payload, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, option := range []string{"--no-overwrite-dir", "--anchored", "--no-wildcards", "--exclude=etc/easy-ha-proxy/recovery[1]"} {
-		if !contains(r.calls[0], option) {
-			t.Errorf("scoped extraction omitted %q", option)
-		}
+	if _, err := os.Stat(filepath.Join(root, "etc/easy-ha-proxy/recovery[1]/state")); !os.IsNotExist(err) {
+		t.Fatalf("protected path was written: %v", err)
 	}
 }
 
@@ -494,19 +496,8 @@ func TestConfigScopeSelectsExactArchiveNames(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, []string{"etc/haproxy/haproxy.cfg", "./opt/haproxy-admin/config/websites.yml"}) {
 		t.Fatalf("members %v err %v", got, err)
 	}
-	requireTools(t, "tar")
 	dest := t.TempDir()
-	oldRun := runCommand
-	swap(t, &runCommand, func(argv []string, opts runOptions) (runResult, error) {
-		for i, arg := range argv {
-			if arg == "-C" {
-				argv[i+1] = dest
-				break
-			}
-		}
-		return oldRun(argv, opts)
-	})
-	if err := extractPayload(payload, got); err != nil {
+	if err := extractPayloadAt(dest, payload, got); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "opt/haproxy-admin/config/websites.yml")); err != nil {
@@ -612,5 +603,86 @@ func TestATwoPartPayloadFallsBackToOneArchive(t *testing.T) {
 	if _, err := createPayloadInTwoParts(destination, []string{"/opt/authelia", "/etc/haproxy"}, nil, "/opt/authelia",
 		func() { released++ }); err == nil || released != 1 || len(r.calls) != 1 {
 		t.Fatalf("err %v, released %d, calls %q", err, released, r.calls)
+	}
+}
+
+func TestPayloadRejectsANonDirectoryParent(t *testing.T) {
+	root := t.TempDir()
+	data := t.TempDir()
+	original := filepath.Join(data, "existing.txt")
+	writeText(t, original, "original")
+	if err := os.Symlink(data, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
+	writeTar(t, payload, []tarEntry{file("link/existing.txt", "new")})
+	if err := extractPayloadAt(root, payload, nil); err == nil {
+		t.Fatal("restore accepted a symbolic link as a directory")
+	}
+	if got, err := os.ReadFile(original); err != nil || string(got) != "original" {
+		t.Fatalf("file outside the destination changed: %q, %v", got, err)
+	}
+}
+
+func TestCandidatePayloadRestoresDataWithoutInstallerFiles(t *testing.T) {
+	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
+	writeTar(t, payload, []tarEntry{
+		file("etc/easy-ha-proxy/vars.yml", "data"),
+		file("etc/systemd/system/haproxy.service.d/override.conf", "installer state"),
+		file("usr/local/bin/update-geoip.sh", "installer state"),
+		file("opt/easy-ha-proxy/source/install-local.sh", "installer state"),
+	})
+	members, err := candidatePayloadMembers(payload)
+	if err != nil || !reflect.DeepEqual(members, []string{"etc/easy-ha-proxy/vars.yml"}) {
+		t.Fatalf("restore selection = %v, %v", members, err)
+	}
+}
+
+func TestPayloadPreservesCertificatesAndHardLinks(t *testing.T) {
+	root := t.TempDir()
+	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
+	writeTar(t, payload, []tarEntry{
+		{name: "live/example.pem", typ: tar.TypeSymlink, link: "../archive/example.pem"},
+		{name: "live/copy.pem", typ: tar.TypeLink, link: "archive/example.pem"},
+		{name: "archive/example.pem", content: "certificate", typ: tar.TypeReg, mode: 0o640},
+	})
+	if err := extractPayloadAt(root, payload, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "live/example.pem")); err != nil || string(got) != "certificate" {
+		t.Fatalf("symlink result %q, %v", got, err)
+	}
+	original, err := os.Stat(filepath.Join(root, "archive/example.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, err := os.Stat(filepath.Join(root, "live/copy.pem"))
+	if err != nil || !os.SameFile(original, linked) || original.Mode().Perm() != 0o640 {
+		t.Fatalf("archive metadata was not restored: %v %v %v", original, linked, err)
+	}
+}
+
+func TestPayloadACLSkipsUnknownAccountAndPreservesInstallerFiles(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "acl-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := restorePayloadACLs(int(f.Fd()), map[string]string{
+		"SCHILY.acl.access": "user::rw-\nuser:nonexistent_ehp_account_xyz:r--\ngroup::r--\nmask::r--\nother::---\n",
+	}); err != nil {
+		t.Fatalf("unknown symbolic account in ACL aborted restore: %v", err)
+	}
+
+	root := t.TempDir()
+	keepEnv := filepath.Join(root, ".env")
+	dropData := filepath.Join(root, "config", "old.yml")
+	writeText(t, keepEnv, "KEEP=1\n")
+	writeText(t, dropData, "old\n")
+	if err := removePathsPreserving([]string{root}, []string{keepEnv}); err != nil {
+		t.Fatalf("removePathsPreserving: %v", err)
+	}
+	if !lexists(keepEnv) || lexists(dropData) {
+		t.Fatalf("keepEnv=%v dropData=%v", lexists(keepEnv), lexists(dropData))
 	}
 }

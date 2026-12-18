@@ -76,3 +76,26 @@ func TestSimpleBackendProbe(t *testing.T) {
 		t.Fatalf("the gateway's own address cannot be checked from the panel: %v", r)
 	}
 }
+
+func TestBackendProbeDialsOnlyTheResolvedBackend(t *testing.T) {
+	service := Service{
+		LookupHost: func(_ context.Context, host string) ([]string, error) {
+			if host != "backend.example.test" {
+				t.Fatalf("unexpected DNS lookup: %s", host)
+			}
+			return []string{"::", "::ffff:127.0.0.1", "192.0.2.10"}, nil
+		},
+		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+			if addr != "192.0.2.10:443" {
+				t.Fatalf("unexpected dial: %s", addr)
+			}
+			return nil, errors.New("test backend unavailable")
+		},
+	}
+	if out := service.BackendProbe("backend.example.test", 443); !out.Checked || out.Reachable || out.Error != "test backend unavailable" {
+		t.Fatalf("unexpected probe: %+v", out)
+	}
+	if out := service.BackendProbe("0.0.0.0", 443); out.Checked {
+		t.Fatalf("unspecified address should not be checked: %+v", out)
+	}
+}

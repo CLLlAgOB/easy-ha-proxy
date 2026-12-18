@@ -127,9 +127,9 @@ backend be_admin
 	if err != nil {
 		t.Fatal(err)
 	}
-	dumperTxt := strings.ReplaceAll(string(tmplRaw), "{{ haproxy_socket | default('/run/haproxy/admin.sock') }}", "/run/haproxy/admin.sock")
-	dumperTxt = strings.ReplaceAll(dumperTxt, "{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') }}", "/var/lib/haproxy/server-state")
-	dumperTxt = strings.ReplaceAll(dumperTxt, "{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }}", os.Getenv("EHP_AGENT"))
+	dumperTxt := strings.ReplaceAll(string(tmplRaw), "{{ haproxy_socket | default('/run/haproxy/admin.sock') | quote }}", "/run/haproxy/admin.sock")
+	dumperTxt = strings.ReplaceAll(dumperTxt, "{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') | quote }}", "/var/lib/haproxy/server-state")
+	dumperTxt = strings.ReplaceAll(dumperTxt, "{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') | quote }}", os.Getenv("EHP_AGENT"))
 	_ = os.WriteFile("/usr/local/sbin/haproxy-state-dump", []byte(dumperTxt), 0o755)
 	_ = os.WriteFile(filepath.Join(dropins, "server-state.conf"), []byte("[Service]\nExecStartPre=-/usr/local/sbin/haproxy-state-dump\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dropins, "override.conf"), []byte("[Service]\nExecStart=\nExecStart=/usr/sbin/haproxy -Ws \\\n    -S /run/haproxy/master.sock,mode,660,user,root,group,haproxy \\\n    -f /etc/haproxy/haproxy.cfg -p /run/haproxy.pid\n"), 0o644)

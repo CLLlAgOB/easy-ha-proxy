@@ -5,8 +5,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -59,7 +61,7 @@ func executable(p string) bool {
 // without following symbolic links, while keeping host control-plane subtrees
 // listed in effectiveRestorePreservedPaths intact.
 var removePaths = func(paths []string) error {
-	preserved := effectiveRestorePreservedPaths()
+	preserved := append(effectiveRestorePreservedPaths(), installerOwnedPreservedPaths()...)
 	unique := map[string]bool{}
 	for _, p := range paths {
 		unique[p] = true
@@ -109,15 +111,30 @@ var clearConfigRoots = func(roots []string, dirsBefore map[string]bool) error {
 			remove = append(remove, root)
 			continue
 		}
-		entries, err := os.ReadDir(root)
+		dir, err := hostfile.OpenDirectory(root, 0)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			remove = append(remove, filepath.Join(root, entry.Name()))
+		names, err := dir.Readdirnames(-1)
+		dir.Close()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			remove = append(remove, filepath.Join(root, name))
 		}
 	}
 	return removePaths(remove)
+}
+
+func removePathsPreserving(paths, extraPreserved []string) error {
+	preserved := append(effectiveRestorePreservedPaths(), extraPreserved...)
+	for _, p := range paths {
+		if err := removeOnePreserving(p, preserved); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func removeOnePreserving(p string, preserved []string) error {
@@ -125,7 +142,21 @@ func removeOnePreserving(p string, preserved []string) error {
 	if pathIsPreserved(clean, preserved) {
 		return nil
 	}
-	fi, err := os.Lstat(clean)
+	parent, err := hostfile.OpenDirectory(filepath.Dir(clean), 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer parent.Close()
+	root, err := os.OpenRoot("/proc/self/fd/" + strconv.Itoa(int(parent.Fd())))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	name := filepath.Base(clean)
+	fi, err := root.Lstat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -133,12 +164,20 @@ func removeOnePreserving(p string, preserved []string) error {
 		return err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return os.Remove(clean)
+		return root.Remove(name)
 	}
 	if !hasPreservedDescendant(clean, preserved) {
-		return os.RemoveAll(clean)
+		return root.RemoveAll(name)
 	}
-	entries, err := os.ReadDir(clean)
+	dir, err := hostfile.OpenDirectory(clean, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	dir.Close()
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

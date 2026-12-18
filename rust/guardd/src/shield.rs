@@ -35,6 +35,19 @@ fn host_ok(v: &str) -> bool {
     rx(&R, r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$").is_match(v)
 }
 
+fn shield_list_path(value: &str, list: &str) -> bool {
+    let Some(relative) = value.strip_prefix("/etc/haproxy/") else {
+        return false;
+    };
+    relative.rsplit('/').next() == Some(list)
+        && relative.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
 /// The three list names the running configuration declares, if any.
 pub fn read_shield_files(path: &str) -> Option<BTreeMap<String, String>> {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -49,8 +62,15 @@ pub fn read_shield_files(path: &str) -> Option<BTreeMap<String, String>> {
             .map(|b| String::from_utf8_lossy(&b).into_owned())?;
         let c = marker.captures(&text)?;
         let mut out = BTreeMap::new();
-        for k in ["segments", "paths", "exempt"] {
-            out.insert(k.to_string(), c[k].to_string());
+        for (key, file) in [
+            ("segments", "guardd-shield-segments.lst"),
+            ("paths", "guardd-shield-paths.lst"),
+            ("exempt", "guardd-shield-exempt.lst"),
+        ] {
+            if !shield_list_path(&c[key], file) {
+                return None;
+            }
+            out.insert(key.to_string(), c[key].to_string());
         }
         Some(out)
     })
@@ -266,5 +286,28 @@ impl PathShield {
         }
         self.status = status.clone();
         status
+    }
+}
+
+#[cfg(test)]
+mod list_path_tests {
+    use super::shield_list_path;
+
+    #[test]
+    fn only_the_expected_absolute_list_name_is_accepted() {
+        let name = "guardd-shield-paths.lst";
+        assert!(shield_list_path(
+            "/etc/haproxy/lists/guardd-shield-paths.lst",
+            name
+        ));
+        for invalid in [
+            "guardd-shield-paths.lst",
+            "/etc/haproxy/other.lst",
+            "/etc/haproxy/lists/../guardd-shield-paths.lst",
+            "/etc/haproxy/list;name/guardd-shield-paths.lst",
+            "/etc/haproxy/list name/guardd-shield-paths.lst",
+        ] {
+            assert!(!shield_list_path(invalid, name), "{invalid}");
+        }
     }
 }

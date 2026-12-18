@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // UDPForwardOptions holds what haproxy-udp-forward.py reads from the environment.
@@ -373,26 +374,10 @@ func LoadUDPForwards(opts UDPForwardOptions) ([]UDPForward, error) {
 
 func (o UDPForwardOptions) loadForwards(logw io.Writer) ([]UDPForward, error) {
 	path := o.ConfigPath
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		if err == syscall.ENOENT {
-			return nil, nil
-		}
-		return nil, &systemExit{fmt.Sprintf("cannot read %s: %s", path, osErrorText(path, err))}
+	raw, err := hostfile.ReadRegular(path, 1024*1024)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, &systemExit{fmt.Sprintf("cannot read %s: %v", path, err)}
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, &systemExit{fmt.Sprintf("cannot read %s: not a regular file", path)}
-	}
-	if fi.Size() > 1024*1024 {
-		return nil, &systemExit{fmt.Sprintf("cannot read %s: file is too large", path)}
-	}
-	raw, err := io.ReadAll(f)
 	if err != nil {
 		return nil, &systemExit{fmt.Sprintf("cannot read %s: %v", path, err)}
 	}

@@ -55,6 +55,7 @@ fn operator_unban_records_the_adaptive_code() {
     for (active, scheduled, expected) in [
         (Some(41), 40, 41),
         (Some(40), 41, 40),
+        (Some(50), 41, 50),
         (None, 41, 41),
         (None, 0, 40),
     ] {
@@ -74,6 +75,11 @@ fn operator_unban_records_the_adaptive_code() {
                         }
                     }
                     cmd if cmd == format!("clear table tbl_ban key {ip}") => active = None,
+                    cmd if cmd
+                        == format!("set table tbl_ban key {ip} data.gpc0 0 data.gpt0 50") =>
+                    {
+                        active = None;
+                    }
                     other => panic!("unexpected HAProxy command: {other}"),
                 }
             }

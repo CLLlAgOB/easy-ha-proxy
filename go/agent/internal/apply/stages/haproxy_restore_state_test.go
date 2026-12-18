@@ -111,7 +111,7 @@ func TestRecordRestoredHAProxySnapshot(t *testing.T) {
 	}
 }
 
-func TestImageUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
+func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 	const path = "/etc/haproxy/haproxy.cfg"
 	const dir = "/opt/haproxy-admin/backups/haproxy"
 	const oldVars = "haproxy_maxconn: 1000\nhaproxy_admin_go_image: panel:old\n"
@@ -126,11 +126,12 @@ func TestImageUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 		siteDraft, corruptedSnapshot, want  bool
 	}{
 		{name: "image replacement", vars: newVars, want: true},
-		{name: "unchanged generation", vars: oldVars},
+		{name: "unchanged configuration", vars: oldVars},
 		{name: "unrelated active edit", vars: newVars, activeSuffix: "# external\n"},
-		{name: "changed HAProxy directives", vars: newVars, newSuffix: "    timeout client 1m\n"},
-		{name: "global settings draft", vars: newVars + "note: draft\n"},
-		{name: "site draft", vars: newVars, siteDraft: true},
+		{name: "installer template update", vars: oldVars, newSuffix: "    timeout client 1m\n", want: true},
+		{name: "image and template update", vars: newVars, newSuffix: "    timeout client 1m\n", want: true},
+		{name: "global settings draft", vars: newVars + "note: draft\n", newSuffix: "    timeout client 1m\n"},
+		{name: "site draft", vars: newVars, newSuffix: "    timeout client 1m\n", siteDraft: true},
 		{name: "corrupted snapshot", vars: newVars, corruptedSnapshot: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -167,7 +168,7 @@ func TestImageUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 				sources[1] = []byte("sites: [{name: draft}]\n")
 			}
 			cfg := &engine.File{Path: path, Content: append(render(sources), test.newSuffix...)}
-			if got := imageUpdateKeepsAppliedHAProxy(sys, dir, cfg, sources); got != test.want {
+			if got := trustedHAProxyUpdate(sys, dir, cfg, sources); got != test.want {
 				t.Fatalf("record new snapshot = %t, want %t", got, test.want)
 			}
 		})

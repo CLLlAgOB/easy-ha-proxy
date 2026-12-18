@@ -12,9 +12,14 @@ import (
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
-const recordAppliedHAProxy = "record applied HAProxy state"
+const (
+	recordAppliedHAProxy  = "record applied HAProxy state"
+	haProxySourceMaxBytes = 2 * 1024 * 1024
+	haProxyStateMaxBytes  = 8 * 1024 * 1024 // JSON contains all three source documents.
+)
 
 type appliedHAProxyState struct {
 	config      []byte
@@ -22,24 +27,25 @@ type appliedHAProxyState struct {
 	runtimeVars [][2]string
 }
 
-// Only advance a verified snapshot for an image update whose sole change to
-// HAProxy is its source generation. Sites, TCP and other settings may be drafts.
-func imageUpdateKeepsAppliedHAProxy(sys *engine.System, backupDir string, cfg *engine.File, sources [][]byte) bool {
+// Only advance a verified snapshot for an installer-rendered update when the
+// sources still match what the operator applied, allowing image bookkeeping.
+// The caller publishes this snapshot after validating and reloading HAProxy.
+func trustedHAProxyUpdate(sys *engine.System, backupDir string, cfg *engine.File, sources [][]byte) bool {
 	state := struct {
 		ConfigSHA string            `json:"haproxy_cfg_sha256"`
 		SourceSHA map[string]string `json:"source_sha256"`
 	}{}
-	metadata, err := os.ReadFile(sys.Path(filepath.Join(backupDir, "last_applied_state.json")))
+	metadata, err := hostfile.ReadRegular(sys.Path(filepath.Join(backupDir, "last_applied_state.json")), haProxyStateMaxBytes)
 	if err != nil || json.Unmarshal(metadata, &state) != nil {
 		return false
 	}
-	active, err := os.ReadFile(sys.Path(cfg.Path))
+	active, err := hostfile.ReadRegular(sys.Path(cfg.Path), haProxyStateMaxBytes)
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(active)) != state.ConfigSHA {
 		return false
 	}
 	var previous [][]byte
 	for i, name := range runtimeSources {
-		raw, err := os.ReadFile(sys.Path(filepath.Join(backupDir, "last_applied_"+name)))
+		raw, err := hostfile.ReadRegular(sys.Path(filepath.Join(backupDir, "last_applied_"+name)), haProxySourceMaxBytes)
 		if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != state.SourceSHA[name] ||
 			(name != "vars.yml" && !bytes.Equal(raw, sources[i])) {
 			return false
@@ -58,14 +64,7 @@ func imageUpdateKeepsAppliedHAProxy(sys *engine.System, backupDir string, cfg *e
 	if !jinja.Equal(oldVars, newVars) {
 		return false
 	}
-	oldGeneration, newGeneration := generation(previous), generation(sources)
-	if oldGeneration == newGeneration {
-		return false
-	}
-	const directive = "http-request set-header X-Easy-HAProxy-Config-Generation "
-	oldHeader := []byte(directive + oldGeneration + " if host_admin")
-	newHeader := []byte(directive + newGeneration + " if host_admin")
-	return bytes.Count(active, oldHeader) == 1 && bytes.Equal(bytes.Replace(active, oldHeader, newHeader, 1), cfg.Content)
+	return !bytes.Equal(active, cfg.Content)
 }
 
 func appliedRuntimeSources(sys *engine.System, configDir string, applied *appliedHAProxyState) (map[string][]byte, configsnapshot.Spec, error) {
@@ -73,7 +72,7 @@ func appliedRuntimeSources(sys *engine.System, configDir string, applied *applie
 	sources := make(map[string][]byte, len(runtimeSources))
 	documents := make(map[string]*pyyaml.Map, len(runtimeSources))
 	for i, name := range runtimeSources {
-		raw, err := os.ReadFile(sys.Path(filepath.Join(configDir, name)))
+		raw, err := hostfile.ReadRegular(sys.Path(filepath.Join(configDir, name)), haProxySourceMaxBytes)
 		if err != nil {
 			return nil, spec, err
 		}
@@ -131,7 +130,7 @@ func handlerRecordAppliedHAProxy(b *Builder) []engine.Step {
 			if applied == nil || len(applied.sources) != len(runtimeSources) {
 				return fmt.Errorf("missing applied HAProxy configuration")
 			}
-			active, err := os.ReadFile(b.Sys.Path("/etc/haproxy/haproxy.cfg"))
+			active, err := hostfile.ReadRegular(b.Sys.Path("/etc/haproxy/haproxy.cfg"), haProxyStateMaxBytes)
 			if err != nil {
 				return err
 			}
@@ -165,13 +164,13 @@ func handlerRecordAppliedHAProxy(b *Builder) []engine.Step {
 		steps = append(steps, engine.Step{Name: "Record applied " + name, When: applyOnly,
 			Build: func(*engine.Run) (engine.Resource, error) {
 				return &engine.File{Path: filepath.Join(backupDir, "last_applied_"+name),
-					Content: sources[name], Owner: owner, Group: group, Mode: 0o600}, nil
+					Content: sources[name], Owner: owner, Group: group, Mode: 0o600, PinnedMaxBytes: haProxySourceMaxBytes}, nil
 			}})
 	}
 	return append(steps, engine.Step{Name: "Record the configuration as applied", When: applyOnly,
 		Build: func(*engine.Run) (engine.Resource, error) {
 			// Publish the hashes after writing all three source snapshots.
 			return &engine.File{Path: filepath.Join(backupDir, "last_applied_state.json"),
-				Content: append(metadata, '\n'), Owner: owner, Group: group, Mode: 0o600}, nil
+				Content: append(metadata, '\n'), Owner: owner, Group: group, Mode: 0o600, PinnedMaxBytes: haProxyStateMaxBytes}, nil
 		}})
 }

@@ -71,6 +71,8 @@
     {% elif not access_page_ready %}
     <p class="muted simple-access-note"><span>An access page lets you open a site only to addresses that signed in on it once.</span> <a href="{{ url_for('simple.access') }}#simple-access-page">Set up the access page</a></p>
     {% endif %}
+    {% elif site.passthrough %}
+    <p>{{ _("This site passes encrypted traffic straight to its server. HAProxy cannot enforce sign-in or the access page for it.") }}</p>
     {% else %}
     <p>{{ site.access_text }}</p>
     {% endif %}

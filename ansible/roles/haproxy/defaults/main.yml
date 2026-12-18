@@ -36,7 +36,7 @@ admin_dyn_enabled: false    # dynamic DNS on/off
 
 ######## 3. Service frontends ################################################
 enable_http80: false                        # true -> the frontend fe_http80 is created
-export_prometheus: false                    # true -> listen stats_prom with /metrics
+export_prometheus: false                    # true -> legacy loopback stats_prom with /metrics
 prometheus_port: 8404
 
 ######## 4. Global site defaults #########################################

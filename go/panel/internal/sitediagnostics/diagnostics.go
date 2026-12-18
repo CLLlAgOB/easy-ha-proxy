@@ -140,37 +140,54 @@ func (service Service) DNSCheck(domain string) api.SimpleDNSCheck {
 	}
 }
 
-// isLoopback: from the panel's container such an address is the
-// container itself, while HAProxy (on the host) reaches the host's service.
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && a.IsLoopback()
-}
-
-func isPrivate(host string) bool {
-	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	return err == nil && (a.IsPrivate() || a.IsLinkLocalUnicast())
+func probeAddressAllowed(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
 // BackendProbe connects to a site's server and finds out whether it
 // speaks HTTPS, and whether its certificate is one HAProxy can verify.
 func (service Service) BackendProbe(host string, port int64) api.SimpleBackendProbe {
-	out := api.SimpleBackendProbe{OK: true, Host: host, Port: port, Checked: true, Private: isPrivate(host)}
-	if isLoopback(host) {
-		out.Checked = false
-		return out
-	}
-	address := net.JoinHostPort(strings.Trim(host, "[]"), strconv.FormatInt(port, 10))
+	out := api.SimpleBackendProbe{OK: true, Host: host, Port: port, Checked: true}
+	host = strings.Trim(host, "[]")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
+	ip, literalErr := netip.ParseAddr(host)
+	candidates := []string{host}
+	if literalErr != nil {
+		lookup := service.LookupHost
+		if lookup == nil {
+			lookup = net.DefaultResolver.LookupHost
+		}
+		var err error
+		candidates, err = lookup(ctx, host)
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+	}
 	dial := service.Dial
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	conn, err := dial(ctx, "tcp", address)
+	var conn net.Conn
+	var err error
+	for _, candidate := range candidates {
+		ip, _ = netip.ParseAddr(candidate)
+		if !probeAddressAllowed(ip) {
+			continue
+		}
+		ip = ip.Unmap()
+		out.Private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
+		conn, err = dial(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.FormatInt(port, 10)))
+		if err == nil {
+			break
+		}
+	}
+	if conn == nil && err == nil {
+		out.Checked = false
+		return out
+	}
 	if err != nil {
 		out.Error = err.Error()
 		return out
@@ -178,7 +195,7 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 	out.Reachable = true
 	_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
 	cfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} // #nosec G402 -- only to read the certificate
-	if net.ParseIP(strings.Trim(host, "[]")) == nil {
+	if literalErr != nil {
 		cfg.ServerName = host
 	}
 	client := tls.Client(conn, cfg)
@@ -194,7 +211,7 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 		for _, ca := range state.PeerCertificates[1:] {
 			pool.AddCert(ca)
 		}
-		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: strings.Trim(host, "[]"), Intermediates: pool})
+		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: host, Intermediates: pool})
 		out.Trusted = verr == nil
 	}
 	return out

@@ -25,7 +25,18 @@ func newLoginFixture(t *testing.T, rules string, cookies ...string) *loginFixtur
 	}
 	load, save, configd, view := testDeps.autheliaLoadRulesYAML, testDeps.autheliaSaveRulesFromYAML, testDeps.autheliaConfigdRequest, testDeps.autheliaConfigView
 	testDeps.autheliaLoadRulesYAML = func() (string, error) { return f.rules, nil }
-	testDeps.autheliaSaveRulesFromYAML = func(op *Op, text string) (bool, string) {
+	testDeps.autheliaSaveRulesFromYAML = func(op *Op, text string, expected []any) (bool, string) {
+		actual, err := pyyaml.Load([]byte(f.rules))
+		if err != nil {
+			t.Fatal(err)
+		}
+		actualRules, _ := pycompat.AsList(actual)
+		if len(actualRules) == 0 {
+			actualRules = []any{}
+		}
+		if rulesRevision(actualRules) != rulesRevision(expected) {
+			return false, "rules changed"
+		}
 		f.saved = append(f.saved, text)
 		f.rules = text
 		return true, "saved"

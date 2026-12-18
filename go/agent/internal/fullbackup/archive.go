@@ -502,36 +502,62 @@ func joinPayloadParts(destination, headTar string, body int64, restTar string) (
 	return err
 }
 
-// extractPayload extracts over "/"; with members, it extracts those exact
-// entries. All extractions preserve host broker/control-plane subtrees
-// (such as backup-web) so a live web restore cannot overwrite its own job
-// files or recovery source.
-var extractPayload = func(payload string, members []string) error {
-	argv := []string{"tar", "--acls", "--xattrs", "--xattrs-exclude=security.*", "--numeric-owner", "--no-overwrite-dir", "-xzpf", payload, "-C", "/", "--anchored", "--no-wildcards"}
-	for _, rel := range relativePaths(effectiveRestorePreservedPaths()) {
-		if rel == "" {
-			return backupErrorf("Cannot extract a payload when the entire filesystem is preserved")
-		}
-		argv = append(argv, "--exclude="+rel, "--exclude=./"+rel)
+// Imported backups can contain these paths for compatibility with older
+// versions. The installed control plane owns them; a restore imports data.
+func installerOwnedPreservedPaths() []string {
+	out := []string{
+		managedSource, "/etc/systemd/system", "/etc/systemd/journald.conf.d", "/etc/rsyslog.d",
+		"/etc/logrotate.d/authelia", "/etc/apparmor.d/local/usr.sbin.rsyslogd",
+		"/usr/local/sbin", "/usr/local/bin/update-geoip.sh", "/usr/local/lib/easy-ha-proxy/update_geoip.py",
+		"/opt/authelia/.env", "/opt/haproxy-admin/.env",
 	}
-	if len(members) > 0 {
-		list, err := os.CreateTemp(filepath.Dir(payload), ".config-members-*")
-		if err != nil {
-			return err
+	for _, root := range []string{"/opt/authelia", "/opt/haproxy-admin"} {
+		for _, base := range []string{"compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml"} {
+			out = append(out, root+"/"+base)
 		}
-		defer os.Remove(list.Name())
-		_, writeErr := io.WriteString(list, strings.Join(members, "\x00")+"\x00")
-		if err := errors.Join(writeErr, list.Close()); err != nil {
-			return err
-		}
-		argv = append(argv, "--no-recursion", "--null", "-T", list.Name())
 	}
-	_, err := run(argv, runOptions{check: true})
-	return err
+	return out
 }
 
-// configScopeMembers keeps the original names so tar can select both bare
-// and ./-prefixed entries without extracting anything else recursively.
+func isInstallerOwnedPayloadPath(path string) bool {
+	for _, root := range []string{
+		managedSource, "/etc/systemd/system", "/etc/systemd/journald.conf.d", "/etc/rsyslog.d",
+		"/etc/logrotate.d/authelia", "/etc/apparmor.d/local/usr.sbin.rsyslogd",
+		"/usr/local/sbin", "/usr/local/bin/update-geoip.sh", "/usr/local/lib/easy-ha-proxy/update_geoip.py",
+		"/opt/authelia/.env", "/opt/haproxy-admin/.env",
+	} {
+		if isSameOrBelow(path, root) {
+			return true
+		}
+	}
+	for _, root := range []string{"/opt/authelia/", "/opt/haproxy-admin/"} {
+		if name, ok := strings.CutPrefix(path, root); ok {
+			base, _, _ := strings.Cut(name, "/")
+			if (strings.HasPrefix(base, "compose.") || strings.HasPrefix(base, "docker-compose.")) &&
+				(strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func candidatePayloadMembers(payload string) ([]string, error) {
+	members := []string{}
+	err := eachMember(payload, func(h *tar.Header, _ map[string]string, _ io.Reader) error {
+		if isInstallerOwnedPayloadPath("/" + pyNormpath(h.Name)) {
+			return nil
+		}
+		if target := resolvedLinkName(h); target != "" && isInstallerOwnedPayloadPath("/"+target) {
+			return backupErrorf("Backup link targets installer-owned state: %s", h.Name)
+		}
+		members = append(members, h.Name)
+		return nil
+	})
+	return members, err
+}
+
+// configScopeMembers keeps the original names for exact member selection.
 var configScopeMembers = func(payload string) ([]string, error) {
 	preserved := effectiveRestorePreservedPaths()
 	selectedPath := func(name string) bool {

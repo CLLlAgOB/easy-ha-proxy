@@ -392,6 +392,9 @@ func (op *Op) Lock(kind string) (func(), error) {
 	}
 	op.held[kind] = f
 	return func() {
+		if op.held[kind] != f {
+			return
+		}
 		delete(op.held, kind)
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
@@ -493,12 +496,6 @@ func (service *Service) replaceYAMLSourceForClient(kind, path, content, clientIP
 		return false, fmt.Sprintf("Failed to write %s: %s", path, daemon.FormatOSError(err))
 	}
 	return true, fmt.Sprintf("File %s updated successfully", filepath.Base(path))
-}
-
-// validateYAMLContent returns the validation message, and true when the
-// message is the bare "root must be a mapping" answer (not wrapped).
-func validateYAMLContent(kind, path, content string, allow ...string) (string, bool) {
-	return validateYAMLContentForClient(kind, path, content, "", allow...)
 }
 
 func validateYAMLContentForClient(kind, path, content, clientIP string, allow ...string) (string, bool) {

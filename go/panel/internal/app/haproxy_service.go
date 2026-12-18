@@ -8,7 +8,6 @@ const ConfigGenerationHeader = haproxy.ConfigGenerationHeader
 
 type ConfigApplyPreparationError = haproxy.ConfigApplyPreparationError
 type Bundle = haproxy.Bundle
-type namedPath = haproxy.NamedPath
 type Spec = haproxy.Spec
 type RenderError = haproxy.RenderError
 type Op = haproxy.Op

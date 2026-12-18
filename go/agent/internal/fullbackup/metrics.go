@@ -45,12 +45,15 @@ func snapshotMetrics(database, snapshot string) map[string]any {
 		return map[string]any{"included": false, "reason": "not enough free space for a copy of the monitoring history",
 			"database_bytes": size, "free_bytes": free.free}
 	}
-	if err := os.MkdirAll(filepath.Dir(snapshot), 0o700); err == nil {
+	err = os.MkdirAll(filepath.Dir(snapshot), 0o700)
+	if err == nil {
 		err = os.Chmod(filepath.Dir(snapshot), 0o700)
 	}
 	partial := snapshot + ".partial"
 	defer os.Remove(partial)
-	err = onlineCopy(database, partial)
+	if err == nil {
+		err = onlineCopy(database, partial)
+	}
 	if err == nil {
 		err = os.Chmod(partial, 0o600)
 	}

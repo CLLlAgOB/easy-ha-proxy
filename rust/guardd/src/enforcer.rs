@@ -148,12 +148,15 @@ impl Enforcer {
     }
 
     pub(crate) fn lift_with_code(&mut self, ip: &str) -> Result<Option<i64>, RuntimeError> {
+        if !enforceable(ip) {
+            return Ok(None);
+        }
         let rows = read_table(&self.haproxy_socket, "tbl_ban", &format!("key {ip}"))?;
         let Some(fields) = rows.get(ip) else {
             return Ok(None);
         };
         let code = field_i64(fields, "gpt0");
-        if !is_adaptive_code(code) {
+        if field_i64(fields, "gpc0") <= 0 || !is_adaptive_code(code) {
             return Ok(None);
         }
         self.clear_entry(ip)?;
@@ -163,6 +166,9 @@ impl Enforcer {
 
     /// Clear an entry only while it still carries `code`.
     pub fn lift_code(&mut self, ip: &str, code: i64) -> Result<bool, RuntimeError> {
+        if !enforceable(ip) {
+            return Ok(false);
+        }
         let rows = read_table(&self.haproxy_socket, "tbl_ban", &format!("key {ip}"))?;
         let Some(fields) = rows.get(ip) else {
             return Ok(false);
@@ -240,8 +246,7 @@ impl Enforcer {
             // On fe_tls_router, first-step bans (41) pass only to fe_https
             // (be_tls_terminator) to show the ban page; TLS-passthrough
             // backends (be_*_tcp) reject code 41 directly.
-            let page_passes_here =
-                check.page_passes && be.is_none_or(|b| b == "be_tls_terminator");
+            let page_passes_here = check.page_passes && be.is_none_or(|b| b == "be_tls_terminator");
             if (*code == ADAPTIVE_PAGE_CODE && page_passes_here)
                 || (check.signed_in_passes && *code != MANUAL_BAN_CODE && signed_in.contains(host))
             {
@@ -269,6 +274,9 @@ impl Enforcer {
 
     /// Clear a ban HAProxy wrote under the old rules; 0 if it is not one.
     pub fn lift_legacy(&mut self, ip: &str) -> Result<i64, RuntimeError> {
+        if !enforceable(ip) {
+            return Ok(0);
+        }
         let rows = read_table(&self.haproxy_socket, "tbl_ban", &format!("key {ip}"))?;
         let Some(fields) = rows.get(ip) else {
             return Ok(0);
@@ -286,13 +294,16 @@ impl Enforcer {
 
     /// Take whatever ban stands on this address off, whoever placed it: the
     /// entry keeps its code and loses its flag (R09).
-    pub fn release(&mut self, ip: &str) -> Result<bool, RuntimeError> {
+    pub fn release(&mut self, ip: &str) -> Result<Option<i64>, RuntimeError> {
+        if !enforceable(ip) {
+            return Ok(None);
+        }
         let rows = read_table(&self.haproxy_socket, "tbl_ban", &format!("key {ip}"))?;
         let Some(fields) = rows.get(ip) else {
-            return Ok(false);
+            return Ok(None);
         };
         if field_i64(fields, "gpc0") <= 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let code = field_i64(fields, "gpt0");
         let answer = runtime_command(
@@ -306,7 +317,7 @@ impl Enforcer {
                 "HAProxy refused to lift the ban on {ip}: {snippet}"
             )));
         }
-        Ok(true)
+        Ok(Some(code))
     }
 
     fn clear_entry(&mut self, ip: &str) -> Result<(), RuntimeError> {
@@ -700,7 +711,8 @@ mod tests {
             },
         )]
         .into();
-        let targets: HashMap<String, i64> = [("198.51.100.9".to_string(), ADAPTIVE_PAGE_CODE)].into();
+        let targets: HashMap<String, i64> =
+            [("198.51.100.9".to_string(), ADAPTIVE_PAGE_CODE)].into();
         let cut = enforcer.cut_sessions(&targets, &frontends);
         let asked = server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

@@ -155,6 +155,7 @@ var Rules = []Rule{
 	// HAProxy. The web application renders the configuration from its own
 	// copy of the template, which the admin settings stage refreshes.
 	{haproxy + "/templates/haproxy.cfg.j2", tags("ha-cfg", "ha-adm-cfg")},
+	{haproxy + "/files/path-shield.lua", tags("ha-cfg")},
 	{haproxy + "/templates/haproxy-state-dump.*", tags("ha-cfg")},
 	{haproxy + "/files/default-favicon.ico", tags("ha-install")},
 	{haproxy + "/templates/access_granted.http.j2", tags("ha-install")},

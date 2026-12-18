@@ -103,9 +103,9 @@ func runDump(t *testing.T, c dumpCase) dumpResult {
 	_ = os.WriteFile(agent, []byte("#!/bin/sh\nexec env "+dumpAgentEnv+"=1 EHP_TEST_AGENT_CALLS=\""+calls+"\" \""+self+"\" \"$@\"\n"), 0o700)
 	socket := filepath.Join(root, "socket")
 	script := strings.NewReplacer(
-		"{{ haproxy_socket | default('/run/haproxy/admin.sock') }}", socket,
-		"{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') }}", state,
-		"{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }}", map[bool]string{true: "/nonexistent/agent", false: agent}[c.named],
+		"{{ haproxy_socket | default('/run/haproxy/admin.sock') | quote }}", socket,
+		"{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') | quote }}", state,
+		"{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') | quote }}", map[bool]string{true: "/nonexistent/agent", false: agent}[c.named],
 	).Replace(dumperTemplate(t))
 	if strings.Contains(script, "{{") {
 		t.Fatalf("unrendered template: %s", script)

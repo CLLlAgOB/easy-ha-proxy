@@ -14,6 +14,7 @@ import (
 
 	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/proxyargs"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -605,15 +606,8 @@ func validateSiteFields(site *pycompat.Map, p string) error {
 		}
 	}
 	if v := site.Value("backend_ssl_ca"); v != nil && pycompat.Strip(v) != "" {
-		ca := pycompat.Strip(v)
-		dotdot := false
-		for _, part := range strings.Split(ca, "/") {
-			if part == ".." {
-				dotdot = true
-			}
-		}
-		if !strings.HasPrefix(ca, "/") || pycompat.Len(ca) > 512 || unsafePathChars.MatchString(ca) || strings.ContainsRune(ca, '\\') || dotdot {
-			return ValueErr("%s.backend_ssl_ca: invalid CA file path", p)
+		if ca, ok := v.(string); !ok || !proxyargs.BackendCAFile(ca) {
+			return ValueErr("%s.backend_ssl_ca: use an absolute file path under /etc/haproxy/ca or /etc/ssl/certs", p)
 		}
 	}
 	if v := site.Value("health_uri"); v != nil && pycompat.Strip(v) != "" {
@@ -930,7 +924,7 @@ func noSharedHAProxyNames(entries []any, label string) error {
 }
 
 var protectedVarsKeys = []string{"admin_authelia_enabled", "admin_domain", "admin_ips_file", "admin_password",
-	"aut_domain", "authelia_enabled", "authelia_extra_domains", "backend_ssl_verify_ca_file", "export_prometheus",
+	"aut_domain", "authelia_enabled", "authelia_extra_domains", "backend_ssl_verify_ca_file", "export_prometheus", "guardd_shield_dir", "haproxy_compression_types",
 	"haproxy_certs_dir", "haproxy_mtls_dir", "haproxy_server_state_file", "haproxy_socket", "haproxy_socket_group",
 	"localpeer", "metrics_export_enabled", "metrics_scrape_sources", "peers_bind", "peers_enabled", "peers_name",
 	"prometheus_port", "root_domain", "whitelist_geo_file", "whitelist_global_file"}
@@ -989,6 +983,16 @@ func ValidateConfigData(kind string, data *pycompat.Map) error {
 		}
 		return noSharedHAProxyNames(proxies, "tcp_proxies")
 	case "vars":
+		if v := data.Value("guardd_shield_dir"); v != nil {
+			if dir, ok := v.(string); !ok || !proxyargs.ShieldDirectory(dir) {
+				return ValueErr("guardd_shield_dir must be a clean absolute path under /etc/haproxy")
+			}
+		}
+		if v := data.Value("haproxy_compression_types"); v != nil {
+			if types, ok := v.(string); !ok || !proxyargs.CompressionTypes(types) {
+				return ValueErr("haproxy_compression_types must be a space-separated list of MIME types")
+			}
+		}
 		if v, has := data.Get("admin_allowed_ips"); has && v != nil {
 			if _, ok := pycompat.AsList(v); !ok {
 				return ValueErr("admin_allowed_ips must be a list")

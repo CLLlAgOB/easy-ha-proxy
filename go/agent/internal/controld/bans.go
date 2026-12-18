@@ -324,10 +324,6 @@ func signedInOutsideManualBans(signedIn, banned map[string]flaggedRow) map[strin
 	return out
 }
 
-func (d *Daemon) syncAuthOnce() error {
-	return d.syncAuthWithBans(d.readFlaggedRows(d.Opts.BanTable))
-}
-
 func (d *Daemon) syncAuthWithBans(banned map[string]flaggedRow) error {
 	if banned == nil {
 		return nil

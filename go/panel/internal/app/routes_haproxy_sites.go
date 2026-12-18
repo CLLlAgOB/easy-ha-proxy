@@ -58,6 +58,15 @@ func (a *App) registerSiteRoutes() {
 		var beforeEff *pycompat.Map
 		revision := ""
 		op := c.op()
+		afterEff, err := a.Deps.EffectiveSiteSettings(site)
+		if err != nil {
+			return err
+		}
+		var cookies []string
+		var cookiesKnown bool
+		if siteLoginApplies(afterEff) {
+			cookies, cookiesKnown = a.Deps.AutheliaCookieDomains()
+		}
 		release, err := op.Lock("websites")
 		if err != nil {
 			return err
@@ -92,7 +101,7 @@ func (a *App) registerSiteRoutes() {
 				serr = err
 				return
 			}
-			if refusal := a.Deps.loginRefusal(beforeEff, afterEff); refusal != "" {
+			if refusal := loginRefusalForCookies(beforeEff, afterEff, cookies, cookiesKnown); refusal != "" {
 				early = c.JSON(400, pycompat.NewMap("ok", false, "error", refusal, "authelia_uncovered", true))
 				return
 			}

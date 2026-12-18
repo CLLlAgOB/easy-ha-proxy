@@ -63,7 +63,7 @@ func TestTheStateFileLivesInsideTheChrootDirectory(t *testing.T) {
 func TestTheWriteIsAtomic(t *testing.T) {
 	script := read(t, serverStateDumper)
 	mustContain(t, script, "TMP_FILE", "haproxy-state-dump.sh.j2")
-	if !regexp.MustCompile(`mv -f "\$TMP_FILE" "\$STATE_FILE"`).MatchString(script) {
+	if !regexp.MustCompile(`mv -fT -- "\$TMP_FILE" "\$STATE_FILE"`).MatchString(script) {
 		t.Error("the dump is not moved into place with mv -f")
 	}
 	if regexp.MustCompile(`>\s*"\$STATE_FILE"`).MatchString(script) {
@@ -103,6 +103,7 @@ func TestTheScriptNeverExitsNonZeroOnARuntimeProblem(t *testing.T) {
 // by default, and a native build's own path when one is given.
 func TestTheDumperNamesTheAgent(t *testing.T) {
 	env := jinja.NewEnvironment(nil)
+	jinja.AddAnsibleFilters(env)
 	env.Autoescape = false
 	env.TrimBlocks = false
 	env.LstripBlocks = false
@@ -127,7 +128,7 @@ func TestTheDumperNamesTheAgent(t *testing.T) {
 				lines = append(lines, line)
 			}
 		}
-		want := `AGENT="` + tc.agent + `"`
+		want := `AGENT=` + tc.agent
 		if len(lines) != 1 || lines[0] != want {
 			t.Errorf("AGENT lines %q, want [%q] (vars %v)", lines, want, tc.vars)
 		}

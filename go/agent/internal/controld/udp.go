@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -114,7 +115,8 @@ type pendingSwitch struct {
 
 type udpFailover struct {
 	d                *Daemon
-	mu               sync.Mutex
+	tickMu           sync.Mutex
+	status           atomic.Pointer[map[string]any]
 	targets          []map[string]any
 	configKey        string
 	state            map[string]*failoverEntry
@@ -254,8 +256,13 @@ type switchRec struct {
 }
 
 func (f *udpFailover) tick(now float64) []switchRec {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.tickMu.Lock()
+	defer f.tickMu.Unlock()
+	defer func() {
+		snapshot := f.snapshotState()
+		f.status.Store(&snapshot)
+	}()
+
 	targets := f.loadTargets()
 	startupActive := map[string]string{}
 	startupSync := false
@@ -473,8 +480,14 @@ func optFloat(v *float64) any {
 }
 
 func (f *udpFailover) publicState() map[string]any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	if snapshot := f.status.Load(); snapshot != nil {
+		return *snapshot
+	}
+	return map[string]any{"error": nil, "forwards": map[string]any{}}
+}
+
+// The tick owns all mutable failover state. Readers get its last complete result.
+func (f *udpFailover) snapshotState() map[string]any {
 	forwards := map[string]any{}
 	for name, e := range f.state {
 		_, pending := f.pending[name]

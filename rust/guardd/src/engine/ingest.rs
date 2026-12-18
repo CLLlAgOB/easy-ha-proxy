@@ -340,9 +340,7 @@ impl Engine {
         let mut restored = 0;
         self.manual_seen.retain(|ip, _| records.contains_key(ip));
         for (ip, mut record) in records {
-            if self.touched_lately(&ip, now) {
-                continue;
-            }
+            let touched = self.touched_lately(&ip, now);
             if let Some(seen) = self.manual_seen.get(&ip) {
                 record.seen_at = record.seen_at.max(*seen);
             }
@@ -362,14 +360,14 @@ impl Engine {
                 self.sink.queue.mark(&ip, false);
                 continue;
             }
-            if held || record.seen_at >= now {
+            if (held && code == MANUAL_BAN_CODE) || record.seen_at >= now {
                 continue;
             }
             let s = *started.get_or_insert_with(|| self.enforcer.started_at());
             if s == 0 {
                 continue;
             }
-            if s > record.seen_at {
+            if s >= record.seen_at {
                 if self
                     .enforcer
                     .restore(&ip, MANUAL_BAN_CODE)
@@ -394,7 +392,9 @@ impl Engine {
                         },
                     )?;
                 }
-            } else {
+            } else if !touched {
+                // A stale table snapshot immediately after a panel action
+                // must not discard the just-written record.
                 self.db.forget_manual_ban(&ip)?;
             }
         }

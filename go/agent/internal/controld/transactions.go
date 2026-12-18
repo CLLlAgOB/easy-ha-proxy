@@ -1,6 +1,7 @@
 package controld
 
 import (
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -14,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"easy-ha-proxy/panel/shared/proxyargs"
 	"golang.org/x/sys/unix"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
@@ -330,6 +333,10 @@ func policyFilePaths(section, token string, parts []string, rawLine string) erro
 		}
 	}
 	switch token {
+	case "lua-load-per-thread":
+		if section != "global" || len(parts) != 2 || parts[1] != "/etc/haproxy/lua/path-shield.lua" {
+			return vErr("unapproved HAProxy Lua entry point")
+		}
 	case "errorfile":
 		if len(parts) < 3 || !policyPathUnder(parts[2], "/etc/haproxy/") {
 			return vErr("HAProxy errorfile must stay under /etc/haproxy")
@@ -380,13 +387,15 @@ func policyFilePaths(section, token string, parts []string, rawLine string) erro
 			if hasDotDotSegment(arg) {
 				return vErr("HAProxy file path may not contain '..'")
 			}
-			if strings.HasPrefix(arg, "@") {
-				if arg != "@system-ca" {
-					return vErr("HAProxy %s virtual store '%s' is not allowed", lp, arg)
+			if lp == "ca-file" && arg == "@system-ca" {
+				continue
+			}
+			if lp == "ca-file" && (token == "server" || token == "server-template" || token == "default-server") {
+				if !proxyargs.BackendCAFile(arg) {
+					return vErr("HAProxy backend CA file must be absolute and stay under /etc/haproxy/ca or /etc/ssl/certs")
 				}
-			} else if strings.HasPrefix(arg, "/") &&
-				!policyPathUnder(arg, "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
-				return vErr("HAProxy %s must stay under /etc/haproxy or /etc/ssl", lp)
+			} else if !policyPathUnder(arg, "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
+				return vErr("HAProxy %s must be absolute and stay under /etc/haproxy or /etc/ssl", lp)
 			}
 		case "crt-list", "tls-ticket-keys", "ca-verify-file", "ca-sign-file":
 			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
@@ -423,7 +432,7 @@ var (
 	}
 	policyForbidden = map[string]bool{"program": true, "pidfile": true, "module-load": true, "setuid": true, "setgid": true,
 		"uid": true, "gid": true, "external-check": true, "external-check-path": true, "external-check-command": true,
-		"lua-load-per-thread": true, "setenv": true, "presetenv": true, "ssl-engine": true, "insecure-fork-wanted": true,
+		"setenv": true, "presetenv": true, "ssl-engine": true, "insecure-fork-wanted": true,
 		"insecure-setuid-wanted": true, "crt-store": true, "fcgi-app": true,
 		"acme": true, "backing-file": true}
 	policySections = map[string]bool{"defaults": true, "frontend": true, "backend": true, "listen": true, "resolvers": true,
@@ -432,7 +441,7 @@ var (
 	policyAllowedGlobal = map[string]bool{"log": true, "nbthread": true, "maxconn": true, "chroot": true, "stats": true,
 		"user": true, "group": true, "daemon": true, "ca-base": true, "crt-base": true, "ssl-default-bind-ciphersuites": true,
 		"ssl-default-bind-ciphers": true, "ssl-default-bind-options": true, "localpeer": true, "lua-prepend-path": true,
-		"lua-load": true, "server-state-file": true, "server-state-base": true}
+		"lua-load": true, "lua-load-per-thread": true, "server-state-file": true, "server-state-base": true}
 	policyCompatBlocks = map[string]string{".if version_atleast(3.1)": "tune.lua.bool-sample-conversion normal",
 		".if version_atleast(2.8)":    "tune.stick-counters 4",
 		".if !feature(OPENSSL_AWSLC)": "tune.ssl.default-dh-param 2048"}
@@ -818,107 +827,104 @@ func validateGuardedControlPlaneTransition(previous, candidate []byte, checks []
 // not run as root, can see what it was asked to do.
 var backupFchown = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 
-// directoryOwner is the owner of dir itself, not of a link's target: ok is
-// false for anything but a real directory.
-func directoryOwner(dir string) (uid, gid int, ok bool) {
-	var st unix.Stat_t
-	if err := unix.Lstat(dir, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return 0, 0, false
+// openConfigBackupDir opens the panel-owned directory without following any
+// directory component. Give a newly created directory its parent's ownership.
+func openConfigBackupDir(path string) (*os.File, error) {
+	parent, err := hostfile.OpenDirectory(filepath.Dir(path), 0o777)
+	if err != nil {
+		return nil, err
 	}
-	return int(st.Uid), int(st.Gid), true
+	defer parent.Close()
+	base := filepath.Base(path)
+	makeErr := unix.Mkdirat(int(parent.Fd()), base, 0o777)
+	if makeErr != nil && makeErr != unix.EEXIST {
+		return nil, makeErr
+	}
+	fd, err := unix.Openat(int(parent.Fd()), base, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	dir := os.NewFile(uintptr(fd), path)
+	if makeErr == nil {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(parent.Fd()), &st); err == nil {
+			if err := backupFchown(dir, int(st.Uid), int(st.Gid)); err != nil {
+				log.Printf("Could not give the HAProxy config backup directory %s to the owner of its parent: %v", path, err)
+			}
+		}
+	}
+	return dir, nil
 }
 
-// ensureConfigBackupDir creates the backup directory for the first apply
-// after an installation. The directory around it is the panel's, and so must
-// this one be: the copies take their owner from it.
-func ensureConfigBackupDir(dir string) error {
-	_, statErr := os.Lstat(dir)
-	if err := os.MkdirAll(dir, 0o777); err != nil || !os.IsNotExist(statErr) {
-		return err
-	}
-	uid, gid, ok := directoryOwner(filepath.Dir(dir))
-	if !ok {
-		return nil
-	}
-	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
-	if err == nil {
-		err = backupFchown(f, uid, gid)
-		f.Close()
-	}
-	if err != nil {
-		log.Printf("Could not give the HAProxy config backup directory %s to the owner of its parent: %v", dir, err)
-	}
-	return nil
-}
+const configBackupPrefix = "haproxy.cfg.pre-apply."
 
 func (d *Daemon) createGuardedConfigBackup(raw []byte, candidateSHA string) (string, error) {
 	if len(raw) == 0 || len(raw) > d.Opts.MaxConfigBytes {
 		return "", vErr("the current HAProxy configuration cannot be backed up")
 	}
-	dir := d.Opts.ConfigBackupDir
-	if err := ensureConfigBackupDir(dir); err != nil {
-		return "", err
-	}
-	backup := filepath.Join(dir, "haproxy.cfg.pre-apply."+compactStamp(time.Now())+"."+candidateSHA[:12])
-	tmp, err := os.CreateTemp(dir, ".haproxy.cfg.pre-apply.*")
+	dir, err := openConfigBackupDir(d.Opts.ConfigBackupDir)
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
+	defer dir.Close()
+	dirFD := int(dir.Fd())
+	backup := configBackupPrefix + compactStamp(time.Now()) + "." + candidateSHA[:12]
+	tmpName := "." + configBackupPrefix + rand.Text()
+	fd, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer unix.Unlinkat(dirFD, tmpName, 0)
+	tmp := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), tmpName))
+	defer tmp.Close()
 	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
 		return "", err
 	}
-	// Mode and owner through the open descriptor: the panel can write this
-	// directory, so a path here could be swapped for a link before a root
-	// chmod or chown follows it.
 	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
 		return "", err
 	}
-	// The directory is the panel's, and the installer gives that whole tree to
-	// the panel's user: a root-owned copy made every update after an apply
-	// change its owner back. It protected nothing either: the panel reads the
-	// live haproxy.cfg, which holds no secret (they come from the environment).
-	if uid, gid, ok := directoryOwner(dir); ok {
-		if err := backupFchown(tmp, uid, gid); err != nil {
-			log.Printf("Could not give the HAProxy config backup %s to the owner of its directory: %v", tmpPath, err)
+	var owner unix.Stat_t
+	if err := unix.Fstat(dirFD, &owner); err == nil {
+		if err := backupFchown(tmp, int(owner.Uid), int(owner.Gid)); err != nil {
+			log.Printf("Could not give the HAProxy config backup %s to the owner of its directory: %v", tmp.Name(), err)
 		}
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
 		return "", err
 	}
-	tmp.Close()
-	if err := os.Rename(tmpPath, backup); err != nil {
-		os.Remove(tmpPath)
+	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "haproxy.cfg.pre-apply.*"))
-	type mt struct {
-		p string
-		t time.Time
+	if err := unix.Renameat(dirFD, tmpName, dirFD, backup); err != nil {
+		return "", err
 	}
-	items := []mt{}
-	for _, m := range matches {
-		if fi, err := os.Stat(m); err == nil {
-			items = append(items, mt{m, fi.ModTime()})
+	d.pruneConfigBackups(dir)
+	return filepath.Join(dir.Name(), backup), nil
+}
+
+func (d *Daemon) pruneConfigBackups(dir *os.File) {
+	type backup struct {
+		name     string
+		modified time.Time
+	}
+	names, _ := dir.Readdirnames(-1)
+	var items []backup
+	dirFD := int(dir.Fd())
+	for _, name := range names {
+		if !strings.HasPrefix(name, configBackupPrefix) {
+			continue
+		}
+		var st unix.Stat_t
+		if err := unix.Fstatat(dirFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
+			items = append(items, backup{name, time.Unix(st.Mtim.Sec, st.Mtim.Nsec)})
 		}
 	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].t.After(items[j].t) })
-	keep := d.Opts.GuardedConfigBackups
-	if keep < 1 {
-		keep = 1
-	}
-	for i := keep; i < len(items); i++ {
-		if err := os.Remove(items[i].p); err != nil {
-			log.Printf("Could not remove old HAProxy config backup %s", items[i].p)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].modified.After(items[j].modified) })
+	for i := max(d.Opts.GuardedConfigBackups, 1); i < len(items); i++ {
+		if err := unix.Unlinkat(dirFD, items[i].name, 0); err != nil {
+			log.Printf("Could not remove old HAProxy config backup %s", filepath.Join(dir.Name(), items[i].name))
 		}
 	}
-	return backup, nil
 }
 
 func (d *Daemon) probeControlPlaneService(check cpCheck) map[string]any {

@@ -558,16 +558,16 @@ func (a *App) registerSecurity() {
 	setting := func(action string, check func(payload *pycompat.Map) (any, error), path string, timeout time.Duration,
 		audit func(result *pycompat.Map, entry *AuditEntry)) HandlerFunc {
 		return func(c *Ctx) error {
-			raw := c.silentJSONMap()
-			payload, isMap := pycompat.AsMap(raw)
-			if !isMap {
-				return pycompat.MissingAttribute(raw, "get")
-			}
 			entry := AuditEntry{ObjectType: "adaptive_protection"}
 			if !c.Superadmin() {
 				entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 				c.RecordRequest(action, entry)
 				return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
+			}
+			raw := c.silentJSONMap()
+			payload, isMap := pycompat.AsMap(raw)
+			if !isMap {
+				return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid request format"))
 			}
 			body, err := check(payload)
 			var resultV any
@@ -674,18 +674,19 @@ func (a *App) registerSecurity() {
 	}))
 
 	a.Handle("routes.api_adaptive_mode", func(c *Ctx) error {
-		raw := c.silentJSONMap()
-		payload, isMap := pycompat.AsMap(raw)
-		if !isMap {
-			return pycompat.MissingAttribute(raw, "get")
-		}
-		requested := pycompat.StrOrEmpty(payload.Value("mode"))
-		entry := AuditEntry{ObjectType: "adaptive_protection", ObjectID: requested}
+		entry := AuditEntry{ObjectType: "adaptive_protection"}
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("adaptive.mode", entry)
 			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
+		raw := c.silentJSONMap()
+		payload, isMap := pycompat.AsMap(raw)
+		if !isMap {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid request format"))
+		}
+		requested := pycompat.StrOrEmpty(payload.Value("mode"))
+		entry.ObjectID = requested
 		mode := strings.ToLower(pycompat.StripSpace(requested))
 		var resultV any
 		var err error
@@ -802,19 +803,20 @@ func (a *App) registerSecurity() {
 	})
 
 	a.Handle("routes.api_request_log_enabled", func(c *Ctx) error {
-		raw := c.silentJSONMap()
-		payload, isMap := pycompat.AsMap(raw)
-		if !isMap {
-			return pycompat.MissingAttribute(raw, "get")
-		}
-		wanted := truthy(payload.Value("enabled"))
-		objectID := strings.ToLower(pyStr(wanted))
-		entry := AuditEntry{ObjectType: "request_log", ObjectID: objectID}
+		entry := AuditEntry{ObjectType: "request_log"}
 		if !c.Superadmin() {
 			entry.Result, entry.Detail = auditResultDenied, "superadmin required"
 			c.RecordRequest("request_log.enabled", entry)
 			return c.JSON(403, pycompat.NewMap("ok", false, "error", "superadmin required"))
 		}
+		raw := c.silentJSONMap()
+		payload, isMap := pycompat.AsMap(raw)
+		if !isMap {
+			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Invalid request format"))
+		}
+		wanted := truthy(payload.Value("enabled"))
+		objectID := strings.ToLower(pyStr(wanted))
+		entry.ObjectID = objectID
 		result, err := a.Deps.clients.GuarddPostObject("/api/v1/guard/requests/enabled", pycompat.NewMap("enabled", wanted), 30*time.Second)
 		if err != nil {
 			if isUnavailable(err) {

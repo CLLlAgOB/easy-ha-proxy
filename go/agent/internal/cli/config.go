@@ -15,7 +15,7 @@ import (
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
-	"golang.org/x/sys/unix"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 const (
@@ -549,29 +549,12 @@ func PersistDeploymentChannels(out io.Writer, opts ChannelOptions) error {
 }
 
 func loadBoundedRuntimeYAML(path string) (*pyyaml.Map, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	raw, err := hostfile.ReadRegular(path, RuntimeConfigMaxBytes)
 	if err != nil {
 		return nil, installerErrorf("Cannot safely open runtime YAML %s: %v", path, err)
 	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, installerErrorf("Cannot read runtime YAML %s: %v", path, err)
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, installerErrorf("Runtime YAML is not a regular file: %s", path)
-	}
-	if st.Size <= 0 || st.Size > RuntimeConfigMaxBytes {
+	if len(raw) == 0 {
 		return nil, installerErrorf("Runtime YAML must be between 1 byte and 2 MiB: %s", path)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, RuntimeConfigMaxBytes+1))
-	if err != nil {
-		return nil, installerErrorf("Cannot read runtime YAML %s: %v", path, err)
-	}
-	if len(raw) > RuntimeConfigMaxBytes {
-		return nil, installerErrorf("Runtime YAML exceeds 2 MiB: %s", path)
 	}
 	loaded, err := pyyaml.Load(raw)
 	if err != nil {

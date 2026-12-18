@@ -40,10 +40,7 @@ func TestTheConfigBackupTakesTheOwnerOfItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	uid, gid, ok := directoryOwner(dir)
-	if !ok {
-		t.Fatal("the test directory has no owner")
-	}
+	uid, gid := os.Getuid(), os.Getgid()
 	if len(*calls) != 1 || (*calls)[0] != (fchownCall{uid, gid}) {
 		t.Fatalf("fchown calls %v, want one to the directory's %d:%d", *calls, uid, gid)
 	}
@@ -70,7 +67,7 @@ func TestANewConfigBackupDirectoryTakesTheOwnerOfItsParent(t *testing.T) {
 	var names []string
 	saved := backupFchown
 	backupFchown = func(f *os.File, uid, gid int) error {
-		if wantUID, wantGID, ok := directoryOwner(parent); !ok || uid != wantUID || gid != wantGID {
+		if uid != os.Getuid() || gid != os.Getgid() {
 			t.Errorf("%s was given to %d:%d", f.Name(), uid, gid)
 		}
 		names = append(names, f.Name())
@@ -99,15 +96,11 @@ func TestTheConfigBackupTakesNoOwnerFromALinkedDirectory(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip("no symlinks here")
 	}
-	if _, _, ok := directoryOwner(link); ok {
-		t.Fatal("directoryOwner followed a link")
+	if _, err := backupDaemon(link).createGuardedConfigBackup([]byte("global\n"), strings.Repeat("b", 64)); err == nil {
+		t.Fatal("backup accepted a symbolic link as its directory")
 	}
-	calls := recordBackupFchown(t)
-	if _, err := backupDaemon(link).createGuardedConfigBackup([]byte("global\n"), strings.Repeat("b", 64)); err != nil {
-		t.Fatal(err)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("fchown was asked %v for a linked directory", *calls)
+	if entries, err := os.ReadDir(real); err != nil || len(entries) != 0 {
+		t.Fatalf("outside directory was written: %v, %v", entries, err)
 	}
 }
 

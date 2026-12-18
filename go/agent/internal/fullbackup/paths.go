@@ -112,6 +112,11 @@ var (
 	// backups, update-web spool, package migration history and native staging
 	// survive intact.
 	restorePreservedPaths = []string{
+		// These scripts run during HAProxy startup. Reconcile installs them
+		// from the controller, including on configuration-only restores.
+		"/etc/haproxy/lua",
+		"/etc/letsencrypt/renewal-hooks",
+		"/opt/haproxy-admin/config/haproxy.cfg.j2",
 		"/var/lib/easy-ha-proxy/backup-web",
 		"/var/lib/easy-ha-proxy/update-web",
 		"/var/lib/easy-ha-proxy/haproxy-package-migration",

@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
@@ -37,6 +38,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"golang.org/x/sys/unix"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -330,12 +332,12 @@ func verifyTransactionAccess(statePath, id string) error {
 	return gerr("a HAProxy configuration transaction is active; GeoIP update deferred")
 }
 
-func openManagedDir(path string) (int, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+func openManagedDir(path string) (*os.File, error) {
+	dir, err := hostfile.OpenDirectory(path, 0)
 	if err != nil {
-		return -1, gerr("managed directory is unavailable or unsafe: %s", path)
+		return nil, gerr("managed directory is unavailable or unsafe: %s", path)
 	}
-	return fd, nil
+	return dir, nil
 }
 
 // openVarsLock opens the lock the panel takes while it saves vars.yml. The
@@ -343,12 +345,13 @@ func openManagedDir(path string) (int, error) {
 // it, as root. The lock has to belong to the directory's owner, the panel:
 // left to root, it would keep the panel from saving vars.yml at all.
 func openVarsLock(dir string) (int, error) {
-	dfd, err := openManagedDir(dir)
+	parentDir, err := openManagedDir(dir)
 	if err != nil {
 		return -1, err
 	}
-	defer syscall.Close(dfd)
-	lfd, err := openat(dfd, ".vars.yml.lock", syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o640)
+	defer parentDir.Close()
+	dfd := int(parentDir.Fd())
+	lfd, err := openat(dfd, ".vars.yml.lock", syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o640)
 	if err != nil {
 		return -1, gerr("cannot safely open the vars.yml lock")
 	}
@@ -391,38 +394,11 @@ func lockNeedsOwner(lock, dir *syscall.Stat_t) (bool, error) {
 }
 
 func readManaged(path string, maximum int64) ([]byte, error) {
-	dfd, err := openManagedDir(filepath.Dir(path))
-	if err != nil {
-		return nil, err
+	raw, err := hostfile.ReadRegular(path, maximum)
+	if errors.Is(err, os.ErrNotExist) {
+		return []byte{}, nil
 	}
-	defer syscall.Close(dfd)
-	ffd, err := openat(dfd, filepath.Base(path), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		if err == syscall.ENOENT {
-			return []byte{}, nil
-		}
-		return nil, gerr("cannot safely open managed file %s: %s", path, osErrorText(filepath.Base(path), err))
-	}
-	f := os.NewFile(uintptr(ffd), path)
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, gerr("managed file is not a regular file: %s", path)
-	}
-	if fi.Size() < 0 || fi.Size() > maximum {
-		return nil, gerr("managed file has an invalid size: %s", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maximum+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maximum {
-		return nil, gerr("managed file has an invalid size: %s", path)
-	}
-	return data, nil
+	return raw, err
 }
 
 func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
@@ -430,76 +406,65 @@ func openat(dirfd int, name string, flags int, mode uint32) (int, error) {
 }
 
 func atomicWriteManaged(path string, content []byte, defaultMode os.FileMode) error {
-	dir := filepath.Dir(path)
-	dfd, err := openManagedDir(dir)
+	dir, err := openManagedDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	syscall.Close(dfd)
-	var st syscall.Stat_t
-	hasCurrent := false
-	if err := syscall.Lstat(path, &st); err == nil {
-		if st.Mode&syscall.S_IFMT == syscall.S_IFLNK {
-			return gerr("managed file is unavailable or unsafe: %s", path)
-		}
-		if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-			return gerr("managed file is not a regular file: %s", path)
-		}
-		hasCurrent = true
+	defer dir.Close()
+	name := filepath.Base(path)
+	dfd := int(dir.Fd())
+	var st unix.Stat_t
+	statErr := unix.Fstatat(dfd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	if statErr != nil && !errors.Is(statErr, unix.ENOENT) {
+		return statErr
 	}
-	tmp := filepath.Join(dir, fmt.Sprintf(".%s.%d.%d.tmp", filepath.Base(path), os.Getpid(), time.Now().UnixNano()))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if statErr == nil && st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return gerr("managed file is not a regular file: %s", path)
+	}
+	tmp := "." + name + "." + rand.Text()
+	fd, err := unix.Openat(dfd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return err
 	}
-	fail := func(err error) error {
-		f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
+	defer unix.Unlinkat(dfd, tmp, 0)
+	f := os.NewFile(uintptr(fd), tmp)
+	defer f.Close()
 	if _, err := f.Write(content); err != nil {
-		return fail(err)
+		return err
+	}
+	mode := defaultMode.Perm()
+	if statErr == nil {
+		mode = os.FileMode(st.Mode & 0o777)
+		if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil && !(errors.Is(err, unix.EPERM) && os.Geteuid() != 0) {
+			return err
+		}
+	}
+	if err := f.Chmod(mode); err != nil {
+		return err
 	}
 	if err := f.Sync(); err != nil {
-		return fail(err)
-	}
-	mode := uint32(defaultMode)
-	if hasCurrent {
-		mode = st.Mode & 0o7777
-	}
-	if err := syscall.Fchmod(int(f.Fd()), mode); err != nil {
-		return fail(err)
-	}
-	if hasCurrent {
-		if err := syscall.Fchown(int(f.Fd()), int(st.Uid), int(st.Gid)); err != nil && !(err == syscall.EPERM && os.Geteuid() != 0) {
-			return fail(err)
-		}
-	}
-	f.Close()
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
-	fsyncPath(dir)
-	return nil
-}
-
-func fsyncPath(dir string) {
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
+	if err := f.Close(); err != nil {
+		return err
 	}
+	if err := unix.Renameat(dfd, tmp, dfd, name); err != nil {
+		return err
+	}
+	_ = dir.Sync()
+	return nil
 }
 
 func restoreManaged(path string, content []byte, mode os.FileMode) error {
 	if len(content) > 0 {
 		return atomicWriteManaged(path, content, mode)
 	}
-	dirFD, err := openManagedDir(filepath.Dir(path))
+	dir, err := openManagedDir(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(dirFD)
+	defer dir.Close()
+	dirFD := int(dir.Fd())
 	if err := unix.Unlinkat(dirFD, filepath.Base(path), 0); err != nil && !os.IsNotExist(err) {
 		return err
 	}

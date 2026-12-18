@@ -609,6 +609,12 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 			return err
 		}
 	}
+	q := newConfigurationQuiesce()
+	if err := q.enter(); err != nil {
+		return err
+	}
+	defer q.exit()
+	resumed := false
 	// Which of the fixed roots existed is part of the previous state too: a
 	// root the failed attempt created used to survive a rollback.
 	var rollbackPaths []string
@@ -631,6 +637,9 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 	stop := catchInterrupt()
 	restoreErr := func() error {
 		defer stop()
+		if err := clearConfigRoots(rollbackPaths, dirsBefore); err != nil {
+			return err
+		}
 		if err := extractPayload(payload, members); err != nil {
 			return err
 		}
@@ -641,6 +650,8 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 			return err
 		}
 		if o.apply {
+			q.exit()
+			resumed = true
 			if err := reconcileRestoredConfiguration(); err != nil {
 				return err
 			}
@@ -656,6 +667,11 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 			fmt.Println("Run 'sudo easy-ha-proxy apply-restored --scope config' to apply it.")
 		}
 		return nil
+	}
+	if resumed {
+		if err := q.enter(); err != nil {
+			return backupErrorf("Could not stop configuration writers for rollback: %v. Rollback archive: %s. Restore error: %v", err, rollback, restoreErr)
+		}
 	}
 	if rollback == "" {
 		// None of the roots existed: the previous state is their absence.
@@ -681,6 +697,7 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 			return err
 		}
 		if o.apply {
+			q.exit()
 			return reconcileRestoredConfiguration()
 		}
 		return nil
@@ -780,6 +797,10 @@ func restoreBackup(o restoreOptions) error {
 	if restoreSSH {
 		savedKeys = currentAuthorizedKeys()
 	}
+	candidateMembers, err := candidatePayloadMembers(opened.payload)
+	if err != nil {
+		return err
+	}
 	// The rollback set comes from the code-owned allowlist and its capacity
 	// is verified before any service stops or file changes.
 	rollbackPaths := managedStatePaths(restoreSSH)
@@ -805,11 +826,17 @@ func restoreBackup(o restoreOptions) error {
 		restoreErr := func() error {
 			defer stop()
 			if o.replaceManaged {
-				if err := removePaths(rollbackPaths); err != nil {
+				var replacePaths []string
+				for _, path := range rollbackPaths {
+					if !isInstallerOwnedPayloadPath(path) {
+						replacePaths = append(replacePaths, path)
+					}
+				}
+				if err := removePaths(replacePaths); err != nil {
 					return err
 				}
 			}
-			if err := extractPayload(opened.payload, nil); err != nil {
+			if err := extractPayload(opened.payload, candidateMembers); err != nil {
 				return err
 			}
 			if _, err := installRestoredMetrics(); err != nil {
