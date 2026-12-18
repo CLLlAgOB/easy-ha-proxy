@@ -823,6 +823,7 @@ func restoreBackup(o restoreOptions) error {
 			fmt.Printf("Pre-restore rollback archive: %s\n", rollback)
 		}
 		stop := catchInterrupt()
+		resumed := false
 		restoreErr := func() error {
 			defer stop()
 			if o.replaceManaged {
@@ -866,6 +867,7 @@ func restoreBackup(o restoreOptions) error {
 				// Reconciliation ends with a status check that expects the
 				// quiesced timers to be active again.
 				q.resumeUnits()
+				resumed = true
 				if err := reconcileRestoredHost(true); err != nil {
 					return err
 				}
@@ -881,8 +883,16 @@ func restoreBackup(o restoreOptions) error {
 		// Put the previous files back while the daemons are still stopped,
 		// then resume them: starting guardd/alertd before their SQLite files
 		// are restored would open a torn WAL.
-		rollbackErr := restorePreviousState(rollback, restoreSSH, o.apply && installed)
+		if resumed {
+			if err := q.enter(); err != nil {
+				return "", backupErrorf("Could not stop configuration writers for rollback: %v. Rollback archive: %s. Restore error: %v", err, rollback, restoreErr)
+			}
+		}
+		rollbackErr := restorePreviousState(rollback, restoreSSH, false)
 		q.resumeUnits()
+		if rollbackErr == nil && o.apply && installed {
+			rollbackErr = reconcileRestoredHost(false)
+		}
 		if rollbackErr != nil {
 			return "", backupErrorf("Restore failed and automatic rollback also failed. Restore error: %v. Rollback archive: %s. "+
 				"Rollback error: %v", restoreErr, rollback, rollbackErr)

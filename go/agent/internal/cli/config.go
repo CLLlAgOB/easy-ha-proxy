@@ -14,6 +14,7 @@ import (
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
@@ -117,19 +118,12 @@ var (
 		"admin_allowed_ips":      true,
 		"authelia_extra_domains": true,
 		"admin_ips_enabled":      true,
-		"admin_password":         true,
 		"enable_geoip":           true,
 		"enable_http80":          true,
-		"export_prometheus":      true,
 		"geoip_country_codes":    true,
 		"geoip_mode":             true,
 		"haproxy_nbthread":       true,
 		"haproxy_nbthread_max":   true,
-		"localpeer":              true,
-		"peers_bind":             true,
-		"peers_enabled":          true,
-		"peers_name":             true,
-		"prometheus_port":        true,
 		"site_defaults":          true,
 	}
 
@@ -556,15 +550,12 @@ func loadBoundedRuntimeYAML(path string) (*pyyaml.Map, error) {
 	if len(raw) == 0 {
 		return nil, installerErrorf("Runtime YAML must be between 1 byte and 2 MiB: %s", path)
 	}
-	loaded, err := pyyaml.Load(raw)
+	kind := strings.TrimSuffix(filepath.Base(path), ".yml")
+	doc, err := validation.LoadHAProxyYAML(kind, raw)
 	if err != nil {
 		return nil, installerErrorf("Invalid runtime YAML %s: %v", path, err)
 	}
-	m, ok := loaded.(*pyyaml.Map)
-	if !ok || m == nil {
-		return nil, installerErrorf("Expected a YAML mapping in runtime file %s.", path)
-	}
-	return m, nil
+	return doc, nil
 }
 
 func rejectUnsafeRuntimeScalars(v any, path string) error {

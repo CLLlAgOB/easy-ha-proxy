@@ -6,7 +6,7 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/portal"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"errors"
 	"fmt"
 	"hash/adler32"

@@ -145,7 +145,6 @@ func constructPlain(value string) (any, error) {
 
 type loader struct {
 	cache       map[*yaml.Node]any
-	aliased     bool
 	active      map[*yaml.Node]bool
 	mergeBudget int
 }
@@ -156,9 +155,12 @@ func Load(raw []byte) (any, error) {
 	return v, err
 }
 
-// LoadAliases also reports whether an alias pointed at a mapping or a
-// sequence: Python then holds the same object twice.
+// LoadAliases also reports whether the document uses YAML aliases, including
+// aliases for scalars and merge keys.
 func LoadAliases(raw []byte) (any, bool, error) {
+	if len(raw) > maxYAMLBytes {
+		return nil, false, fmt.Errorf("YAML input exceeds the byte limit")
+	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil {
@@ -178,8 +180,12 @@ func LoadAliases(raw []byte) (any, bool, error) {
 	if len(doc.Content) == 0 {
 		return nil, false, nil
 	}
+	cost := yamlBudget{cache: map[*yaml.Node]yamlCost{}, active: map[*yaml.Node]bool{}}
+	if _, err := cost.count(doc.Content[0], 1); err != nil {
+		return nil, cost.aliases, err
+	}
 	v, err := l.node(doc.Content[0])
-	return v, l.aliased, err
+	return v, cost.aliases, err
 }
 
 func explicitTag(n *yaml.Node) string {
@@ -202,15 +208,7 @@ func (l *loader) node(n *yaml.Node) (any, error) {
 	}
 	switch n.Kind {
 	case yaml.AliasNode:
-		v, err := l.node(n.Alias)
-		if err != nil {
-			return nil, err
-		}
-		switch v.(type) {
-		case *Map, []any:
-			l.aliased = true
-		}
-		return v, nil
+		return l.node(n.Alias)
 	case yaml.ScalarNode:
 		tag := explicitTag(n)
 		quoted := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0

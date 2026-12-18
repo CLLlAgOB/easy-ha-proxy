@@ -349,6 +349,13 @@ func (s *Set) SetFact(name string, value any) {
 	s.cache = map[string]any{} // anything may depend on it
 }
 
+// A raw fact comes from an untrusted data source. Its children are data too.
+type rawFact struct{ value any }
+
+func (s *Set) SetFactRaw(name string, value any) {
+	s.SetFact(name, rawFact{value})
+}
+
 // Render templates a string the way a task argument is templated.
 func (s *Set) Render(src string) (string, error) {
 	v, err := s.template(src)
@@ -367,6 +374,8 @@ func (s *Set) Template(v any) (any, error) { return s.template(v) }
 
 func (s *Set) template(v any) (any, error) {
 	switch x := v.(type) {
+	case rawFact:
+		return x.value, nil
 	case string:
 		if !isTemplate(x) {
 			return x, nil

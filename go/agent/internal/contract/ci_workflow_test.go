@@ -149,21 +149,23 @@ func TestTheWholeHistoryIsSearchedForSecrets(t *testing.T) {
 			acknowledged = append(acknowledged, line)
 		}
 	}
-	// Six fixture lines and one exact public checksum; additions require
+	// Six fixture lines and two exact public checksums; additions require
 	// review. Each is file:rule:line with no commit, so it holds in every
 	// commit -- which is why a fixture that moved keeps its old line too.
-	publicChecksum := "ansible/roles/haproxy/defaults/main.yml:generic-api-key:12"
-	if len(acknowledged) != 7 {
-		t.Fatalf("%d acknowledged lines, want 7", len(acknowledged))
+	publicChecksums := map[string]bool{
+		"ansible/roles/haproxy/defaults/main.yml:generic-api-key:12":   false,
+		"go/agent/internal/apply/stages/docker.go:generic-api-key:29":  false,
 	}
-	found := false
+	if len(acknowledged) != 8 {
+		t.Fatalf("%d acknowledged lines, want 8", len(acknowledged))
+	}
 	fixtures := 0
 	for _, line := range acknowledged {
 		if len(strings.Split(line, ":")) != 3 {
 			t.Errorf("acknowledged line %q is not file:rule:line", line)
 		}
-		if line == publicChecksum {
-			found = true
+		if _, ok := publicChecksums[line]; ok {
+			publicChecksums[line] = true
 		} else {
 			fixtures++
 			if !strings.HasPrefix(line, ".tests/") {
@@ -171,8 +173,10 @@ func TestTheWholeHistoryIsSearchedForSecrets(t *testing.T) {
 			}
 		}
 	}
-	if !found {
-		t.Errorf("the public checksum %q is not acknowledged", publicChecksum)
+	for checksum, found := range publicChecksums {
+		if !found {
+			t.Errorf("the public checksum %q is not acknowledged", checksum)
+		}
 	}
 	if fixtures != 6 {
 		t.Fatalf("%d fixtures, want 6", fixtures)

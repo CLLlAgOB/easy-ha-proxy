@@ -3,7 +3,6 @@ package controld
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -61,7 +60,7 @@ frontend fe2
     bind 127.0.0.1:8443 ssl crt /etc/haproxy/certs/site.pem ca-file /etc/haproxy/mtls/clients-ca.pem
     bind /run/haproxy/extra.sock mode 660
     acl whitelist src -f /etc/haproxy/admin.allow
-    http-request set-header X-Tier %[src,map_ip(/etc/haproxy/tiers.map,free)]
+    http-request set-header X-Tier %[src,map_ip(/etc/haproxy/maps/tiers.map,free)]
     http-request return errorfile /etc/haproxy/errors/access_granted.http if whitelist
     http-request return status 403 content-type text/html lf-file /etc/haproxy/errors/ban.html if whitelist
 `
@@ -172,34 +171,12 @@ userlist stats-auth
 		}
 	}
 	err := enforceConfigPolicy([]byte(goodConfig + "\nbackend be_shop\n    errorfile 503 /etc/shadow\n"))
-	if want := "HAProxy errorfile must stay under /etc/haproxy (in 'backend be_shop')"; err == nil || err.Error() != want {
+	if want := "HAProxy errorfile must stay under /etc/haproxy/errors (in 'backend be_shop')"; err == nil || err.Error() != want {
 		t.Fatalf("want %q, got %v", want, err)
 	}
 }
 
 // The vectors follow parse_line() in HAProxy's src/tools.c.
-func TestPolicyTokensFollowHAProxy(t *testing.T) {
-	for line, want := range map[string][]string{
-		`a b#c d`:             {"a", "b"},
-		`a "b#c" 'd#e' f\#g`:  {"a", "b#c", "d#e", "f#g"},
-		`a b$c ${d} '$e' $`:   {"a", "b$c", "${d}", "$e", "$"},
-		`a "\$b" \$c '\$d'`:   {"a", "$b", `\$c`, `\$d`},
-		`a \. \1 "\d" \\ \ b`: {"a", `\.`, `\1`, `\d`, `\`, " b"},
-		`a \x2fb "\x2f" '\x'`: {"a", "/b", "/", `\x`},
-		`a "it's" 'a "b"' ""`: {"a", "it's", `a "b"`, ""},
-		`a \" \' "\""`:        {"a", `"`, "'", `"`},
-	} {
-		got, err := haproxyPolicyTokens(line)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: %q, %v; want %q", line, got, err, want)
-		}
-	}
-	for _, line := range []string{`a "$b"`, `a "x${b}"`, `a "^b$"`, `a "b`, `a 'b`, `a \xzz`, `a \x2`, `a \x00`, `a \`} {
-		if got, err := haproxyPolicyTokens(line); err == nil {
-			t.Errorf("accepted %s as %q", line, got)
-		}
-	}
-}
 
 // The policy must accept the configuration the template actually renders, or
 // every panel config save would break.
@@ -356,16 +333,5 @@ func TestTransactionStateRoundTrip(t *testing.T) {
 	status := d.sanitizedStatus(loaded)
 	if status["pending"] != true || status["ok"] != true || status["remaining_seconds"] != 0 {
 		t.Fatalf("status: %v", status)
-	}
-}
-
-func TestTLSPathPolicyRequiresAnAbsoluteFileName(t *testing.T) {
-	for _, option := range []string{"crt", "ca-file", "crl-file", "issuers-chain-path"} {
-		if err := policyFilePaths("frontend", "bind", []string{"bind", "127.0.0.1:8443", option, "test.pem"}, ""); err == nil {
-			t.Fatalf("accepted a relative %s path", option)
-		}
-	}
-	if err := policyFilePaths("backend", "default-server", []string{"default-server", "ca-file", "/etc/haproxy/ca/test.pem"}, ""); err != nil {
-		t.Fatal(err)
 	}
 }

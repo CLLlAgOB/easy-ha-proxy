@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"easy-ha-proxy/panel/internal/daemon"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 )
 
 // HAProxyRuntimeCommand is haproxy_runtime_command.

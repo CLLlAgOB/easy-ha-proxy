@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"easy-ha-proxy/panel/internal/api"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 func TestPanelDTOsPreserveMonitoringJSON(t *testing.T) {

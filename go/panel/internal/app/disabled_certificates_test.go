@@ -2,8 +2,8 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
 	websites "easy-ha-proxy/panel/internal/sites"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"os"
 	"path/filepath"
 	"testing"

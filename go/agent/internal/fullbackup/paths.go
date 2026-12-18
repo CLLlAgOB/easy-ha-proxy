@@ -94,6 +94,7 @@ var (
 		"var/lib/easy-ha-proxy/backup-web/backups",
 		"var/lib/easy-ha-proxy/backup-web/uploads",
 		"var/lib/easy-ha-proxy/update-web",
+		"var/lib/easy-ha-proxy/haproxy-config-guard",
 		// Package migration work trees contain links and are preserved in place on restore.
 		"var/lib/easy-ha-proxy/haproxy-package-migration",
 		// The request log: every visitor's address, path and user agent over
@@ -116,8 +117,14 @@ var (
 		// from the controller, including on configuration-only restores.
 		"/etc/haproxy/lua",
 		"/etc/letsencrypt/renewal-hooks",
+		"/etc/letsencrypt/cli.ini",
+		"/etc/letsencrypt/ssl-dhparams.pem",
+		"/etc/letsencrypt/options-ssl-haproxy.conf",
+		"/etc/letsencrypt/options-ssl-nginx.conf",
+		"/etc/letsencrypt/options-ssl-apache.conf",
 		"/opt/haproxy-admin/config/haproxy.cfg.j2",
 		"/var/lib/easy-ha-proxy/backup-web",
+		"/var/lib/easy-ha-proxy/haproxy-config-guard",
 		"/var/lib/easy-ha-proxy/update-web",
 		"/var/lib/easy-ha-proxy/haproxy-package-migration",
 		"/var/lib/easy-ha-proxy/native-staging",
@@ -151,6 +158,8 @@ var (
 		"authelia-bansd.service",
 		"snap.certbot.renew.timer",
 		"certbot.timer",
+		"snap.certbot.renew.service",
+		"certbot.service",
 	}
 	quiesceContainers = []string{"haproxy-admin", "authelia", "authelia-redis", "mail_relay"}
 	// The sign-in stack writes its host state only under authStackPath (the

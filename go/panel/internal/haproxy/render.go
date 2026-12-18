@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 )
 
 type TemplateCache struct {

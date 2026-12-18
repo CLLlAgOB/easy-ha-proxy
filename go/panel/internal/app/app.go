@@ -364,7 +364,10 @@ func (c *Ctx) Text(status int, contentType, body string) error {
 // translates message fields and re-dumps with app.json.dumps: sorted keys,
 // ASCII, default separators, no trailing newline.
 func (c *Ctx) JSON(status int, payload any) error {
-	sorted := jinja.SortKeysDeep(payload)
+	sorted, err := jinja.SortKeysDeep(payload)
+	if err != nil {
+		return err
+	}
 	if c.App.Catalog != nil {
 		sorted = c.localize(sorted, "")
 	}

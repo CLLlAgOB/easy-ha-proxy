@@ -6,7 +6,7 @@ import (
 
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/monitoring"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 func (c *Ctx) monitoringWindow() *monitoring.Window {

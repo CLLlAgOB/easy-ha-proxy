@@ -53,8 +53,8 @@ func TestReconfigurePreservesSitesTCPAndFutureValues(t *testing.T) {
 	// Runtime overrides UI-owned keys only.
 	_ = WriteText(filepath.Join(runtime, "vars.yml"),
 		"enable_http80: true\nmail_notify_enabled: false\nsite_defaults:\n  hsts: 12345\n  custom_site_option: future-value\n", 0o600)
-	_ = WriteText(filepath.Join(runtime, "websites.yml"), "sites:\n  - name: runtime-site\n", 0o600)
-	_ = WriteText(filepath.Join(runtime, "tcp.yml"), "tcp_proxies:\n  - name: runtime-tcp\n", 0o600)
+	_ = WriteText(filepath.Join(runtime, "websites.yml"), "sites:\n  - name: runtime-site\n    domain: runtime.example.test\n", 0o600)
+	_ = WriteText(filepath.Join(runtime, "tcp.yml"), "tcp_proxies:\n  - name: runtime-tcp\n    bind_port: 22443\n", 0o600)
 
 	configDirOverride = cfg
 	runtimeHAProxyConfigDir = runtime

@@ -5,8 +5,8 @@ package app
 // back: the daemon does not hand them out.
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
+	"easy-ha-proxy/panel/shared/validation"
 	"errors"
 	"fmt"
 	"log"

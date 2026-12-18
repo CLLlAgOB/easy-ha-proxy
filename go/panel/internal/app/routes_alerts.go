@@ -6,8 +6,8 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"encoding/json"
 	"errors"
 	"fmt"

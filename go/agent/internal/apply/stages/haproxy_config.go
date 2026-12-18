@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"easy-ha-proxy/panel/shared/proxyargs"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypolicy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
@@ -102,6 +105,14 @@ func haproxyConfig(b *Builder) []engine.Step {
 	onState := func(*engine.Run) bool { return stateOn }
 	runtimeDir := b.S("{{ haproxy_runtime_config_dir }}")
 	managedDir := b.S("{{ easy_ha_proxy_config_dir | default(playbook_dir) }}")
+	whitelistGlobal := b.S("{{ whitelist_global_file | default('/etc/haproxy/whitelist.ip') }}")
+	whitelistGeo := b.S("{{ whitelist_geo_file | default('/etc/haproxy/geoip/whitelist.geo') }}")
+	adminAllow := b.S("{{ admin_ips_file | default('/etc/haproxy/admin.allow') }}")
+	mtlsDir := b.S("{{ haproxy_mtls_dir | default('/etc/haproxy/mtls') }}")
+	policyOpts := haproxypolicy.Options{
+		AllowedListFiles: []string{whitelistGlobal, adminAllow, whitelistGeo},
+		MTLSDir:          mtlsDir,
+	}
 	shieldDir := b.S("{{ guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')) | dirname) }}")
 	shieldEnabled := b.Bool(truthy("guardd_shield | default(true)"))
 	compressionTypes := b.S("{{ haproxy_compression_types | default('text/html') }}")
@@ -193,11 +204,11 @@ func haproxyConfig(b *Builder) []engine.Step {
 		fact("Read the HAProxy Admin runtime source", complete, slurp(runtimeDir, &runtimeRaw)),
 		fact("Decode the HAProxy Admin runtime source in a private namespace", complete, func() error {
 			for i, name := range []string{"easy_ha_proxy_runtime_vars", "easy_ha_proxy_runtime_websites", "easy_ha_proxy_runtime_tcp"} {
-				v, err := pyyaml.Load(runtimeRaw[i])
+				v, err := validation.LoadHAProxyYAML(strings.TrimSuffix(runtimeSources[i], ".yml"), runtimeRaw[i])
 				if err != nil {
 					return fmt.Errorf("%s: %w", runtimeSources[i], err)
 				}
-				b.Set.SetFact(name, v)
+				b.Set.SetFactRaw(name, v)
 			}
 			b.Set.SetFact("easy_ha_proxy_runtime_source_active", true)
 			active = true
@@ -274,6 +285,9 @@ func haproxyConfig(b *Builder) []engine.Step {
 				return nil, err
 			}
 			f := res.(*engine.File)
+			if err := haproxypolicy.ValidateWithOptions(f.Content, policyOpts); err != nil {
+				return nil, fmt.Errorf("HAProxy configuration policy: %w", err)
+			}
 			if applyRestored && b.Shared != nil {
 				raw := managedRaw
 				if active {

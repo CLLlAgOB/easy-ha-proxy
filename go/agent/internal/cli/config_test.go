@@ -91,6 +91,7 @@ func TestSyncRuntimeHAProxyConfig(t *testing.T) {
 			"admin_authelia_enabled: false\n"+
 			"haproxy_admin_image: example/admin:latest\n"+
 			"enable_http80: true\n"+
+			"export_prometheus: false\n"+
 			"geoip_country_codes: [PL, RU]\n", 0o600)
 	_ = WriteText(filepath.Join(runtime, "websites.yml"),
 		"sites:\n  - name: app\n    domain: app.example.test\n    geo_countries: [PL]\ndisabled_site_certificates: [removed.example.test]\n", 0o600)
@@ -109,8 +110,8 @@ func TestSyncRuntimeHAProxyConfig(t *testing.T) {
 	if vars.Value("admin_domain") != "ha.managed.example.test" || vars.Value("haproxy_admin_image") != "example/admin:alpha" {
 		t.Fatalf("installer-owned keys were overwritten: %v", mapToGoMap(vars))
 	}
-	if _, exists := vars.Get("export_prometheus"); exists {
-		t.Fatal("removed runtime key export_prometheus should be deleted")
+	if vars.Value("export_prometheus") != true {
+		t.Fatal("runtime vars changed the installer-owned metrics setting")
 	}
 	websites, err := LoadYAMLMapping(filepath.Join(managed, "websites.yml"))
 	if err != nil || !yamlValuesEqual(websites.Value("disabled_site_certificates"), []any{"removed.example.test"}) {

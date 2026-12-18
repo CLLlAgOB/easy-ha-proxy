@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 )
 
@@ -122,8 +123,8 @@ func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 			generation(sources) + " if host_admin\n")
 	}
 	for _, test := range []struct {
-		name, vars, activeSuffix, newSuffix string
-		siteDraft, corruptedSnapshot, want  bool
+		name, vars, activeSuffix, newSuffix           string
+		siteDraft, corruptedSnapshot, untrusted, want bool
 	}{
 		{name: "image replacement", vars: newVars, want: true},
 		{name: "unchanged configuration", vars: oldVars},
@@ -133,6 +134,7 @@ func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 		{name: "global settings draft", vars: newVars + "note: draft\n", newSuffix: "    timeout client 1m\n"},
 		{name: "site draft", vars: newVars, newSuffix: "    timeout client 1m\n", siteDraft: true},
 		{name: "corrupted snapshot", vars: newVars, corruptedSnapshot: true},
+		{name: "panel metadata by itself is not authoritative", vars: newVars, untrusted: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sys := &engine.System{Root: t.TempDir()}
@@ -162,6 +164,11 @@ func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(filepath.Join(dir, "last_applied_state.json"), metadata)
+			if !test.untrusted {
+				if err := appliedstate.Store(sys.Path(appliedstate.Directory), appliedstate.State{ConfigSHA: state.ConfigSHA, SourceSHA: state.SourceSHA}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			write(path, append(render(previous), test.activeSuffix...))
 			sources := [][]byte{[]byte(test.vars), previous[1], previous[2]}
 			if test.siteDraft {

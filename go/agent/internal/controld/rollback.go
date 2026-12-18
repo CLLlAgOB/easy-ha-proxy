@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
@@ -1007,6 +1008,15 @@ func (d *Daemon) confirmConfigTransaction(id, candidateSHA string) (map[string]a
 	}
 	if err := d.persistConfigTransaction(state); err != nil {
 		return nil, err
+	}
+	hashes := appliedstate.State{ConfigSHA: expected, SourceSHA: map[string]string{}}
+	if sourceHashes, ok := state["candidate_source_sha256"].(map[string]any); ok {
+		for name, value := range sourceHashes {
+			hashes.SourceSHA[name] = pyx.StrOr(value)
+		}
+	}
+	if err := appliedstate.Store(d.Opts.ConfigTransactionDir, hashes); err != nil {
+		log.Printf("Could not record privileged applied HAProxy state: %v", err)
 	}
 	return d.sanitizedStatus(state), nil
 }

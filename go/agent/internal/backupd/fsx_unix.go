@@ -45,7 +45,10 @@ func fstatInfo(f *os.File) (statInfo, error) {
 	return toStatInfo(fi), nil
 }
 
-const oNoFollow = syscall.O_NOFOLLOW
+const (
+	oNoFollow = syscall.O_NOFOLLOW
+	oNonblock = syscall.O_NONBLOCK
+)
 
 // openRealDirectory opens path as a directory and refuses a symbolic link as
 // its last component; the components above it resolve as usual.

@@ -1,7 +1,7 @@
 package sites
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"testing"
 )
 

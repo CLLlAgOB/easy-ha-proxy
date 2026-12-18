@@ -25,6 +25,9 @@ func init() {
 }
 
 // dockerRepo is the copy task's content:, word for word.
+// The official Debian, Ubuntu and Raspbian endpoints publish this same key.
+const dockerKeySHA256 = "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
+
 const dockerRepo = "deb [arch={{ docker_arch }} signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ ansible_distribution_release }} stable\n"
 
 var restoreNet = []string{"restore-network"}
@@ -49,8 +52,8 @@ func dockerInstall(b *Builder) []engine.Step {
 		{Name: "Download Docker GPG key (ASCII)", Tags: restoreNet,
 			When: func(r *engine.Run) bool { hadKeyring = b.Exists(keyring, false); return noKeyring(r) },
 			Resource: &engine.GetURL{URL: "https://download.docker.com/linux/" + strings.ToLower(b.S("{{ ansible_distribution }}")) + "/gpg",
-				Dest: keyring + ".asc", Mode: 0o644}},
-		{Name: "Convert Docker GPG key to keyring (dearmor)", When: func(r *engine.Run) bool { return noKeyring(r) && !b.Exists(keyring, false) },
+				Dest: keyring + ".asc", Mode: 0o644, SHA256: dockerKeySHA256}},
+		{Name: "Convert Docker GPG key to keyring (dearmor)", Tags: restoreNet, When: func(r *engine.Run) bool { return noKeyring(r) && !b.Exists(keyring, false) },
 			Resource: &engine.Command{Argv: []string{"gpg", "--dearmor", "-o", keyring, keyring + ".asc"}, Changes: true}},
 		{Name: "Ensure permissions on Docker GPG key", When: onDebian, Resource: &engine.Attrs{Path: keyring, Mode: 0o644}},
 		fact("Map ansible_architecture to Docker arch", onDebian, func() error {
@@ -84,7 +87,7 @@ func dockerInstall(b *Builder) []engine.Step {
 }
 
 // dockerMirrors is mirror.yml's docker_registry_mirrors.
-var dockerMirrors = []any{"https://mirror.gcr.io/", "https://dockerhub.timeweb.cloud"}
+var dockerMirrors = []any{"https://mirror.gcr.io/"}
 
 func dockerMirror(b *Builder) []engine.Step {
 	var config map[string]any
@@ -106,7 +109,9 @@ func dockerMirror(b *Builder) []engine.Step {
 		fact("Parse existing daemon.json or init empty", nil, func() error { return nil }),
 		fact("Set desired registry mirrors fact", nil, func() error { return nil }),
 		fact("Merge / set registry mirrors in daemon.json", nil, func() error {
-			config["registry-mirrors"] = dockerMirrors
+			if mirrors, ok := config["registry-mirrors"].([]any); !ok || len(mirrors) == 0 {
+				config["registry-mirrors"] = dockerMirrors
+			}
 			return nil
 		}),
 		{Name: "Write updated /etc/docker/daemon.json with registry mirrors", Register: "docker_daemon_json_written",

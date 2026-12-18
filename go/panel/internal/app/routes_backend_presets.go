@@ -5,7 +5,7 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"net/http"
 	"strings"

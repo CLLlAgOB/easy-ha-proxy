@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"easy-ha-proxy/panel/internal/forwards"
-	"easy-ha-proxy/panel/internal/pycompat"
 	websites "easy-ha-proxy/panel/internal/sites"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"os"
 	"path/filepath"
 	"strings"

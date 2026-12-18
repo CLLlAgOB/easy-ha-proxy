@@ -3,7 +3,7 @@ package app
 // Port of routes_haproxy_sites.py.
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"io"
 

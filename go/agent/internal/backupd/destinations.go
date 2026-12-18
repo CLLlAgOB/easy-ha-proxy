@@ -1398,19 +1398,8 @@ func s3UpstreamFailureDetail(body []byte) string {
 	return "rejected by storage endpoint"
 }
 
-func (d *Daemon) s3Upload(record map[string]any, archive, remoteName, expected string) (map[string]any, error) {
-	f, err := os.Open(archive)
-	if err != nil {
-		return nil, err
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	size := fi.Size()
-	status, body, err := d.s3Request(record, "PUT", remoteName, nil, f, expected, size)
-	_ = f.Close()
+func (d *Daemon) s3Upload(record map[string]any, archive io.Reader, remoteName, expected string, size int64) (map[string]any, error) {
+	status, body, err := d.s3Request(record, "PUT", remoteName, nil, archive, expected, size)
 	if err != nil {
 		return nil, err
 	}
@@ -1639,30 +1628,47 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 	}
 	archive := d.backupArchivePath(backupID)
 	checksum := d.backupChecksumPath(backupID)
-	fi, err := os.Stat(archive)
-	if err != nil || !fi.Mode().IsRegular() {
+	before, err := safeRegularFile(archive, d.rootUID, d.Opts.MaxArchiveBytes)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil, bErr("not_found", "no such backup")
 	}
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(archive, os.O_RDONLY|oNoFollow|oNonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := fstatInfo(file)
+	if err != nil {
+		return nil, err
+	}
+	if opened.Dev != before.Dev || opened.Ino != before.Ino || !opened.Mode.IsRegular() || opened.Nlink != 1 || opened.UID != d.rootUID || opened.Size != before.Size {
+		return nil, bErr("invalid", "backup changed while it was being opened")
+	}
+	size := opened.Size
 	expected := ""
-	if ci, err := os.Stat(checksum); err == nil && ci.Mode().IsRegular() {
-		info, err := lstatInfo(checksum)
-		if err != nil {
-			return nil, err
-		}
+	info, err := safeRegularFile(checksum, d.rootUID, 64*1024)
+	if err == nil {
 		expected, err = readChecksumFile(checksum, info)
 		if err != nil {
 			return nil, err
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	if expected == "" {
-		if expected, err = sha256File(archive); err != nil {
-			return nil, err
+		hash := sha256.New()
+		n, err := io.Copy(hash, io.NewSectionReader(file, 0, size))
+		if err != nil || n != size {
+			return nil, bErr("invalid", "backup changed while computing its checksum")
 		}
+		expected = hex.EncodeToString(hash.Sum(nil))
 	}
-	size := fi.Size()
 	remoteName := d.remoteArchiveName(backupID, archive)
 	if record["type"] == "s3" {
-		outcome, err := d.s3Upload(record, archive, remoteName, expected)
+		outcome, err := d.s3Upload(record, io.NewSectionReader(file, 0, size), remoteName, expected, size)
 		if err != nil {
 			d.reportAlert("backup.failed", backupID+"@"+pyStr(record["name"]),
 				"The off-host copy of the backup failed", truncRunes(err.Error(), 500))
@@ -1690,7 +1696,9 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	defer unlock()
-	return d.uploadSFTPBackup(record, backupID, archive, remoteName, expected, size)
+	// OpenSSH reads the same descriptor through procfs instead of reopening the spool path.
+	pinned := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), file.Fd())
+	return d.uploadSFTPBackup(record, backupID, pinned, remoteName, expected, size)
 }
 
 func (d *Daemon) testDestination(req map[string]any) (map[string]any, error) {

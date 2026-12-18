@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/security"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 // The pages that create or rename sites refuse what Authelia's sign-in cannot

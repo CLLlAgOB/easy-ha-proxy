@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"easy-ha-proxy/panel/internal/daemon"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 // ---- display names (services._load_display_map_from_cfg) ----

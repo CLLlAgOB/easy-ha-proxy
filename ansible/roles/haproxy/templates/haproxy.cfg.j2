@@ -21,15 +21,15 @@
 {% set geoip_mode = runtime_vars.get('geoip_mode', geoip_mode | default('allow')) %}
 {% set haproxy_nbthread = runtime_vars.get('haproxy_nbthread', haproxy_nbthread | default(none)) %}
 {% set haproxy_nbthread_max = runtime_vars.get('haproxy_nbthread_max', haproxy_nbthread_max | default(2)) %}
-{% set haproxy_socket = runtime_vars.get('haproxy_socket', haproxy_socket | default('/run/haproxy/admin.sock', true)) %}
-{% set haproxy_socket_group = runtime_vars.get('haproxy_socket_group', haproxy_socket_group | default('hadmin', true)) %}
-{% set admin_password = runtime_vars.get('admin_password', admin_password | default(false)) %}
-{% set peers_enabled = runtime_vars.get('peers_enabled', peers_enabled | default(true)) %}
-{% set peers_name = runtime_vars.get('peers_name', peers_name | default('bancluster')) %}
-{% set localpeer = runtime_vars.get('localpeer', localpeer | default('ha-local')) %}
-{% set peers_bind = runtime_vars.get('peers_bind', peers_bind | default('127.0.0.1:10240')) %}
-{% set export_prometheus = runtime_vars.get('export_prometheus', export_prometheus | default(false)) %}
-{% set prometheus_port = runtime_vars.get('prometheus_port', prometheus_port | default(8404)) %}
+{% set haproxy_socket = haproxy_socket | default('/run/haproxy/admin.sock', true) %}
+{% set haproxy_socket_group = haproxy_socket_group | default('hadmin', true) %}
+{% set admin_password = admin_password | default(false) %}
+{% set peers_enabled = peers_enabled | default(true) %}
+{% set peers_name = peers_name | default('bancluster') %}
+{% set localpeer = localpeer | default('ha-local') %}
+{% set peers_bind = peers_bind | default('127.0.0.1:10240') %}
+{% set export_prometheus = export_prometheus | default(false) %}
+{% set prometheus_port = prometheus_port | default(8404) %}
 {% set sd = site_defaults %}
 {# The ban policy (U02, set by the operator on 31 October). "legacy": HAProxy
    bans an address itself for errors (codes 10 and 20) and, on a site with
@@ -554,7 +554,9 @@ frontend fe_https
 {% set shield_dir = guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')).rsplit('/', 1)[0]) %}
     # guardd-shield segments={{ shield_dir }}/guardd-shield-segments.lst paths={{ shield_dir }}/guardd-shield-paths.lst exempt={{ shield_dir }}/guardd-shield-exempt.lst
     acl guardd_shield_exempt req.hdr(host),lower,field(1,:) -m str -f {{ shield_dir }}/guardd-shield-exempt.lst
-    http-request set-var(txn.guardd_shield_path) path,lua.guardd_shield_path
+{% set shield_checks = 'valid_host !guardd_shield_exempt !ip_whitelist' ~ (' !allowed_admin' if admin_ips_enabled else '') ~ (' !ip_auth_ok' if authelia_enabled else '') %}
+    http-request return status 414 if {{ shield_checks }} { path_len gt 4096 }
+    http-request set-var(txn.guardd_shield_path) path,lua.guardd_shield_path if {{ shield_checks }}
     acl guardd_shield_segment var(txn.guardd_shield_path) -m dir -i -f {{ shield_dir }}/guardd-shield-segments.lst
     acl guardd_shield_path var(txn.guardd_shield_path) -m str -f {{ shield_dir }}/guardd-shield-paths.lst
     http-request deny deny_status 404 if guardd_shield_segment !guardd_shield_exempt !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}{% if authelia_enabled %} !ip_auth_ok{% endif %}

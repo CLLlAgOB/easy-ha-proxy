@@ -3,14 +3,15 @@ package stages
 import (
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
 
@@ -55,15 +56,15 @@ func geoip(b *Builder) []engine.Step {
 		{Name: "Read the HAProxy Admin runtime variables for GeoIP selection",
 			When: func(*engine.Run) bool { return b.Exists(runtimeVars, false) && !syncManaged },
 			Resource: &engine.Func{Desc: "read " + runtimeVars, CheckFn: func(sys *engine.System) (engine.Change, error) {
-				raw, err := os.ReadFile(sys.Path(runtimeVars))
+				raw, err := hostfile.ReadRegular(sys.Path(runtimeVars), haProxySourceMaxBytes)
 				if err != nil {
 					return engine.Change{}, err
 				}
-				doc, err := pyyaml.Load(raw)
+				doc, err := validation.LoadHAProxyYAML("vars", raw)
 				if err != nil {
 					return engine.Change{}, fmt.Errorf("%s: %w", runtimeVars, err)
 				}
-				runtime, _ = doc.(*pyyaml.Map)
+				runtime = doc
 				return engine.Change{Summary: "read"}, nil
 			}}},
 		{Name: "Select the effective runtime GeoIP settings", Build: func(*engine.Run) (engine.Resource, error) {

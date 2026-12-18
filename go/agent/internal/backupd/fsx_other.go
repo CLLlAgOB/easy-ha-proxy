@@ -37,7 +37,10 @@ func fstatInfo(f *os.File) (statInfo, error) {
 	return toStatInfo(fi), nil
 }
 
-const oNoFollow = 0
+const (
+	oNoFollow = 0
+	oNonblock = 0
+)
 
 func openRealDirectory(path string) (*os.File, error) { return os.Open(path) }
 

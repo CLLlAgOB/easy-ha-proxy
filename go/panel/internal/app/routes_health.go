@@ -4,8 +4,8 @@ package app
 // a proxy to the root haproxy-healthd over its Unix socket.
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"io"
 	"log"

@@ -4,8 +4,8 @@ package daemon
 
 import (
 	"bytes"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"encoding/base64"
 	"fmt"
 	"log"

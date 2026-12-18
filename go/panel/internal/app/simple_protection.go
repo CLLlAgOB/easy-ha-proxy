@@ -6,9 +6,9 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
+	"easy-ha-proxy/panel/shared/validation"
 	"net/netip"
 	"strings"
 	"time"

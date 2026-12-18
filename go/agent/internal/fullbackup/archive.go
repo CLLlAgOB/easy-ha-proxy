@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 func isRegularMember(h *tar.Header) bool {
@@ -542,11 +546,83 @@ func isInstallerOwnedPayloadPath(path string) bool {
 	return false
 }
 
+func configuredDNSCredentialsDir() string {
+	if raw := strings.TrimSpace(os.Getenv("HAPROXY_DNS_CREDENTIALS_DIR")); raw != "" {
+		if norm, ok := normalizedAbsolutePath(raw); ok && norm != "/" {
+			return norm
+		}
+	}
+	if raw, err := hostfile.ReadRegular(filepath.Join(managedConfigDir(), "vars.yml"), 2*1024*1024); err == nil {
+		if doc, err := pyyaml.Load(raw); err == nil {
+			if m, ok := doc.(*pyyaml.Map); ok {
+				if v, ok := m.Value("dns_credentials_dir").(string); ok {
+					if norm, ok := normalizedAbsolutePath(strings.TrimSpace(v)); ok && norm != "/" {
+						return norm
+					}
+				}
+			}
+		}
+	}
+	return certrestore.DefaultDNSCredentialsDir
+}
+
+// Only certificate data travels between installations. Certbot executes its
+// global configuration and renewal hooks with host privileges.
+func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (bool, error) {
+	const root = "/etc/letsencrypt"
+	name := "/" + pyNormpath(h.Name)
+	rel, under := strings.CutPrefix(name, root+"/")
+	if !under {
+		return false, nil
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) == 1 && (rel == ".certbot.lock" || rel == "README" ||
+		strings.HasPrefix(rel, "options-ssl-") && strings.HasSuffix(rel, ".conf") || rel == "ssl-dhparams.pem") {
+		return true, nil
+	}
+	if len(parts) == 1 && h.Typeflag == tar.TypeDir {
+		switch rel {
+		case "accounts", "archive", "live", "keys", "csr", "renewal":
+			return false, nil
+		}
+	}
+	if !certrestore.AllowedLEPath(parts) {
+		return false, backupErrorf("Unexpected Certbot archive member: %s", h.Name)
+	}
+	if target := resolvedLinkName(h); target != "" {
+		certData, ok := strings.CutPrefix("/"+target, root+"/")
+		if !ok || !certrestore.AllowedLEPath(strings.Split(certData, "/")) || !strings.HasPrefix(certData, "archive/") {
+			return false, backupErrorf("Invalid certificate link in backup: %s", h.Name)
+		}
+	}
+	if parts[0] == "renewal" {
+		const renewalMax = 64 * 1024
+		if !isRegularMember(h) || h.Size <= 0 || h.Size > renewalMax {
+			return false, backupErrorf("Invalid Certbot renewal file in backup: %s", h.Name)
+		}
+		data, err := io.ReadAll(io.LimitReader(body, renewalMax+1))
+		if err != nil {
+			return false, err
+		}
+		lineage := strings.TrimSuffix(parts[1], ".conf")
+		if len(data) > renewalMax || !certrestore.SafeRenewal(data, root, dnsDir, lineage) {
+			return false, backupErrorf("Certbot renewal file contains unsupported settings: %s", h.Name)
+		}
+	}
+	return false, nil
+}
+
 func candidatePayloadMembers(payload string) ([]string, error) {
 	members := []string{}
-	err := eachMember(payload, func(h *tar.Header, _ map[string]string, _ io.Reader) error {
-		if isInstallerOwnedPayloadPath("/" + pyNormpath(h.Name)) {
+	preserved := effectiveRestorePreservedPaths()
+	dnsDir := configuredDNSCredentialsDir()
+	err := eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
+		name := "/" + pyNormpath(h.Name)
+		if isInstallerOwnedPayloadPath(name) || pathIsPreserved(name, preserved) {
 			return nil
+		}
+		if skip, err := validateImportedCertificate(h, body, dnsDir); skip || err != nil {
+			return err
 		}
 		if target := resolvedLinkName(h); target != "" && isInstallerOwnedPayloadPath("/"+target) {
 			return backupErrorf("Backup link targets installer-owned state: %s", h.Name)
@@ -560,6 +636,7 @@ func candidatePayloadMembers(payload string) ([]string, error) {
 // configScopeMembers keeps the original names for exact member selection.
 var configScopeMembers = func(payload string) ([]string, error) {
 	preserved := effectiveRestorePreservedPaths()
+	dnsDir := configuredDNSCredentialsDir()
 	selectedPath := func(name string) bool {
 		if pathIsPreserved(name, preserved) {
 			return false
@@ -572,9 +649,12 @@ var configScopeMembers = func(payload string) ([]string, error) {
 		return false
 	}
 	var members []string
-	err := eachMember(payload, func(h *tar.Header, _ map[string]string, _ io.Reader) error {
+	err := eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
 		if !selectedPath("/" + pyNormpath(h.Name)) {
 			return nil
+		}
+		if skip, err := validateImportedCertificate(h, body, dnsDir); skip || err != nil {
+			return err
 		}
 		if target := resolvedLinkName(h); target != "" && !selectedPath("/"+target) {
 			return backupErrorf("Configuration payload link crosses the restore scope: %s", h.Name)

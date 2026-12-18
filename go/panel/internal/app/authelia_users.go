@@ -5,8 +5,8 @@ package app
 
 import (
 	"bytes"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
+	"easy-ha-proxy/panel/shared/validation"
 	"errors"
 	"io"
 	"net"

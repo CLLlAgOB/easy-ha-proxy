@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"easy-ha-proxy/panel/internal/config"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 

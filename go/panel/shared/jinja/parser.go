@@ -595,6 +595,10 @@ func (p *parser) parseExpression(withCondexpr bool) (expr, error) {
 }
 
 func (p *parser) parseCondexpr() (expr, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	e, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -646,6 +650,10 @@ func (p *parser) parseAnd() (expr, error) {
 }
 
 func (p *parser) parseNot() (expr, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	if p.skipName("not") {
 		e, err := p.parseNot()
 		if err != nil {
@@ -764,6 +772,10 @@ func (p *parser) parsePow() (expr, error) {
 }
 
 func (p *parser) parseUnary(withFilter bool) (expr, error) {
+	if err := p.enterDepth(); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	var e expr
 	var err error
 	switch {

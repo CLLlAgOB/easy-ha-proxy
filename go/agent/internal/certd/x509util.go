@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func sortStrings(s []string) { sort.Strings(s) }
@@ -242,6 +243,9 @@ func validateCABundle(data []byte) ([]*x509.Certificate, error) {
 			return nil, vErr("every imported certificate must have CA=true")
 		}
 	}
+	if _, err := subjectCNs(certs); err != nil {
+		return nil, err
+	}
 	return certs, nil
 }
 
@@ -382,19 +386,23 @@ func chainForLeaf(leaf *x509.Certificate, authorities []*x509.Certificate) []*x5
 }
 
 // subjectCNs is _subject_cns.
-func subjectCNs(certs []*x509.Certificate) []string {
+func subjectCNs(certs []*x509.Certificate) ([]string, error) {
 	names := []string{}
 	for _, c := range certs {
 		for _, attr := range c.Subject.Names {
 			if attr.Type.Equal(oidCN) {
-				v := strings.TrimSpace(fmt.Sprint(attr.Value))
+				value, ok := attr.Value.(string)
+				v := strings.TrimSpace(value)
+				if !ok || strings.ContainsFunc(value, unicode.IsControl) || strings.HasPrefix(v, "#") {
+					return nil, vErr("certificate authority Common Name must be printable and may not start with '#'")
+				}
 				if v != "" && !containsStr(names, v) {
 					names = append(names, v)
 				}
 			}
 		}
 	}
-	return names
+	return names, nil
 }
 
 func containsStr(list []string, s string) bool {

@@ -14,8 +14,8 @@ import (
 
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/sites"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 type Service struct {
@@ -142,7 +142,14 @@ func (service Service) DNSCheck(domain string) api.SimpleDNSCheck {
 
 func probeAddressAllowed(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsValid() && !ip.IsLoopback() && !ip.IsUnspecified()
+	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
+		return false
+	}
+	if ip.Is4() {
+		first := ip.As4()[0]
+		return first > 0 && first < 240
+	}
+	return true
 }
 
 // BackendProbe connects to a site's server and finds out whether it

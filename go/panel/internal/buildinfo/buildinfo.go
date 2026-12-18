@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 

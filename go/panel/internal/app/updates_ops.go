@@ -5,7 +5,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"regexp"
 	"sort"
 	"strings"

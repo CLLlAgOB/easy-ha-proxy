@@ -258,7 +258,7 @@ func TestReplaceRestoreUsesTrustedPathsAndRollsBack(t *testing.T) {
 	installedHost(t, root)
 	noInput(t)
 	record(t, nil)
-	quietQuiesce(t)
+	events := quietQuiesce(t)
 	rollback := filepath.Join(root, "previous-state.tar.gz")
 	writeText(t, rollback, "rollback")
 	swap(t, &managedStatePaths, func(bool) []string { return []string{"/trusted/current-state"} })
@@ -271,13 +271,21 @@ func TestReplaceRestoreUsesTrustedPathsAndRollsBack(t *testing.T) {
 	swap(t, &installRestoredMetrics, func() (bool, error) { return false, nil })
 	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
-	swap(t, &reconcileRestoredHost, func(bool) error { return errors.New("candidate apply failed") })
+	swap(t, &reconcileRestoredHost, func(prepare bool) error {
+		if prepare {
+			*events = append(*events, "candidate reconcile")
+			return errors.New("candidate apply failed")
+		}
+		*events = append(*events, "rollback reconcile")
+		return nil
+	})
 	type previous struct {
 		rollback   string
 		ssh, apply bool
 	}
 	var restored []previous
 	swap(t, &restorePreviousState, func(r string, ssh, apply bool) error {
+		*events = append(*events, "rollback extraction")
 		restored = append(restored, previous{r, ssh, apply})
 		return nil
 	})
@@ -290,9 +298,13 @@ func TestReplaceRestoreUsesTrustedPathsAndRollsBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "restored automatically") {
 		t.Fatalf("err %v", err)
 	}
-	if !reflect.DeepEqual(removed, [][]string{{"/trusted/current-state"}}) || !reflect.DeepEqual(restored, []previous{{rollback, false, true}}) ||
+	if !reflect.DeepEqual(removed, [][]string{{"/trusted/current-state"}}) || !reflect.DeepEqual(restored, []previous{{rollback, false, false}}) ||
 		!reflect.DeepEqual(cleaned, []string{rollback}) {
 		t.Fatalf("removed %v restored %v cleaned %v", removed, restored, cleaned)
+	}
+	if want := []string{"quiesce-created", "quiesce-entered", "quiesce-units-resumed", "candidate reconcile",
+		"quiesce-entered", "rollback extraction", "quiesce-units-resumed", "rollback reconcile", "quiesce-exited"}; !reflect.DeepEqual(*events, want) {
+		t.Fatalf("rollback did not stop writers before replacing their files: %v", *events)
 	}
 }
 

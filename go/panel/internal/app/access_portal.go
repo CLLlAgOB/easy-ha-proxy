@@ -3,9 +3,9 @@ package app
 import (
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/internal/portal"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 	"os"
 	"strings"
 	"syscall"

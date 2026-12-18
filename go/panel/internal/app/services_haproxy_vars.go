@@ -5,8 +5,8 @@ package app
 import (
 	"crypto/sha256"
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/pycompat"
+	"easy-ha-proxy/panel/shared/validation"
 	"encoding/hex"
 	"os"
 	"path/filepath"

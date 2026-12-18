@@ -16,11 +16,11 @@ import (
 	"unicode/utf8"
 
 	"easy-ha-proxy/panel/internal/daemon"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 )
 
 func AtomicWriteSnapshot(path string, raw []byte, mode os.FileMode) error {
@@ -122,7 +122,10 @@ func ConfigSourceGeneration(b Bundle) (string, error) {
 }
 
 func loadYAMLDoc(raw []byte, invalidMsg string) (any, error) {
-	v, err := pyyaml.Load(raw)
+	v, aliases, err := pyyaml.LoadAliases(raw)
+	if err == nil && aliases {
+		err = validation.ValueErr("YAML aliases are not allowed")
+	}
 	if err != nil {
 		return nil, &validation.ValueError{Msg: invalidMsg}
 	}
@@ -181,7 +184,10 @@ func LoadYAML(path string) (*pycompat.Map, error) {
 		}
 		return nil, err
 	}
-	v, err := pyyaml.Load(raw)
+	v, aliases, err := pyyaml.LoadAliases(raw)
+	if err == nil && aliases {
+		err = validation.ValueErr("YAML aliases are not allowed")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +204,10 @@ func loadYAMLBytes(raw []byte, filename string) (*pycompat.Map, error) {
 	if !utf8.Valid(raw) {
 		return nil, validation.ValueErr("The saved %s snapshot is invalid", filename)
 	}
-	v, err := pyyaml.Load(raw)
+	v, aliases, err := pyyaml.LoadAliases(raw)
+	if err == nil && aliases {
+		err = validation.ValueErr("YAML aliases are not allowed")
+	}
 	if err != nil {
 		return nil, validation.ValueErr("The saved %s snapshot is invalid", filename)
 	}
@@ -499,7 +508,10 @@ func (service *Service) replaceYAMLSourceForClient(kind, path, content, clientIP
 }
 
 func validateYAMLContentForClient(kind, path, content, clientIP string, allow ...string) (string, bool) {
-	v, err := pyyaml.Load([]byte(content))
+	v, aliases, err := pyyaml.LoadAliases([]byte(content))
+	if err == nil && aliases {
+		err = validation.ValueErr("YAML aliases are not allowed")
+	}
 	if err != nil {
 		return PyYAMLErrorText(err), false
 	}

@@ -3,8 +3,8 @@ package app
 // Port of routes_trash.py.
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"log"
 	"sort"

@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/proxyargs"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -296,6 +296,27 @@ func ValidateControlPlaneTransition(active, candidate string) error {
 }
 
 // RejectUnsafeScalars is reject_unsafe_scalars.
+// LoadHAProxyYAML validates a panel-managed configuration even when it did
+// not pass through a web editor, for example after restoring a backup.
+func LoadHAProxyYAML(kind string, raw []byte) (*pyyaml.Map, error) {
+	value, aliases, err := pyyaml.LoadAliases(raw)
+	if err != nil {
+		return nil, err
+	}
+	if aliases {
+		return nil, ValueErr("YAML aliases are not allowed")
+	}
+	doc, ok := value.(*pyyaml.Map)
+	if !ok || doc == nil {
+		return nil, ValueErr("expected a YAML mapping")
+	}
+	return doc, ValidateConfigData(kind, doc)
+}
+
+func templateSyntax(s string) bool {
+	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
+}
+
 func RejectUnsafeScalars(value any) error {
 	_, err := rejectUnsafe(value, "root", 0, map[any]bool{})
 	return err
@@ -313,6 +334,9 @@ func rejectUnsafe(value any, path string, depth int, seen map[any]bool) (int, er
 		if ControlRe.MatchString(x) {
 			return 0, ValueErr("%s: control characters and line breaks are forbidden", path)
 		}
+		if templateSyntax(x) {
+			return 0, ValueErr("%s: template expressions are forbidden", path)
+		}
 		return 1, nil
 	case *pyyaml.Map:
 		if seen[x] {
@@ -323,7 +347,7 @@ func rejectUnsafe(value any, path string, depth int, seen map[any]bool) (int, er
 		var err error
 		for _, k := range x.Keys() {
 			ks, ok := k.(string)
-			if !ok || ControlRe.MatchString(ks) || pycompat.Len(ks) > 128 {
+			if !ok || ControlRe.MatchString(ks) || templateSyntax(ks) || pycompat.Len(ks) > 128 {
 				return 0, ValueErr("%s: invalid key", path)
 			}
 			n, e := rejectUnsafe(x.Value(k), path+"."+ks, depth+1, seen)

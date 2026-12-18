@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 )
 
 const stateTestTemplate = `global

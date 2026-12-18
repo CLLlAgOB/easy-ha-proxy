@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"log"
 )
 

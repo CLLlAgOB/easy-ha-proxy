@@ -16,11 +16,24 @@ var (
 	sshHostname = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*$`)
 	metadataV4  = netip.MustParseAddr("100.100.100.200")
 	metadataV6  = netip.MustParseAddr("fd00:ec2::254")
+	reservedSSH = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+	}
 )
 
 func forbiddenSSHAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return !addr.IsGlobalUnicast() || addr.Zone() != "" || addr == metadataV4 || addr == metadataV6
+	if !addr.IsGlobalUnicast() || addr.Zone() != "" || addr == metadataV4 || addr == metadataV6 {
+		return true
+	}
+	for _, reserved := range reservedSSH {
+		if reserved.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func ValidateSSHHost(raw string) error {

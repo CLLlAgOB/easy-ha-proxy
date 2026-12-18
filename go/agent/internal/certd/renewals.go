@@ -736,7 +736,11 @@ func (d *Daemon) listCertificateAuthorities() (map[string]any, error) {
 	}
 	decorate := func(item map[string]any, certs []*x509.Certificate) map[string]any {
 		item["client_auth"] = trustedSet[pyx.Str(item["id"])]
-		item["subject_cns"] = subjectCNs(certs)
+		names, err := subjectCNs(certs)
+		if err != nil {
+			item["error"] = err.Error()
+		}
+		item["subject_cns"] = names
 		return item
 	}
 	var internal any

@@ -5,7 +5,7 @@ package daemon
 
 import (
 	"bytes"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"mime"
 	"mime/multipart"

@@ -323,6 +323,9 @@ func childEnvironment(recoverySource string) []string {
 	if recoverySource != "" {
 		env = append(env, "EASY_HA_PROXY_SOURCE_DIR="+recoverySource)
 	}
+	if dnsDir := strings.TrimSpace(os.Getenv("HAPROXY_DNS_CREDENTIALS_DIR")); dnsDir != "" {
+		env = append(env, "HAPROXY_DNS_CREDENTIALS_DIR="+dnsDir)
+	}
 	return env
 }
 
@@ -957,7 +960,7 @@ func (d *Daemon) pruneLocalBackups(keep int) []string {
 }
 
 func readChecksumFile(path string, info statInfo) (string, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|oNoFollow, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|oNoFollow|oNonblock, 0)
 	if err != nil {
 		return "", err
 	}
@@ -966,7 +969,7 @@ func readChecksumFile(path string, info statInfo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if opened.Dev != info.Dev || opened.Ino != info.Ino {
+	if opened.Dev != info.Dev || opened.Ino != info.Ino || !opened.Mode.IsRegular() || opened.Nlink != 1 || opened.UID != info.UID {
 		return "", bErr("invalid", "backup checksum changed while it was being opened")
 	}
 	raw := make([]byte, 64*1024+1)

@@ -13,13 +13,49 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // Map is a Python dict: keys keep the order they were first set in.
 type Map struct {
-	keys []any
-	vals []any
+	keys      []any
+	vals      []any
+	positions map[any]int
+}
+
+const indexedMapSize = 16
+
+type floatPosition string
+
+// Python treats booleans as integer keys. Preserve the existing equality
+// rules for floating-point keys, including signed zero and NaN.
+func positionKey(key any) (any, bool) {
+	switch x := key.(type) {
+	case string, int64, Timestamp, nil:
+		return x, true
+	case bool:
+		if x {
+			return int64(1), true
+		}
+		return int64(0), true
+	case float64:
+		return floatPosition(strconv.FormatFloat(x, 'g', -1, 64)), true
+	}
+	return nil, false
+}
+
+func (m *Map) buildPositions() {
+	if len(m.keys) < indexedMapSize {
+		m.positions = nil
+		return
+	}
+	m.positions = make(map[any]int, len(m.keys))
+	for i, key := range m.keys {
+		if k, ok := positionKey(key); ok {
+			m.positions[k] = i
+		}
+	}
 }
 
 // NewMap returns an empty Map.
@@ -44,6 +80,14 @@ func (m *Map) Keys() []any {
 func (m *Map) index(key any) int {
 	if m == nil {
 		return -1
+	}
+	if m.positions != nil {
+		if k, ok := positionKey(key); ok {
+			if i, found := m.positions[k]; found {
+				return i
+			}
+			return -1
+		}
 	}
 	for i, k := range m.keys {
 		if keyEqual(k, key) {
@@ -100,6 +144,13 @@ func (m *Map) Set(key, value any) {
 	}
 	m.keys = append(m.keys, key)
 	m.vals = append(m.vals, value)
+	if m.positions != nil {
+		if k, ok := positionKey(key); ok {
+			m.positions[k] = len(m.keys) - 1
+		}
+	} else if len(m.keys) >= indexedMapSize {
+		m.buildPositions()
+	}
 }
 
 // Delete is d.pop(key, None).
@@ -107,6 +158,9 @@ func (m *Map) Delete(key any) {
 	if i := m.index(key); i >= 0 {
 		m.keys = append(m.keys[:i], m.keys[i+1:]...)
 		m.vals = append(m.vals[:i], m.vals[i+1:]...)
+		if m.positions != nil {
+			m.buildPositions()
+		}
 	}
 }
 
@@ -131,6 +185,7 @@ func (m *Map) Sorted() *Map {
 	for i, j := range idx {
 		out.keys[i], out.vals[i] = m.keys[j], m.vals[j]
 	}
+	out.buildPositions()
 	return out
 }
 
@@ -166,6 +221,7 @@ func DeepCopy(v any) any {
 		for i, val := range x.vals {
 			out.vals[i] = DeepCopy(val)
 		}
+		out.buildPositions()
 		return out
 	case []any:
 		out := make([]any, len(x))

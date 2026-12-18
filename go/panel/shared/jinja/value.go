@@ -175,29 +175,59 @@ func Str(v any) string {
 
 // Repr is repr(v).
 func Repr(v any) string {
+	budget := maxOutputBytes
+	return repr(v, 0, &budget)
+}
+
+func repr(v any, depth int, budget *int) string {
+	if depth >= maxRenderDepth || *budget <= 0 {
+		return "..."
+	}
+	*budget -= 4
 	switch x := normalize(v).(type) {
 	case string:
-		return reprString(x)
+		if len(x) > *budget/10 {
+			*budget = 0
+			return "..."
+		}
+		quoted := reprString(x)
+		*budget -= len(quoted)
+		return quoted
 	case Markup:
-		return "Markup(" + reprString(string(x)) + ")"
+		return "Markup(" + repr(string(x), depth+1, budget) + ")"
 	case []any:
-		parts := make([]string, len(x))
-		for i, e := range x {
-			parts[i] = Repr(e)
+		parts := make([]string, 0, min(len(x), 256))
+		for _, e := range x {
+			if *budget <= 0 {
+				parts = append(parts, "...")
+				break
+			}
+			parts = append(parts, repr(e, depth+1, budget))
 		}
 		return "[" + strings.Join(parts, ", ") + "]"
 	case Tuple:
-		parts := make([]string, len(x))
-		for i, e := range x {
-			parts[i] = Repr(e)
+		parts := make([]string, 0, min(len(x), 256))
+		for _, e := range x {
+			if *budget <= 0 {
+				parts = append(parts, "...")
+				break
+			}
+			parts = append(parts, repr(e, depth+1, budget))
 		}
 		if len(x) == 1 {
 			return "(" + parts[0] + ",)"
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
 	case *Map:
-		parts := make([]string, 0, x.Len())
-		x.Each(func(k, val any) { parts = append(parts, Repr(k)+": "+Repr(val)) })
+		keys := x.Keys()
+		parts := make([]string, 0, min(len(keys), 256))
+		for _, k := range keys {
+			if *budget <= 0 {
+				parts = append(parts, "...")
+				break
+			}
+			parts = append(parts, repr(k, depth+1, budget)+": "+repr(x.Value(k), depth+1, budget))
+		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	case Undefined, *Undefined:
 		return "Undefined"
@@ -835,8 +865,14 @@ func percentFormat(orig any, format string, args any) (any, error) {
 		idx++
 		return v, nil
 	}
+	if len(format) > maxOutputBytes {
+		return nil, errf("format string exceeds the output budget")
+	}
 	rs := []rune(format)
 	for i := 0; i < len(rs); i++ {
+		if b.Len() > maxOutputBytes {
+			return nil, errf("formatted string exceeds the output budget")
+		}
 		if rs[i] != '%' {
 			b.WriteRune(rs[i])
 			continue
@@ -856,10 +892,22 @@ func percentFormat(orig any, format string, args any) (any, error) {
 			hasKey = true
 			i = end + 1
 		}
-		spec := ""
+		start := i
 		for i < len(rs) && strings.ContainsRune("-+ #0123456789.", rs[i]) {
-			spec += string(rs[i])
 			i++
+		}
+		if i-start > 32 {
+			return nil, errf("format specification is too long")
+		}
+		spec := string(rs[start:i])
+		width, precision, _ := strings.Cut(strings.TrimLeft(spec, "-+ #"), ".")
+		for _, digits := range []string{width, precision} {
+			if digits != "" {
+				n, err := strconv.ParseUint(digits, 10, 32)
+				if err != nil || n > 65536 {
+					return nil, errf("format width and precision must not exceed 65536")
+				}
+			}
 		}
 		if i >= len(rs) {
 			return nil, errf("incomplete format")
@@ -918,6 +966,9 @@ func percentFormat(orig any, format string, args any) (any, error) {
 		default:
 			return nil, errf("unsupported format character '%c'", verb)
 		}
+	}
+	if b.Len() > maxOutputBytes {
+		return nil, errf("formatted string exceeds the output budget")
 	}
 	if mapping == nil && idx < len(list) {
 		return nil, errf("not all arguments converted during string formatting")

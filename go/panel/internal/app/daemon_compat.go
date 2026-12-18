@@ -1,8 +1,8 @@
 package app
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"net/http"
 	"time"

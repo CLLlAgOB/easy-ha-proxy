@@ -6,7 +6,7 @@ package app
 import (
 	"crypto/subtle"
 	"easy-ha-proxy/panel/internal/proxyruntime"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"fmt"
 	"log"
 	"math"

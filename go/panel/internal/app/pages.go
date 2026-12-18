@@ -3,8 +3,8 @@ package app
 // Page views that only render a template (routes.py, routes_*.py).
 
 import (
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/trash"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"net/http"
 	"net/netip"
 	"os"

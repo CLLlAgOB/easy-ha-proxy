@@ -2,7 +2,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/proxyruntime"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"os"
 	"path/filepath"
 	"testing"

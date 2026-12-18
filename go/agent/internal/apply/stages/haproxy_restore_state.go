@@ -11,6 +11,7 @@ import (
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
@@ -31,12 +32,8 @@ type appliedHAProxyState struct {
 // sources still match what the operator applied, allowing image bookkeeping.
 // The caller publishes this snapshot after validating and reloading HAProxy.
 func trustedHAProxyUpdate(sys *engine.System, backupDir string, cfg *engine.File, sources [][]byte) bool {
-	state := struct {
-		ConfigSHA string            `json:"haproxy_cfg_sha256"`
-		SourceSHA map[string]string `json:"source_sha256"`
-	}{}
-	metadata, err := hostfile.ReadRegular(sys.Path(filepath.Join(backupDir, "last_applied_state.json")), haProxyStateMaxBytes)
-	if err != nil || json.Unmarshal(metadata, &state) != nil {
+	state, err := appliedstate.Load(sys.Path(appliedstate.Directory))
+	if err != nil {
 		return false
 	}
 	active, err := hostfile.ReadRegular(sys.Path(cfg.Path), haProxyStateMaxBytes)
@@ -143,7 +140,14 @@ func handlerRecordAppliedHAProxy(b *Builder) []engine.Step {
 				return err
 			}
 			metadata, err = json.MarshalIndent(configsnapshot.Metadata(applied.config, sources, spec), "", "  ")
-			return err
+			if err != nil {
+				return err
+			}
+			state := appliedstate.State{ConfigSHA: fmt.Sprintf("%x", sha256.Sum256(active)), SourceSHA: map[string]string{}}
+			for name, raw := range sources {
+				state.SourceSHA[name] = fmt.Sprintf("%x", sha256.Sum256(raw))
+			}
+			return appliedstate.Store(b.Sys.Path(appliedstate.Directory), state)
 		}),
 		{Name: "Create the panel's HAProxy snapshot directory if missing", When: applyOnly,
 			Build: func(*engine.Run) (engine.Resource, error) {

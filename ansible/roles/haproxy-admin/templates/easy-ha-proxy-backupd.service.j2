@@ -30,6 +30,7 @@ Environment="BACKUPD_SERVICE_NAME=easy-ha-proxy-backupd.service"
 Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
 Environment="BACKUPD_DESTINATIONS_DIR={{ backupd_destinations_dir | default('/etc/easy-ha-proxy/backup-destinations') }}"
+Environment="HAPROXY_DNS_CREDENTIALS_DIR={{ dns_credentials_dir | default('/etc/easy-ha-proxy/dns-providers') }}"
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} backupd
 Restart=always
 RestartSec=3

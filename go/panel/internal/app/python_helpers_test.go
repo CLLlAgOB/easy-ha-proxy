@@ -2,7 +2,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/proxyruntime"
-	"easy-ha-proxy/panel/internal/validation"
+	"easy-ha-proxy/panel/shared/validation"
 	"math"
 	"testing"
 )

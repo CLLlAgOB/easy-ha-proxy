@@ -48,39 +48,66 @@ func builtinRange(args []any, _ *Map) (any, error) {
 }
 
 // SortKeysDeep returns v with every dict's keys sorted (json sort_keys=True).
-func SortKeysDeep(v any) any {
+func SortKeysDeep(v any) (any, error) {
+	remaining := 125000
+	return sortKeysDeep(v, 0, &remaining)
+}
+
+func sortKeysDeep(v any, depth int, remaining *int) (any, error) {
+	if depth >= maxRenderDepth {
+		return nil, errf("JSON nesting limit exceeded")
+	}
+	*remaining -= 1
+	if *remaining < 0 {
+		return nil, errf("JSON item limit exceeded")
+	}
 	switch x := normalize(v).(type) {
 	case *Map:
+		if x.Len() > *remaining {
+			return nil, errf("JSON item limit exceeded")
+		}
 		keys := x.Keys()
 		sort.SliceStable(keys, func(i, j int) bool { return Str(keys[i]) < Str(keys[j]) })
 		m := pyyaml.NewMap()
 		for _, k := range keys {
-			m.Set(k, SortKeysDeep(x.Value(k)))
+			value, err := sortKeysDeep(x.Value(k), depth+1, remaining)
+			if err != nil {
+				return nil, err
+			}
+			m.Set(k, value)
 		}
-		return m
+		return m, nil
 	case []any:
+		if len(x) > *remaining {
+			return nil, errf("JSON item limit exceeded")
+		}
 		out := make([]any, len(x))
 		for i, e := range x {
-			out[i] = SortKeysDeep(e)
+			value, err := sortKeysDeep(e, depth+1, remaining)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = value
 		}
-		return out
+		return out, nil
 	case Tuple:
-		out := make([]any, len(x))
-		for i, e := range x {
-			out[i] = SortKeysDeep(e)
-		}
-		return out
+		*remaining += 1
+		return sortKeysDeep([]any(x), depth, remaining)
 	case Markup:
-		return string(x)
+		return string(x), nil
 	case Undefined:
-		return nil
+		return nil, nil
 	}
-	return v
+	return v, nil
 }
 
 // FlaskJSONDumps is flask.json.dumps: sort_keys=True, ensure_ascii=True.
 func FlaskJSONDumps(v any) (string, error) {
-	return pyyaml.JSONDumps(SortKeysDeep(v), true, false)
+	sorted, err := SortKeysDeep(v)
+	if err != nil {
+		return "", err
+	}
+	return pyyaml.JSONDumps(sorted, true, false)
 }
 
 var htmlSafeJSON = strings.NewReplacer(
@@ -609,7 +636,10 @@ func builtinFilters() map[string]FilterFunc {
 		return math.Abs(fl), nil
 	}
 	f["round"] = func(_ *Environment, v any, args []any, kwargs *Map) (any, error) {
-		precision, _, _, _ := asNumber(argOr(args, kwargs, 0, "precision", int64(0)))
+		precision, _, whole, okPrecision := asNumber(argOr(args, kwargs, 0, "precision", int64(0)))
+		if !okPrecision || !whole || precision < -308 || precision > 308 {
+			return nil, errf("round precision must be an integer between -308 and 308")
+		}
 		method := Str(argOr(args, kwargs, 1, "method", "common"))
 		_, fl, _, ok := asNumber(v)
 		if !ok {

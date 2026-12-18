@@ -21,3 +21,7 @@
 # Public SHA-256 of the HAProxy community repository signing key, downloaded
 # from https://pks.haproxy.com/linux/community/RPM-GPG-KEY-HAProxy.
 ansible/roles/haproxy/defaults/main.yml:generic-api-key:12
+
+# Public SHA-256 of the official Docker APT repository signing key, downloaded
+# from https://download.docker.com/linux/<distro>/gpg.
+go/agent/internal/apply/stages/docker.go:generic-api-key:29

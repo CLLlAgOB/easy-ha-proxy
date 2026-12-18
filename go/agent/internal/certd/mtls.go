@@ -139,7 +139,10 @@ func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, e
 		if err != nil {
 			return nil, err
 		}
-		names := subjectCNs(certs)
+		names, err := subjectCNs(certs)
+		if err != nil {
+			return nil, err
+		}
 		if len(names) == 0 {
 			return nil, vErr("certificate authority %s has no Common Name, so a certificate it signed cannot be told apart from another authority's", pyRepr(id))
 		}

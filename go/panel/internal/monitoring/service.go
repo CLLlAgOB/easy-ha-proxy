@@ -11,10 +11,10 @@ import (
 	"easy-ha-proxy/panel/internal/audit"
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/internal/proxyruntime"
-	"easy-ha-proxy/panel/internal/pycompat"
 	"easy-ha-proxy/panel/internal/router"
-	"easy-ha-proxy/panel/internal/validation"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
+	"easy-ha-proxy/panel/shared/validation"
 )
 
 type Service struct {

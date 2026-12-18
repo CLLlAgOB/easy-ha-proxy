@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"easy-ha-proxy/panel/internal/haproxy"
-	"easy-ha-proxy/panel/internal/pycompat"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"errors"
 	"net/http"
 	"net/http/httptest"

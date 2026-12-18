@@ -16,7 +16,7 @@ import (
 // Options holds what constants.py reads from the environment.
 type Options struct {
 	HAProxyAdminSocket, BanTable, IpsetName, PageIpset, AuthTable, AuthIpset string
-	ExemptIpset, WhitelistGlobalPath                                         string
+	ExemptIpset, WhitelistGlobalPath, WhitelistGeoPath, MTLSDir              string
 	CertsHAPDir, CertsLEDir, HAProxyCfgPath, LogTimeOrder, LogFile           string
 	LogLimit, BanDeltaSeconds                                                int
 	DebugOnEmpty, JournalUseGrep                                             bool
@@ -122,6 +122,8 @@ func OptionsFromEnv() Options {
 		AuthIpset:                         env("HAPADM_AUTH_IPSET", "haproxy_ip_auth"),
 		ExemptIpset:                       env("HAPADM_BAN_EXEMPT_IPSET", "haproxy_ban_exempt"),
 		WhitelistGlobalPath:               env("WHITELIST_GLOBAL_FILE", "/etc/haproxy/whitelist.ip"),
+		WhitelistGeoPath:                  env("WHITELIST_GEO_FILE", "/etc/haproxy/geoip/whitelist.geo"),
+		MTLSDir:                           env("HAPROXY_MTLS_DIR", "/etc/haproxy/mtls"),
 		CertsHAPDir:                       env("HAPADM_CERTS_HAP_DIR", "/etc/haproxy/certs"),
 		CertsLEDir:                        env("HAPADM_CERTS_LE_DIR", "/etc/letsencrypt"),
 		HAProxyCfgPath:                    env("HAPROXY_CFG_PATH", "/etc/haproxy/haproxy.cfg"),

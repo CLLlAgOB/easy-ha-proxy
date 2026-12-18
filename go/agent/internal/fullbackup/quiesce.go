@@ -44,8 +44,12 @@ func (q *quiesce) enter() (err error) {
 			q.exit()
 		}
 	}()
-	if !q.configurationOnly && which("systemctl") {
-		for _, unit := range quiesceUnits {
+	if which("systemctl") {
+		units := quiesceUnits
+		if q.configurationOnly {
+			units = []string{"haproxy-controld.service", "haproxy-certd.service", "snap.certbot.renew.timer", "certbot.timer", "snap.certbot.renew.service", "certbot.service"}
+		}
+		for _, unit := range units {
 			r, err := run([]string{"systemctl", "is-active", "--quiet", unit}, runOptions{})
 			if err != nil || r.Code != 0 {
 				continue
@@ -53,7 +57,9 @@ func (q *quiesce) enter() (err error) {
 			if _, err := run([]string{"systemctl", "stop", unit}, runOptions{check: true}); err != nil {
 				return err
 			}
-			q.units = append(q.units, unit)
+			if !contains(q.units, unit) {
+				q.units = append(q.units, unit)
+			}
 		}
 	}
 	if which("docker") {
@@ -64,7 +70,8 @@ func (q *quiesce) enter() (err error) {
 			_, _ = run([]string{"docker", "exec", "authelia-redis", "redis-cli", "SAVE"}, runOptions{})
 		}
 		for _, container := range containers {
-			if strings.TrimSpace(commandOutput("docker", "inspect", "-f", "{{.State.Running}}", container)) != "true" {
+			state := strings.Fields(commandOutput("docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}}", container))
+			if len(state) == 0 || (state[0] != "true" && !(q.stopContainers && len(state) > 1 && state[1] == "true")) {
 				continue
 			}
 			verb := "pause"
@@ -74,7 +81,9 @@ func (q *quiesce) enter() (err error) {
 			if _, err := run([]string{"docker", verb, container}, runOptions{check: true}); err != nil {
 				return err
 			}
-			q.containers = append(q.containers, container)
+			if !contains(q.containers, container) {
+				q.containers = append(q.containers, container)
+			}
 		}
 	}
 	return nil

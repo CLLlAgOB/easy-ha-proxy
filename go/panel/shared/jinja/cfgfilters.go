@@ -35,15 +35,23 @@ func CombineFilter(_ *Environment, v any, args []any, kwargs *Map) (any, error) 
 	if len(args) > 1 {
 		recursive = Truthy(args[1])
 	}
-	return combine(v, other, recursive)
+	remaining := 125000
+	return combine(v, other, recursive, 0, &remaining)
 }
 
-func combine(v, other any, recursive bool) (any, error) {
+func combine(v, other any, recursive bool, depth int, remaining *int) (any, error) {
+	if depth >= maxRenderDepth {
+		return nil, errf("combine nesting limit exceeded")
+	}
 	base := pyyaml.NewMap()
 	if v != nil {
 		src, err := pyDict(v)
 		if err != nil {
 			return nil, err
+		}
+		*remaining -= src.Len()
+		if *remaining < 0 {
+			return nil, errf("combine item limit exceeded")
 		}
 		src.Each(func(k, val any) { base.Set(k, val) })
 	}
@@ -54,12 +62,19 @@ func combine(v, other any, recursive bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	*remaining -= o.Len()
+	if *remaining < 0 {
+		return nil, errf("combine item limit exceeded")
+	}
 	o.Each(func(k, val any) {
+		if err != nil {
+			return
+		}
 		cur, has := base.Get(k)
 		_, curMap := normalize(cur).(*Map)
 		_, valMap := normalize(val).(*Map)
 		if recursive && has && curMap && valMap {
-			merged, e := combine(cur, val, true)
+			merged, e := combine(cur, val, true, depth+1, remaining)
 			if e != nil {
 				err = e
 			}

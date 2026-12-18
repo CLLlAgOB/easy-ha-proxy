@@ -16,11 +16,11 @@ import (
 	"unicode/utf8"
 
 	"easy-ha-proxy/panel/internal/daemon"
-	"easy-ha-proxy/panel/internal/pycompat"
-	"easy-ha-proxy/panel/internal/validation"
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
+	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"easy-ha-proxy/panel/shared/validation"
 )
 
 // Paths specifies the template, active configuration, sources and snapshots.
