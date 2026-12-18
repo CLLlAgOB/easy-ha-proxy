@@ -309,6 +309,10 @@ func qualify(expected string) (map[string]any, error) {
 			return nil, err
 		}
 	}
+	if err := copyFile(filepath.Join(root, "ansible", "roles", "haproxy", "files", "path-shield.lua"),
+		filepath.Join(luaDir, "path-shield.lua")); err != nil {
+		return nil, err
+	}
 	for _, name := range []string{"admin.allow", "whitelist.ip", "guardd-shield-segments.lst", "guardd-shield-paths.lst", "guardd-shield-exempt.lst"} {
 		if err := os.WriteFile(filepath.Join(configDir, name), []byte(""), 0o644); err != nil {
 			return nil, err

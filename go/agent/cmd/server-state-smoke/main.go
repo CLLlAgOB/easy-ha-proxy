@@ -35,7 +35,7 @@ import (
 
 // nativeAgent is the dumper's native-agent placeholder, rendered empty: these
 // runs exercise the agent they name (--normalizer), which the dumper then uses.
-const nativeAgent = "{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }}"
+const nativeAgent = "{{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') | quote }}"
 
 // rpc sends one command to a HAProxy admin unix socket and reads the reply
 // until EOF, with a 3s timeout.
@@ -220,11 +220,14 @@ func renderDump(templatePath, root string) (string, error) {
 		return "", err
 	}
 	script := string(raw)
+	shellQuote := func(v string) string {
+		return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'"
+	}
 	script = strings.ReplaceAll(script,
-		"{{ haproxy_socket | default('/run/haproxy/admin.sock') }}", filepath.Join(root, "admin.sock"))
+		"{{ haproxy_socket | default('/run/haproxy/admin.sock') | quote }}", shellQuote(filepath.Join(root, "admin.sock")))
 	script = strings.ReplaceAll(script,
-		"{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') }}", filepath.Join(root, "state"))
-	script = strings.ReplaceAll(script, nativeAgent, "")
+		"{{ haproxy_server_state_file | default('/var/lib/haproxy/server-state') | quote }}", shellQuote(filepath.Join(root, "state")))
+	script = strings.ReplaceAll(script, nativeAgent, "''")
 	if strings.Contains(script, "{{") {
 		return "", errors.New("unrendered placeholder remains in the dump script")
 	}
