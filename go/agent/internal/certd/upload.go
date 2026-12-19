@@ -19,6 +19,7 @@ import (
 	"github.com/youmark/pkcs8"
 	"software.sslmate.com/src/go-pkcs12"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
@@ -406,71 +407,107 @@ func (d *Daemon) handleCertsImportForm(form *multipartForm) (int, map[string]any
 	}
 	done := []string{}
 	caID := pyx.Str(plan.summary["ca_id"])
-	caPath := ""
+	var canonical, pemData []byte
 	if len(plan.authorities) > 0 && caID != "" {
-		var canonical []byte
-		for _, c := range plan.authorities {
-			canonical = append(canonical, certPEM(c)...)
+		if caID == "internal" {
+			return 400, map[string]any{"ok": false, "error": "the CA identifier 'internal' is reserved"}
 		}
+		for _, cert := range plan.authorities {
+			canonical = append(canonical, certPEM(cert)...)
+		}
+	}
+	domain := pyx.Str(plan.summary["domain"])
+	var destination string
+	if plan.leaf != nil {
+		for _, cert := range append([]*x509.Certificate{plan.leaf}, chainForLeaf(plan.leaf, plan.authorities)...) {
+			pemData = append(pemData, certPEM(cert)...)
+		}
+		key, err := keyPEMPKCS8(plan.key)
+		if err != nil {
+			panic(err)
+		}
+		pemData = append(pemData, key...)
+		certs, _, err := validateServerPEM(pemData, domain)
+		if err != nil {
+			return 400, map[string]any{"ok": false, "error": err.Error()}
+		}
+		if len(canonical) != 0 {
+			file, err := os.CreateTemp("", "ehp-ca-verify-*.pem")
+			if err != nil {
+				panic(err)
+			}
+			defer os.Remove(file.Name())
+			_, err = file.Write(canonical)
+			closeErr := file.Close()
+			if err != nil || closeErr != nil {
+				panic(errors.Join(err, closeErr))
+			}
+			if ok, detail := verifyExternalChain(certs, file.Name()); !ok {
+				return 400, map[string]any{"ok": false, "error": fmt.Sprintf("the chain does not verify against %s: %s", pyRepr(caID), detail)}
+			}
+		}
+		slug, err := safeSlug(domain)
+		if err == nil {
+			dir := d.Opts.HAProxyCertsDir
+			destination, err = ensureWithin(dir, filepath.Join(dir, slug+".pem"))
+		}
+		if err != nil {
+			return 400, map[string]any{"ok": false, "error": err.Error()}
+		}
+	}
+
+	var caPath string
+	var oldCA []byte
+	if len(canonical) != 0 {
+		d.caMu.Lock()
+		defer d.caMu.Unlock()
+		lock, err := LockClientAuthStores(d.Opts.MTLSDir)
+		if err != nil {
+			panic(err)
+		}
+		defer lock.Close()
 		ext, err := d.prepareCASubdir("external", true)
 		if err != nil {
 			panic(err)
 		}
-		if caPath, err = ensureWithin(ext, filepath.Join(ext, caID+".pem")); err != nil {
-			return 400, map[string]any{"ok": false, "error": err.Error()}
+		caPath = filepath.Join(ext, caID+".pem")
+		oldCA, err = hostfile.ReadRegular(caPath, max(d.Opts.MaxRequestBytes, 16<<20))
+		if err != nil && !os.IsNotExist(err) {
+			panic(err)
 		}
-		if isFile(caPath) {
-			if existing, err := os.ReadFile(caPath); err == nil && !bytes.Equal(existing, canonical) && !replace {
+		if err == nil && !bytes.Equal(oldCA, canonical) {
+			if containsStr(d.loadClientAuthIDs(), caID) || d.clientTrustInUse(caID, d.liveClientTrustFiles()) {
+				return 409, map[string]any{"ok": false, "error": "Stop using this authority for client authentication before replacing it."}
+			}
+			if !replace {
 				return 409, merge(map[string]any{"ok": false, "error": "a different certificate authority is already stored as " +
 					pyRepr(caID) + ". Choose another name, or confirm the replacement.", "needs_replace": true}, plan.summary)
 			}
 		}
-		if err := writePublicFile(caPath, canonical); err != nil {
-			panic(err)
-		}
-		done = append(done, "certificate authority "+pyRepr(caID)+" imported")
 	}
-	if plan.leaf != nil {
-		chain := chainForLeaf(plan.leaf, plan.authorities)
-		var pemData []byte
-		for _, c := range append([]*x509.Certificate{plan.leaf}, chain...) {
-			pemData = append(pemData, certPEM(c)...)
-		}
-		keyPEM, err := keyPEMPKCS8(plan.key)
+	if destination != "" {
+		ok, _, _, stderr, err := d.activateServerPEM(destination, pemData, false, false)
 		if err != nil {
 			panic(err)
 		}
-		pemData = append(pemData, keyPEM...)
-		domain := pyx.Str(plan.summary["domain"])
-		certs, _, err := validateServerPEM(pemData, domain)
-		if err != nil {
-			return 400, map[string]any{"ok": false, "error": err.Error(), "completed": done}
-		}
-		if caPath != "" {
-			if ok, detail := verifyExternalChain(certs, caPath); !ok {
-				return 400, map[string]any{"ok": false, "error": fmt.Sprintf("the chain does not verify against %s: %s", pyRepr(caID), detail),
-					"completed": done}
-			}
-		}
-		dir := d.Opts.HAProxyCertsDir
-		_ = os.MkdirAll(dir, 0o755)
-		slug, err := safeSlug(domain)
-		var dest string
-		if err == nil {
-			dest, err = ensureWithin(dir, filepath.Join(dir, slug+".pem"))
-		}
-		if err != nil {
-			return 400, map[string]any{"ok": false, "error": err.Error(), "completed": done}
-		}
-		ok2, _, _, stderr, err := d.activateServerPEM(dest, pemData, false, false)
-		if err != nil {
-			panic(err)
-		}
-		if !ok2 {
+		if !ok {
 			return 400, map[string]any{"ok": false, "error": "HAProxy rejected the certificate and the previous one was restored: " +
 				pyx.TruncRunes(strings.TrimSpace(stderr), 300), "completed": done}
 		}
 		done = append(done, "server certificate installed for "+domain)
+	}
+	if caPath != "" {
+		var err error
+		switch {
+		case oldCA == nil:
+			err = writeNewExternalCA(caPath, canonical)
+		case !bytes.Equal(oldCA, canonical):
+			err = hostfile.WriteAtomic(caPath, canonical, 0o644)
+		}
+		if err != nil {
+			panic(err)
+		}
+		done = append(done, "certificate authority "+pyRepr(caID)+" imported")
 	}
 	return 200, merge(map[string]any{"ok": true, "completed": done, "message": strings.Join(done, "; ")}, plan.summary)
 }

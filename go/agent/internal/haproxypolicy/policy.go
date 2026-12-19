@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -83,12 +85,12 @@ func hexValByte(b byte) (byte, bool) {
 	}
 }
 
-// haproxyPolicyTokens splits a configuration line the same way HAProxy's
+// Tokens splits a configuration line the same way HAProxy's
 // parse_line unquotes and unescapes words: "#" starts a comment anywhere
 // outside quotes, "$" expands a variable only inside double quotes, and a
 // backslash before any other character stays. Expansion and quoted or escaped
 // directive names are refused.
-func haproxyPolicyTokens(line string) ([]string, error) {
+func Tokens(line string) ([]string, error) {
 	rawFields := pyFields(line)
 	if len(rawFields) > 0 && strings.ContainsAny(rawFields[0], "\"'\\$") {
 		return nil, vErr("HAProxy directive may not be quoted or escaped")
@@ -205,7 +207,7 @@ var policyNetworkFamilies = map[string]bool{"ip": true, "ipv4": true, "ipv6": tr
 // policyListenAddress allows network addresses, and Unix sockets under
 // /run/haproxy. HAProxy accepts several addresses separated by commas and
 // spells a Unix socket in several ways, so an unknown family is refused.
-func policyListenAddress(value string) error {
+func policyListenAddress(value, statsSocket string) error {
 	for _, addr := range strings.Split(value, ",") {
 		for _, kind := range []string{"stream+", "dgram+", "quic+"} {
 			if rest, ok := strings.CutPrefix(addr, kind); ok {
@@ -224,6 +226,9 @@ func policyListenAddress(value string) error {
 		case !strings.HasPrefix(addr, "/"):
 			continue
 		}
+		if filepath.Clean(addr) == statsSocket || filepath.Clean(addr) == "/run/haproxy/admin.sock" {
+			return vErr("HAProxy bind cannot reuse the administrative stats socket")
+		}
 		if !policyPathUnder(addr, "/run/haproxy/") {
 			return vErr("HAProxy unix bind socket must stay under /run/haproxy")
 		}
@@ -237,6 +242,8 @@ type Options struct {
 	GeoIPDir         string
 	MTLSDir          string
 	CertsDir         string
+	StatsSocket      string
+	StatsGroup       string
 }
 
 // policyFilePaths guards file-bearing directives in EVERY section. HAProxy
@@ -298,14 +305,14 @@ func policyFilePaths(section, sectionLine, token string, parts []string, rawLine
 						return vErr("HAProxy mTLS bind socket ownership and mode may be set only once")
 					}
 				}
-			} else if err := policyListenAddress(parts[1]); err != nil {
+			} else if err := policyListenAddress(parts[1], opts.StatsSocket); err != nil {
 				return err
 			}
 		}
 	case "peer", "server":
 		// The local peer's address is one HAProxy listens on.
 		if section == "peers" && len(parts) >= 3 {
-			if err := policyListenAddress(parts[2]); err != nil {
+			if err := policyListenAddress(parts[2], opts.StatsSocket); err != nil {
 				return err
 			}
 		}
@@ -404,6 +411,22 @@ func Validate(raw []byte) error {
 	return ValidateWithOptions(raw, Options{})
 }
 
+func allowedTune(parts []string) bool {
+	if len(parts) != 2 {
+		return false
+	}
+	switch parts[0] {
+	case "tune.idle-pool.shared":
+		return parts[1] == "on" || parts[1] == "off"
+	case "tune.lua.bool-sample-conversion":
+		return parts[1] == "normal"
+	case "tune.http.logurilen", "tune.bufsize", "tune.recv_enough", "tune.ssl.default-dh-param", "tune.ssl.cachesize", "tune.ssl.lifetime", "tune.stick-counters":
+		value, err := strconv.Atoi(parts[1])
+		return err == nil && value >= 0 && value <= 1_000_000
+	}
+	return false
+}
+
 // ValidateWithOptions checks whether HAProxy may load the rendered configuration
 // as root, permitting host-configured public list locations in opts.
 func ValidateWithOptions(raw []byte, opts Options) error {
@@ -419,7 +442,13 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		// HAProxy stops reading the line there.
 		return vErr("control characters are not allowed in HAProxy configuration")
 	}
-	inGlobal, inHTTPS, sawGlobal := false, false, false
+	inGlobal, inHTTPS, sawGlobal, sawStatsSocket := false, false, false, false
+	if opts.StatsSocket == "" {
+		opts.StatsSocket = "/run/haproxy/admin.sock"
+	}
+	if opts.StatsGroup == "" {
+		opts.StatsGroup = "hadmin"
+	}
 	section, sectionLine := "", ""
 	// The line may hold a secret; the section is enough to find it.
 	inSection := func(err error) error {
@@ -439,7 +468,7 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		parts, err := haproxyPolicyTokens(line)
+		parts, err := Tokens(line)
 		if err != nil {
 			return inSection(err)
 		}
@@ -505,7 +534,13 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		if !inGlobal {
 			continue
 		}
-		if !strings.HasPrefix(token, "tune.") && !policyAllowedGlobal[token] {
+		if strings.HasPrefix(token, "tune.") {
+			if !allowedTune(parts) {
+				return vErr("global directive %q or its value is not allowed", token)
+			}
+			continue
+		}
+		if !policyAllowedGlobal[token] {
 			return vErr("global directive '%s' is not allowed", token)
 		}
 		switch {
@@ -518,10 +553,15 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		case token == "chroot":
 			required["chroot"] = !seenPrivDrop["chroot"] && len(parts) == 2 && parts[1] == "/var/lib/haproxy"
 			seenPrivDrop["chroot"] = true
-		case token == "stats" && len(parts) >= 2 && strings.ToLower(parts[1]) == "socket":
-			if len(parts) < 3 || strings.ContainsAny(parts[2], ",@") || !normalizedPrefixPath(parts[2], "/run/haproxy/") {
-				return vErr("HAProxy stats socket must stay under /run/haproxy")
+		case token == "stats":
+			if len(parts) == 3 && parts[1] == "timeout" {
+				continue
 			}
+			if !slices.Equal(parts, []string{"stats", "socket", opts.StatsSocket, "mode", "660", "user", "root", "group", opts.StatsGroup, "level", "admin", "expose-fd", "listeners"}) ||
+				sawStatsSocket || !cleanTLSPath(opts.StatsSocket) || !normalizedPrefixPath(opts.StatsSocket, "/run/haproxy/") {
+				return vErr("HAProxy stats socket must stay under /run/haproxy and use the configured private administrative settings")
+			}
+			sawStatsSocket = true
 		case token == "lua-load":
 			if len(parts) != 2 || parts[1] != "/etc/haproxy/lua/auth-request.lua" {
 				return vErr("unapproved HAProxy Lua entry point")
@@ -610,7 +650,10 @@ func cleanConfiguredAbsPath(raw string) string {
 	return clean
 }
 
-func secretListPath(file string) bool {
+func secretListPath(file string, opts Options) bool {
+	if dir := cleanConfiguredAbsPath(opts.CertsDir); dir != "" && policyPathUnder(file, dir) {
+		return true
+	}
 	if file == "/etc/haproxy/easy-ha-proxy.env" ||
 		policyPathUnder(file, "/etc/haproxy/ca/", "/etc/haproxy/certs/", "/etc/haproxy/certs-available/", "/etc/easy-ha-proxy/") {
 		return true
@@ -623,15 +666,15 @@ func publicList(file string, opts Options) bool {
 	if file == "" || !strings.HasPrefix(file, "/") || strings.Contains(file, "\x00") || hasDotDotSegment(file) || filepath.Clean(file) != file {
 		return false
 	}
-	if secretListPath(file) {
+	if secretListPath(file, opts) {
 		return false
 	}
 	mtlsDir := cleanConfiguredAbsPath(opts.MTLSDir)
-	if mtlsDir == "" || secretListPath(mtlsDir) {
+	if mtlsDir == "" || secretListPath(mtlsDir, opts) {
 		mtlsDir = "/etc/haproxy/mtls"
 	}
 	geoipDir := cleanConfiguredAbsPath(opts.GeoIPDir)
-	if geoipDir == "" || secretListPath(geoipDir) {
+	if geoipDir == "" || secretListPath(geoipDir, opts) {
 		geoipDir = "/etc/haproxy/geoip"
 	}
 	switch file {
@@ -639,7 +682,7 @@ func publicList(file string, opts Options) bool {
 		return true
 	}
 	for _, allowed := range opts.AllowedListFiles {
-		if clean := cleanConfiguredAbsPath(allowed); clean != "" && !secretListPath(clean) && file == clean {
+		if clean := cleanConfiguredAbsPath(allowed); clean != "" && !secretListPath(clean, opts) && file == clean {
 			return true
 		}
 	}

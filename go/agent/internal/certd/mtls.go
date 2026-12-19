@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypolicy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 	"golang.org/x/sys/unix"
@@ -194,13 +195,13 @@ func (d *Daemon) liveClientTrustFiles() map[string]bool {
 func clientTrustFiles(raw []byte) map[string]bool {
 	inUse := map[string]bool{}
 	for line := range bytes.SplitSeq(raw, []byte("\n")) {
-		fields := bytes.Fields(line)
-		if len(fields) == 0 || !bytes.Equal(fields[0], []byte("bind")) {
+		fields, err := haproxypolicy.Tokens(strings.TrimSpace(string(line)))
+		if err != nil || len(fields) == 0 || !strings.EqualFold(fields[0], "bind") {
 			continue
 		}
 		for i := 2; i+1 < len(fields); i++ {
-			if bytes.Equal(fields[i], []byte("ca-file")) {
-				inUse[string(fields[i+1])] = true
+			if strings.EqualFold(fields[i], "ca-file") {
+				inUse[filepath.Clean(fields[i+1])] = true
 			}
 		}
 	}

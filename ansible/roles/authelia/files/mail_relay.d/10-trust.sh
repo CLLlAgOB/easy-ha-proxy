@@ -1,3 +1,4 @@
+#!/bin/sh
 # Sourced by the mail relay image at start, after it has applied the
 # POSTFIX_* variables.
 #

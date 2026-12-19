@@ -17,7 +17,7 @@ import (
 
 func isRegularMember(h *tar.Header) bool {
 	switch h.Typeflag {
-	case tar.TypeReg, tar.TypeRegA, tar.TypeCont, tar.TypeGNUSparse:
+	case tar.TypeReg, tar.TypeRegA, tar.TypeCont:
 		return true
 	}
 	return false
@@ -90,8 +90,11 @@ func eachMember(p string, visit func(h *tar.Header, pax map[string]string, body 
 			for k, v := range h.PAXRecords {
 				// A global record can change the paths and metadata GNU tar
 				// extracts without changing the Header returned by Go's reader.
+				if strings.HasPrefix(k, "GNU.sparse.") {
+					return backupErrorf("Sparse files are not allowed in backups")
+				}
 				switch k {
-				case "path", "linkpath", "uid", "gid", "size", "GNU.sparse.name":
+				case "path", "linkpath", "uid", "gid", "size":
 					return backupErrorf("Unsafe global PAX field: %s", k)
 				}
 				global[k] = v
@@ -103,6 +106,9 @@ func eachMember(p string, visit func(h *tar.Header, pax map[string]string, body 
 			pax[k] = v
 		}
 		for k, v := range h.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse.") {
+				return backupErrorf("Sparse files are not allowed in backups")
+			}
 			pax[k] = v
 		}
 		if err := visit(h, pax, reader); err != nil {
@@ -132,10 +138,10 @@ func validateArchiveMembers(p, label string, maxMembers, maxBytes int64, policy 
 		if h.Size < 0 {
 			return backupErrorf("Invalid %s archive member size: %s", label, name)
 		}
-		expanded += h.Size
-		if expanded > maxBytes {
+		if h.Size > maxBytes-expanded {
 			return backupErrorf("%s archive exceeds the expanded-size limit (%d bytes).", label, maxBytes)
 		}
+		expanded += h.Size
 		return policy(h, name, pax)
 	})
 	if err != nil {

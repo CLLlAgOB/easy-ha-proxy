@@ -120,6 +120,13 @@ func main() {
 		os.Exit(cli.RunPrepareLegacyCLI(args, os.Stdout, os.Stderr))
 	case "apply":
 		os.Exit(apply.Run(args, os.Stdout, os.Stderr))
+	case "authelia-db-worker":
+		if len(args) != 2 {
+			log.Fatal("Authelia database worker requires source and destination")
+		}
+		if err := tools.CopyAutheliaDBWorker(args[0], args[1]); err != nil {
+			log.Fatal(err)
+		}
 	case "probe-host":
 		text, _ := pyyaml.JSONDumps(metricsd.ProbeHost(), false, false)
 		fmt.Println(text)

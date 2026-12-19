@@ -544,7 +544,7 @@ func (service *Service) aclIDFor(filePath string) (string, error) {
 		if len(parts) < 2 {
 			continue
 		}
-		if strings.Trim(parts[1], "()") == filePath {
+		if strings.Trim(parts[1], "()") == filePath && validation.IsDigits(parts[0]) {
 			return "#" + parts[0], nil
 		}
 	}
@@ -663,6 +663,11 @@ func whitelistOutcome(done, cidr, runtime, reload string) (string, int) {
 }
 
 func (service *Service) aclRuntime(filePath, verb, cidr string) (string, error) {
+	canonical, _, valid := ParseCIDR(cidr)
+	if !valid || (verb != "add" && verb != "del") {
+		return "", fmt.Errorf("invalid runtime ACL change")
+	}
+	cidr = canonical
 	id, err := service.aclIDFor(filePath)
 	if err != nil {
 		return "", err

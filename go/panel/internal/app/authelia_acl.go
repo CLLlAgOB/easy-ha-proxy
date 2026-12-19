@@ -607,6 +607,12 @@ func (c *Ctx) convertFormToBackendRules(original []any) ([]any, []*pycompat.Map,
 			errs = append(errs, fmt.Sprintf("Rule #%d: the 'Domain(s)' field is empty.", idx+1))
 			continue
 		}
+		switch policy {
+		case "one_factor", "two_factor", "bypass", "deny":
+		default:
+			errs = append(errs, c.translateNumber("Rule #{number}: invalid access policy.", idx+1))
+			continue
+		}
 		rule := pyyaml.NewMap()
 		doms := splitTrim(domainsRaw, ",")
 		if len(doms) == 1 {
@@ -820,6 +826,7 @@ func (a *App) registerAutheliaACL() {
 				return err
 			}
 			ok, msg := a.Deps.SaveRulesFromYAML(dumped, rulesRevision(original))
+			c.RecordRequest("authelia_acl.update", AuditEntry{ObjectType: "authelia_acl", Result: recordResult(ok)})
 			cat := "danger"
 			if ok {
 				cat = "success"

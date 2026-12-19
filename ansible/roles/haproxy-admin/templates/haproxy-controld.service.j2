@@ -10,6 +10,7 @@ Type=simple
 EnvironmentFile={{ haproxy_admin_env_file }}
 Environment="EASY_HA_PROXY_REBOOT_MARKER={{ maintenance_reboot_marker_path | default('/run/easy-ha-proxy/easy-ha-proxy-web-reboot.json') }}"
 Environment="HAPROXY_ADMIN_ALLOWLIST_PATH={{ admin_ips_file | default('/etc/haproxy/admin.allow') }}"
+Environment="HAPROXY_STATS_SOCKET_GROUP={{ haproxy_socket_group | default('hadmin', true) }}"
 Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls') }}"
 # Can be overridden through .env:
 # SOCKET_PATH=/run/haproxy/admin.sock

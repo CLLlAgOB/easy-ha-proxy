@@ -71,7 +71,7 @@ jobs:
               if [ -n "${body}" ]; then
                 printf '%s\n\n' "${body}"
               fi
-              printf "Signed tag \`%s\` on commit \`%s\`.\n" "${tag}" "${commit::12}"
+              printf "Tag \`%s\` on commit \`%s\`.\n" "${tag}" "${commit::12}"
             } > notes.md
             flags=(--verify-tag --title "easy-ha-proxy ${version}" --notes-file notes.md)
             if [[ "${tag}" == *-* ]]; then

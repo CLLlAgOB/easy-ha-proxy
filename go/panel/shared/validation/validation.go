@@ -100,7 +100,7 @@ func ValidateDomain(value any, label string, allowWildcard bool) (string, error)
 // pyIPAddress is ipaddress.ip_address(text).
 func PyIPAddress(text string) (netip.Addr, bool) {
 	a, err := netip.ParseAddr(text)
-	if err != nil {
+	if err != nil || strings.Contains(text, "%") {
 		return netip.Addr{}, false
 	}
 	if a.Is4() && strings.Contains(text, ":") {

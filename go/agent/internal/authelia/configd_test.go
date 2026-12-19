@@ -145,3 +145,15 @@ func TestProtectedDomainsRejectMatchingBypassRules(t *testing.T) {
 		}
 	}
 }
+
+func TestBypassRequiresNonemptyDomainScope(t *testing.T) {
+	c, _ := newTestConfigd(t)
+	for _, domain := range []any{nil, " ", []any{}} {
+		rule := pyyaml.NewMap()
+		rule.Set("policy", "bypass")
+		rule.Set("domain", domain)
+		if err := c.rejectUnprotectedControlPlane([]any{rule}); err == nil {
+			t.Fatal("accepted a bypass without a domain scope")
+		}
+	}
+}

@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // AptCache is the apt module's update_cache with cache_valid_time: refresh
@@ -166,22 +170,45 @@ type GetURL struct {
 
 func (g *GetURL) Describe() string { return "download " + g.Dest }
 
+const maxDownloadBytes = 512 << 20
+
+func (g *GetURL) validate() error {
+	u, err := url.Parse(g.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return fmt.Errorf("download URL must use HTTPS and have no embedded credentials")
+	}
+	hash, err := hex.DecodeString(g.SHA256)
+	if err != nil || len(hash) != sha256.Size {
+		return fmt.Errorf("download requires a SHA-256 checksum")
+	}
+	return nil
+}
+
 func (g *GetURL) Check(sys *System) (Change, error) {
-	raw, err := os.ReadFile(sys.Path(g.Dest))
+	if err := g.validate(); err != nil {
+		return Change{}, err
+	}
+	f, err := hostfile.OpenRegular(sys.Path(g.Dest))
 	if errors.Is(err, os.ErrNotExist) {
 		return Change{Needed: true, Summary: "download " + g.URL}, nil
 	}
 	if err != nil {
 		return Change{}, err
 	}
-	sum := sha256.Sum256(raw)
-	// Without a checksum an existing file is kept, as get_url (force: no) does.
-	if g.SHA256 != "" && hex.EncodeToString(sum[:]) != strings.ToLower(g.SHA256) {
-		return Change{Needed: true, Summary: "checksum differs, download " + g.URL}, nil
-	}
-	fi, err := os.Lstat(sys.Path(g.Dest))
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		return Change{}, err
+	}
+	if g.SHA256 != "" {
+		sum := sha256.New()
+		n, err := io.Copy(sum, io.LimitReader(f, maxDownloadBytes+1))
+		if err != nil {
+			return Change{}, err
+		}
+		if n > maxDownloadBytes || !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), g.SHA256) {
+			return Change{Needed: true, Summary: "checksum differs, download " + g.URL}, nil
+		}
 	}
 	notes, err := attrNotes(sys, fi, g.Owner, g.Group, g.Mode)
 	if err != nil {
@@ -191,9 +218,25 @@ func (g *GetURL) Check(sys *System) (Change, error) {
 }
 
 func (g *GetURL) Apply(sys *System, _ Change) error {
-	client := g.Client
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+	if err := g.validate(); err != nil {
+		return err
+	}
+	client := http.Client{Timeout: 60 * time.Second}
+	if g.Client != nil {
+		client = *g.Client
+	}
+	redirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || req.URL.User != nil {
+			return fmt.Errorf("download redirect must use HTTPS and have no embedded credentials")
+		}
+		if redirect != nil {
+			return redirect(req, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("too many download redirects")
+		}
+		return nil
 	}
 	resp, err := client.Get(g.URL)
 	if err != nil {
@@ -201,21 +244,35 @@ func (g *GetURL) Apply(sys *System, _ Change) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: %s", g.URL, resp.Status)
+		return fmt.Errorf("download %s: HTTP %d", g.URL, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256(raw)
-	if got := hex.EncodeToString(sum[:]); g.SHA256 != "" && got != strings.ToLower(g.SHA256) {
-		return fmt.Errorf("download %s: sha256 %s, want %s", g.URL, got, g.SHA256)
+	if resp.ContentLength > maxDownloadBytes {
+		return fmt.Errorf("download exceeds the allowed size")
 	}
 	uid, gid, err := sys.ids(g.Owner, g.Group)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(sys.Path(g.Dest), raw, uid, gid, g.Mode)
+	dest := sys.Path(g.Dest)
+	dir, err := hostfile.OpenDirectory(filepath.Dir(dest), 0)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return hostfile.WriteAtomicWith(dir, filepath.Base(dest), g.Mode, uid, gid, func(w io.Writer) error {
+		sum := sha256.New()
+		n, err := io.Copy(io.MultiWriter(w, sum), io.LimitReader(resp.Body, maxDownloadBytes+1))
+		if err != nil {
+			return err
+		}
+		if n > maxDownloadBytes {
+			return fmt.Errorf("download exceeds the allowed size")
+		}
+		if got := hex.EncodeToString(sum.Sum(nil)); g.SHA256 != "" && !strings.EqualFold(got, g.SHA256) {
+			return fmt.Errorf("download %s: sha256 %s, want %s", g.URL, got, g.SHA256)
+		}
+		return nil
+	})
 }
 
 // Group is the group module with state=present, with its gid when GID is

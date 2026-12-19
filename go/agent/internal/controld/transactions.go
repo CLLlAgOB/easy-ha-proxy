@@ -107,6 +107,8 @@ func (d *Daemon) policyOptions() haproxypolicy.Options {
 		GeoIPDir:         d.Opts.GeoIPDirectory,
 		MTLSDir:          d.Opts.MTLSDir,
 		CertsDir:         d.Opts.CertsHAPDir,
+		StatsSocket:      d.Opts.HAProxyAdminSocket,
+		StatsGroup:       d.Opts.StatsSocketGroup,
 	}
 }
 
@@ -1201,7 +1203,7 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 	}
 	for _, name := range sortedKeys(sources) {
 		p := filepath.Join(staging, name)
-		if err := os.WriteFile(p, sources[name], 0o666); err != nil {
+		if err := os.WriteFile(p, sources[name], 0o640); err != nil {
 			return fail(err)
 		}
 		if err := os.Chmod(p, 0o640); err != nil {
@@ -1220,7 +1222,7 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 		"cfg_sha256": pyx.StrOr(state["candidate_sha256"])}
 	metaRaw, _ := pyx.Encode(meta)
 	metaPath := filepath.Join(staging, configHistoryMeta)
-	if err := os.WriteFile(metaPath, pyHumanJSON(metaRaw), 0o666); err != nil {
+	if err := os.WriteFile(metaPath, pyHumanJSON(metaRaw), 0o640); err != nil {
 		return fail(err)
 	}
 	if err := os.Chmod(metaPath, 0o640); err != nil {

@@ -18,11 +18,17 @@ func lockSets() func() {
 		"/run/easy-ha-proxy-ipsets.lock",
 		filepath.Join(os.TempDir(), "easy-ha-proxy-ipsets.lock"),
 	} {
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
-		if err == nil {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+		if err != nil {
+			continue
+		}
+		var st syscall.Stat_t
+		if syscall.Fstat(int(f.Fd()), &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFREG &&
+			int(st.Uid) == os.Geteuid() && st.Mode&0o077 == 0 {
 			file = f
 			break
 		}
+		_ = f.Close()
 	}
 	locked := false
 	if file != nil {

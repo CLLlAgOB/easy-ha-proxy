@@ -34,8 +34,13 @@ func Lines(text string) []string {
 
 // Toggle removes existing matches, or adds the CIDR when policy allows it.
 func Toggle(lines []string, cidr string, addable bool) ([]string, Reply) {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return lines, Reply{Error: "invalid network prefix"}
+	}
+	cidr = prefix.Masked().String()
 	bare := cidr
-	if prefix, err := netip.ParsePrefix(cidr); err == nil && prefix.Bits() == prefix.Addr().BitLen() {
+	if prefix.Bits() == prefix.Addr().BitLen() {
 		bare = prefix.Addr().String()
 	}
 	kept, removed := remove(lines, bare, cidr)

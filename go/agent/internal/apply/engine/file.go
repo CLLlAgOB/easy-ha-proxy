@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
+	"golang.org/x/sys/unix"
 )
 
 // File is the template and copy modules: a regular file with this content,
@@ -188,17 +189,46 @@ func refuseSymlink(path string) error {
 	return nil
 }
 
+func openAttrFile(path string, flags int) (*os.File, error) {
+	dir, err := hostfile.OpenDirectory(filepath.Dir(path), 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	fd, err := unix.Openat(int(dir.Fd()), filepath.Base(path), flags|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, &os.PathError{Op: "open without symlink", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		f.Close()
+		return nil, fmt.Errorf("not a regular file or directory: %s", path)
+	}
+	return f, nil
+}
+
 func setAttrs(path string, uid, gid int, mode os.FileMode) error {
-	if err := refuseSymlink(path); err != nil {
+	f, err := openAttrFile(path, unix.O_RDONLY)
+	if err != nil {
 		return err
 	}
+	defer f.Close()
+	return setFileAttrs(f, uid, gid, mode)
+}
+
+func setFileAttrs(f *os.File, uid, gid int, mode os.FileMode) error {
 	if uid >= 0 || gid >= 0 {
-		if err := os.Lchown(path, uid, gid); err != nil {
+		if err := f.Chown(uid, gid); err != nil {
 			return err
 		}
 	}
 	if mode != 0 {
-		return os.Chmod(path, mode)
+		return f.Chmod(mode)
 	}
 	return nil
 }
@@ -349,18 +379,14 @@ func (t *Touch) Check(sys *System) (Change, error) {
 }
 
 func (t *Touch) Apply(sys *System, _ Change) error {
-	path := sys.Path(t.Path)
-	if err := refuseSymlink(path); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	f.Close()
 	uid, gid, err := sys.ids(t.Owner, t.Group)
 	if err != nil {
 		return err
 	}
-	return setAttrs(path, uid, gid, t.Mode)
+	f, err := openAttrFile(sys.Path(t.Path), unix.O_WRONLY|unix.O_CREAT)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return setFileAttrs(f, uid, gid, t.Mode)
 }

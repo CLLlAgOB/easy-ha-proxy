@@ -16,13 +16,13 @@ func TestPolicyTokensFollowHAProxy(t *testing.T) {
 		`a "it's" 'a "b"' ""`: {"a", "it's", `a "b"`, ""},
 		`a \" \' "\""`:        {"a", `"`, "'", `"`},
 	} {
-		got, err := haproxyPolicyTokens(line)
+		got, err := Tokens(line)
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %q, %v; want %q", line, got, err, want)
 		}
 	}
 	for _, line := range []string{`a "$b"`, `a "x${b}"`, `a "^b$"`, `a "b`, `a 'b`, `a \xzz`, `a \x2`, `a \x00`, `a \`} {
-		if got, err := haproxyPolicyTokens(line); err == nil {
+		if got, err := Tokens(line); err == nil {
 			t.Errorf("accepted %s as %q", line, got)
 		}
 	}

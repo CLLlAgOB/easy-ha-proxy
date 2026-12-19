@@ -686,3 +686,10 @@ func TestPayloadACLSkipsUnknownAccountAndPreservesInstallerFiles(t *testing.T) {
 		t.Fatalf("keepEnv=%v dropData=%v", lexists(keepEnv), lexists(dropData))
 	}
 }
+
+func TestSparseArchiveMembersAreRejected(t *testing.T) {
+	h := &tar.Header{Name: "database.sqlite3", Typeflag: tar.TypeGNUSparse}
+	if err := validateBundleMember(h); err == nil {
+		t.Fatal("accepted a sparse archive member")
+	}
+}

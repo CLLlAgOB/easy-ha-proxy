@@ -44,7 +44,7 @@ type Options struct {
 	MaxArchiveBytes, MaxArchiveFiles, MaxArchiveExpandedBytes                int64
 	MaxCompressionRatio                                                      int64
 	Interval                                                                 int
-	ControlSocket, SystemctlCmd, HAProxyBin, StateDumpCmd                    string
+	ControlSocket, SystemctlCmd, HAProxyBin, StateDumpCmd, StatsSocketGroup  string
 	BanRestartGraceSeconds, AuthIpsetTTL                                     int
 	ProcNetUDP                                                               []string
 }
@@ -115,6 +115,7 @@ func OptionsFromEnv() Options {
 	}
 	return Options{
 		HAProxyAdminSocket:                env("SOCKET_PATH", "/run/haproxy/admin.sock"),
+		StatsSocketGroup:                  env("HAPROXY_STATS_SOCKET_GROUP", "hadmin"),
 		BanTable:                          env("HAPADM_BAN_TABLE", "tbl_ban"),
 		IpsetName:                         env("HAPADM_IPSET_NAME", "haproxy_ban"),
 		PageIpset:                         env("HAPADM_BAN_PAGE_IPSET", "haproxy_ban_page"),
@@ -221,19 +222,20 @@ var (
 
 // Daemon holds the module-level state.
 type Daemon struct {
-	Opts      Options
-	guarded   sync.Mutex // _GUARDED_APPLY_LOCK
-	geoipOp   sync.Mutex // _GEOIP_OPERATION_LOCK
-	logScans  chan struct{}
-	ttlMu     sync.Mutex
-	ttlValue  int
-	ttlAt     float64
-	ttlSet    bool
-	logsMu    sync.Mutex
-	logsCache map[string]logsCacheEntry
-	logsOrder []string
-	failover  *udpFailover
-	alerts    alertSink
+	Opts          Options
+	guarded       sync.Mutex // _GUARDED_APPLY_LOCK
+	geoipOp       sync.Mutex // _GEOIP_OPERATION_LOCK
+	logScans      chan struct{}
+	heavyRequests chan struct{}
+	ttlMu         sync.Mutex
+	ttlValue      int
+	ttlAt         float64
+	ttlSet        bool
+	logsMu        sync.Mutex
+	logsCache     map[string]logsCacheEntry
+	logsOrder     []string
+	failover      *udpFailover
+	alerts        alertSink
 	// The ban-exemption marker of haproxy.cfg, read again only when the file
 	// changes (bansLoop is its one reader).
 	exemptCfgSig string

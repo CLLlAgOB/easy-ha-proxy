@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,7 +88,12 @@ func decodeSources(sources any) map[string]string {
 	return out
 }
 
+var configVersionID = regexp.MustCompile("^\\d{8}T\\d{12}Z\\.[a-f0-9]{12}$")
+
 func (deps *Deps) versionSources(id string) (*pycompat.Map, map[string]string, error) {
+	if !configVersionID.MatchString(id) {
+		return nil, nil, fmt.Errorf("invalid configuration version ID")
+	}
 	res, err := deps.historyRequest("config-version " + id)
 	if err != nil {
 		return nil, nil, err
@@ -490,14 +496,6 @@ func historyUnavailablePayload(err error) *pycompat.Map {
 	return pycompat.NewMap("ok", false, "unavailable", true, "error", err.Error())
 }
 
-func (c *Ctx) clientIP() string {
-	forwarded := strings.Split(c.R.Header.Get("X-Forwarded-For"), ",")
-	if ip := strings.TrimSpace(forwarded[0]); ip != "" {
-		return ip
-	}
-	return remoteHost(c.R.RemoteAddr)
-}
-
 func (a *App) registerConfigHistoryRoutes() {
 	a.Handle("routes.api_config_versions", func(c *Ctx) error {
 		if !c.Superadmin() {
@@ -544,7 +542,7 @@ func (a *App) registerConfigHistoryRoutes() {
 		if id == "" {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "version is required"))
 		}
-		result, err := a.Deps.historyRestore(c.op(), id, c.clientIP())
+		result, err := a.Deps.historyRestore(c.op(), id, c.trustedClientIP())
 		if err != nil {
 			c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Result: auditResultFailure, Detail: err.Error()})
 			var re *RestoreError

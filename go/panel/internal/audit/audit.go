@@ -33,7 +33,7 @@ const (
 	auditMaxRows       = 200000
 )
 
-var auditSensitiveKey = regexp.MustCompile(`(?i)pass|secret|token|credential|private|passphrase|cookie|authorization|session|salt|hash|_key$|^key$|apikey|api_key`)
+var auditSensitiveKey = regexp.MustCompile(`(?i)pass|secret|token|credential|private|passphrase|cookie|authorization|session|salt|hash|_key$|^key$|apikey|api_key|webhook|dsn|(?:^|_)pem$`)
 
 var auditSchema = []string{
 	"CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",

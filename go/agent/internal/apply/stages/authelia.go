@@ -584,9 +584,15 @@ func autheliaDBBackup(b *Builder) []engine.Step {
 				keep, _ := strconv.Atoi(b.S("{{ authelia_db_backup_keep | string }}"))
 				return &engine.Func{Desc: "copy " + source + " to " + dir,
 					CheckFn: func(sys *engine.System) (engine.Change, error) {
-						fi, err := os.Stat(sys.Path(source))
-						if err != nil || !fi.Mode().IsRegular() {
+						fi, err := os.Lstat(sys.Path(source))
+						if os.IsNotExist(err) {
 							return engine.Change{Summary: "no database at " + source + "; nothing to copy"}, nil
+						}
+						if err != nil {
+							return engine.Change{}, err
+						}
+						if !fi.Mode().IsRegular() {
+							return engine.Change{}, fmt.Errorf("Authelia database is not a regular file: %s", source)
 						}
 						return engine.Change{Needed: true, Summary: "copy the database"}, nil
 					},

@@ -44,9 +44,8 @@ func OpenDirectory(path string, createMode uint32) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-// ReadRegular reads only a regular file at path, with a hard limit even if
-// its writer grows the file concurrently.
-func ReadRegular(path string, maxBytes int64) ([]byte, error) {
+// OpenRegular pins a regular file without following symlinks or blocking on a FIFO.
+func OpenRegular(path string) (*os.File, error) {
 	dir, err := OpenDirectory(filepath.Dir(path), 0)
 	if err != nil {
 		return nil, err
@@ -57,13 +56,29 @@ func ReadRegular(path string, maxBytes int64) ([]byte, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
+	return f, nil
+}
+
+// ReadRegular reads only a regular file at path, with a hard limit even if
+// its writer grows the file concurrently.
+func ReadRegular(path string, maxBytes int64) ([]byte, error) {
+	f, err := OpenRegular(path)
+	if err != nil {
+		return nil, err
+	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("not a regular file: %s", path)
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("file exceeds %d bytes: %s", maxBytes, path)
@@ -99,6 +114,14 @@ func WriteAtomicAt(dir *os.File, name string, data []byte, mode os.FileMode) err
 
 // WriteAtomicOwnedAt sets ownership on the new inode before publishing it.
 func WriteAtomicOwnedAt(dir *os.File, name string, data []byte, mode os.FileMode, uid, gid int) error {
+	return WriteAtomicWith(dir, name, mode, uid, gid, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteAtomicWith publishes the file only after write succeeds and data is synchronized.
+func WriteAtomicWith(dir *os.File, name string, mode os.FileMode, uid, gid int, write func(io.Writer) error) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
 		return fmt.Errorf("invalid file name %q", name)
 	}
@@ -116,7 +139,7 @@ func WriteAtomicOwnedAt(dir *os.File, name string, data []byte, mode os.FileMode
 		}
 	}()
 	defer f.Close()
-	if _, err := f.Write(data); err != nil {
+	if err := write(f); err != nil {
 		return err
 	}
 	if uid >= 0 || gid >= 0 {

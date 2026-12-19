@@ -477,7 +477,6 @@ impl Engine {
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
         let target = dir.join(format!("ban-policy-u02-{now}.json"));
-        let temporary = target.with_extension("tmp");
         let mut entries = Map::new();
         let mut keys: Vec<&String> = rows.keys().collect();
         keys.sort();
@@ -491,15 +490,8 @@ impl Engine {
             entries.insert(k.clone(), Value::Object(f));
         }
         let payload = json!({"entries": entries, "ts": now});
-        std::fs::write(&temporary, crate::secdb::python_json(&payload))
+        write_ban_snapshot(&target, crate::secdb::python_json(&payload).as_bytes())
             .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&temporary, &target).map_err(|e| e.to_string())?;
         if let Ok(read) = std::fs::read_dir(&dir) {
             let mut old: Vec<std::path::PathBuf> = read
                 .filter_map(Result::ok)
@@ -1072,8 +1064,9 @@ impl Engine {
                 &request.path,
                 handled,
                 Some(format!(
-                    "{ip}|{EVENT_QUERY_INJECTION}|{}",
-                    request.query_flag
+                    "{ip}|{EVENT_QUERY_INJECTION}|{}|{}",
+                    request.query_flag,
+                    u8::from(handled)
                 )),
             )?;
             check_multi_category(sink, ip, activity, observed_at, now)?;
@@ -1366,6 +1359,35 @@ fn check_recurring(
         None,
     )?;
     Ok(())
+}
+
+fn write_ban_snapshot(target: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::ffi::{CStr, CString, OsStr};
+    use std::io::{Error, Write};
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let pattern = target.with_file_name(".ban-snapshot-XXXXXX");
+    let mut name = CString::new(pattern.as_os_str().as_bytes())?.into_bytes_with_nul();
+    // mkostemp creates a unique temporary file with permissions 0600.
+    let fd = unsafe { libc::mkostemp(name.as_mut_ptr().cast(), libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // The returned descriptor and the NUL-terminated name are owned here.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let path = std::path::Path::new(OsStr::from_bytes(
+        unsafe { CStr::from_ptr(name.as_ptr().cast()) }.to_bytes(),
+    ));
+    let result = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        std::fs::rename(path, target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

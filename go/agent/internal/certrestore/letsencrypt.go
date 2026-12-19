@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
+	"golang.org/x/sys/unix"
 )
 
 const DefaultDNSCredentialsDir = "/etc/easy-ha-proxy/dns-providers"
@@ -164,6 +169,38 @@ func safeCredentialPath(dir, value string) bool {
 	// The host may install its profile after restoring the certificates.
 	fi, err := os.Lstat(value)
 	return errors.Is(err, os.ErrNotExist) || err == nil && fi.Mode().IsRegular()
+}
+
+// WriteHAProxyPEM replaces a regular PEM atomically. The directory is pinned
+// and the old target is never opened for writing or followed through a link.
+func WriteHAProxyPEM(directory, name string, data []byte, dirMode uint32) error {
+	if filepath.Base(name) != name || filepath.Ext(name) != ".pem" || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("invalid HAProxy PEM filename")
+	}
+	dir, err := hostfile.OpenDirectory(directory, dirMode)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if !errors.Is(err, unix.ENOENT) {
+			return err
+		}
+	} else if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("certificate destination is not a regular file: %s", name)
+	}
+	uid, gid := -1, -1
+	if os.Geteuid() == 0 {
+		uid = 0
+		if group, err := user.LookupGroup("haproxy"); err == nil {
+			gid, err = strconv.Atoi(group.Gid)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return hostfile.WriteAtomicOwnedAt(dir, name, data, 0o640, uid, gid)
 }
 
 func WriteLEFile(rootDir string, rel []string, data []byte) error {

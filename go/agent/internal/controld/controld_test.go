@@ -15,7 +15,7 @@ const goodConfig = `global
     user haproxy
     group haproxy
     chroot /var/lib/haproxy
-    stats socket /run/haproxy/admin.sock mode 660
+    stats socket /run/haproxy/admin.sock mode 660 user root group hadmin level admin expose-fd listeners
     .if version_atleast(3.1)
         tune.lua.bool-sample-conversion normal
     .endif
@@ -31,7 +31,7 @@ func TestConfigPolicy(t *testing.T) {
 	cases := map[string]string{
 		strings.Replace(goodConfig, "user haproxy", "user root", 1):                "required HAProxy privilege-drop directives are missing",
 		strings.Replace(goodConfig, "    chroot", "    setenv X 1\n    chroot", 1): "HAProxy directive 'setenv' is not allowed",
-		strings.Replace(goodConfig, "/run/haproxy/admin.sock", "/tmp/a.sock", 1):   "HAProxy stats socket must stay under /run/haproxy",
+		strings.Replace(goodConfig, "/run/haproxy/admin.sock", "/tmp/a.sock", 1):   "HAProxy stats socket must stay under /run/haproxy and use the configured private administrative settings",
 		strings.Replace(goodConfig, "    .endif\n", "", 1):                         "HAProxy compatibility block must stay inside global",
 		strings.Replace(goodConfig, "    .endif\n", "    .else\n", 1):              "invalid HAProxy compatibility block ending",
 		goodConfig + "global\n": "multiple global sections are not allowed",
@@ -333,5 +333,18 @@ func TestTransactionStateRoundTrip(t *testing.T) {
 	status := d.sanitizedStatus(loaded)
 	if status["pending"] != true || status["ok"] != true || status["remaining_seconds"] != 0 {
 		t.Fatalf("status: %v", status)
+	}
+}
+
+func TestConfigPolicyKeepsStatsSocketPrivate(t *testing.T) {
+	for _, cfg := range []string{
+		strings.Replace(goodConfig, "mode 660", "mode 666", 1),
+		strings.Replace(goodConfig, "group hadmin", "group users", 1),
+		strings.Replace(goodConfig, "level admin", "level user", 1),
+		strings.Replace(goodConfig, "expose-fd listeners", "expose-fd listeners mode 666", 1),
+	} {
+		if err := enforceConfigPolicy([]byte(cfg)); err == nil {
+			t.Error("accepted a noncanonical stats socket declaration")
+		}
 	}
 }

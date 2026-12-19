@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -221,7 +222,7 @@ func (l *LineInFile) Check(sys *System) (Change, error) {
 	if err := refuseSymlink(sys.Path(l.Path)); err != nil {
 		return Change{}, err
 	}
-	raw, err := os.ReadFile(sys.Path(l.Path))
+	raw, err := hostfile.ReadRegular(sys.Path(l.Path), 16<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return Change{}, fmt.Errorf("destination %s does not exist", l.Path)
 	}
@@ -270,10 +271,21 @@ func (l *LineInFile) Apply(sys *System, _ Change) error {
 		return err
 	}
 	if l.write {
-		fi, err := os.Stat(sys.Path(l.Path))
+		p := sys.Path(l.Path)
+		f, err := hostfile.OpenRegular(p)
 		if err != nil {
 			return err
 		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		dir, err := hostfile.OpenDirectory(filepath.Dir(p), 0)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
 		// Like atomic_move, the new file keeps what it is not told to change.
 		curUID, curGID := fileIDs(fi)
 		if uid < 0 {
@@ -286,7 +298,7 @@ func (l *LineInFile) Apply(sys *System, _ Change) error {
 		if mode == 0 {
 			mode = fi.Mode().Perm()
 		}
-		return writeAtomic(sys.Path(l.Path), l.content, uid, gid, mode)
+		return hostfile.WriteAtomicOwnedAt(dir, filepath.Base(p), l.content, mode, uid, gid)
 	}
 	return setAttrs(sys.Path(l.Path), uid, gid, l.Mode)
 }

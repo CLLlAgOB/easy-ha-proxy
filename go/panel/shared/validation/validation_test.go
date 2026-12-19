@@ -64,3 +64,12 @@ func TestSiteAndDefaultValidationCoverRenderedValues(t *testing.T) {
 		}
 	}
 }
+
+func TestLiteralIPsDoNotAcceptInterfaceScopes(t *testing.T) {
+	if _, ok := PyIPAddress("fe80::1%eth0"); ok {
+		t.Error("accepted a scoped address as a literal IP")
+	}
+	if _, ok := PyIPAddress("2001:db8::1"); !ok {
+		t.Error("refused an unscoped IPv6 address")
+	}
+}

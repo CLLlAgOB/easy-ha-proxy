@@ -969,15 +969,15 @@ func (d *Daemon) logsAttackers() (map[string]any, error) {
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return nil, err
 	}
-	r := bufio.NewReaderSize(f, 1<<20)
-	if start > 0 {
-		if _, err := r.ReadBytes('\n'); err != nil && err != io.EOF {
-			return nil, err
-		}
-	}
+	r := bufio.NewReaderSize(io.LimitReader(f, size-start), 64*1024)
+	skip := start > 0
 	for {
-		raw, err := r.ReadBytes('\n')
-		if len(raw) > 0 {
+		raw, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			skip = true
+			continue
+		}
+		if len(raw) != 0 && !skip {
 			ln := decodeReplace(raw)
 			total++
 			code := ""
@@ -1010,6 +1010,7 @@ func (d *Daemon) logsAttackers() (map[string]any, error) {
 				}
 			}
 		}
+		skip = false
 		if err == io.EOF {
 			break
 		}

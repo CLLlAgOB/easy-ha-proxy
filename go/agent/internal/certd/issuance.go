@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/netpolicy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
@@ -124,34 +126,22 @@ func (d *Daemon) activateServerPEM(destination string, data []byte, overridePin,
 				stem(destination), pyRepr(held))
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return false, nil, "", "", err
+	dir, name := filepath.Split(destination)
+	previous, prevErr := hostfile.ReadRegular(destination, max(d.Opts.MaxRequestBytes, 16<<20))
+	if prevErr != nil && !os.IsNotExist(prevErr) {
+		return false, nil, "", "", prevErr
 	}
-	previous, prevErr := os.ReadFile(destination)
-	tmp, err := os.CreateTemp(filepath.Dir(destination), ".cert-")
-	if err != nil {
-		return false, nil, "", "", err
-	}
-	temporary := tmp.Name()
-	defer os.Remove(temporary)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return false, nil, "", "", err
-	}
-	_ = tmp.Close()
-	if err := setCertPermissions(temporary); err != nil {
-		return false, nil, "", "", err
-	}
-	if err := os.Rename(temporary, destination); err != nil {
+	if err := certrestore.WriteHAProxyPEM(dir, name, data, 0o755); err != nil {
 		return false, nil, "", "", err
 	}
 	rc, stdout, stderr := d.reloadHAProxy()
 	if !rcOK(rc) {
 		if prevErr != nil {
-			_ = os.Remove(destination)
-		} else {
-			_ = os.WriteFile(destination, previous, 0o640)
-			_ = setCertPermissions(destination)
+			if err := os.Remove(destination); err != nil {
+				return false, rc, stdout, stderr, err
+			}
+		} else if err := certrestore.WriteHAProxyPEM(dir, name, previous, 0); err != nil {
+			return false, rc, stdout, stderr, err
 		}
 		return false, rc, stdout, stderr, nil
 	}

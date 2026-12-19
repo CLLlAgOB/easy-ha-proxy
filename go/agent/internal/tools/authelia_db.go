@@ -5,15 +5,22 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"modernc.org/sqlite"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // Authelia's SQLite database is copied before a different Authelia image runs
@@ -47,8 +54,13 @@ func readOnlyURI(path string) string {
 // or "" when there is no database to copy. An error means no verified copy
 // exists and the caller must not let the new image start.
 func CopyAutheliaDB(source, directory, label string, keep int) (string, error) {
-	if fi, err := os.Stat(source); err != nil || !fi.Mode().IsRegular() {
+	if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
 		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if err := checkSQLiteFiles(source); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return "", err
@@ -72,7 +84,7 @@ func CopyAutheliaDB(source, directory, label string, keep int) (string, error) {
 		return "", err
 	}
 	f.Close()
-	if err := copyThenVerify(source, partial); err != nil {
+	if err := copyAsAuthelia(source, partial); err != nil {
 		os.Remove(partial)
 		return "", err
 	}
@@ -93,7 +105,78 @@ func CopyAutheliaDB(source, directory, label string, keep int) (string, error) {
 	return target, nil
 }
 
-func copyThenVerify(source, partial string) error {
+func checkSQLiteFiles(source string) error {
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		path := source + suffix
+		info, err := os.Lstat(path)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("SQLite input is not a regular file: %s", path)
+		}
+	}
+	return nil
+}
+
+func copyAsAuthelia(source, partial string) error {
+	if os.Geteuid() != 0 {
+		return CopyAutheliaDBWorker(source, partial)
+	}
+	account, err := user.Lookup("authelia")
+	if err != nil {
+		return err
+	}
+	uid, uidErr := strconv.ParseUint(account.Uid, 10, 32)
+	gid, gidErr := strconv.ParseUint(account.Gid, 10, 32)
+	if uidErr != nil || gidErr != nil || uid == 0 || gid == 0 {
+		return fmt.Errorf("invalid unprivileged Authelia account")
+	}
+	directory, err := os.MkdirTemp("/tmp", "ehp-sqlite-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(directory)
+	if err := os.Chown(directory, int(uid), int(gid)); err != nil {
+		return err
+	}
+	staged := filepath.Join(directory, "copy.sqlite3")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/proc/self/exe", "authelia-db-worker", source, staged)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("Authelia SQLite backup worker: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	in, err := hostfile.OpenRegular(staged)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if err := errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	return verifyDatabase(partial)
+}
+
+// CopyAutheliaDBWorker runs the online backup under unprivileged credentials.
+func CopyAutheliaDBWorker(source, partial string) error {
+	if os.Geteuid() == 0 {
+		return fmt.Errorf("SQLite backup worker requires unprivileged credentials")
+	}
+	if err := checkSQLiteFiles(source); err != nil {
+		return err
+	}
+
 	ctx := context.Background()
 	origin, err := sql.Open("sqlite", readOnlyURI(source))
 	if err != nil {
@@ -133,6 +216,10 @@ func copyThenVerify(source, partial string) error {
 	if err != nil {
 		return err
 	}
+	return verifyDatabase(partial)
+}
+
+func verifyDatabase(partial string) error {
 	check, err := sql.Open("sqlite", readOnlyURI(partial))
 	if err != nil {
 		return err

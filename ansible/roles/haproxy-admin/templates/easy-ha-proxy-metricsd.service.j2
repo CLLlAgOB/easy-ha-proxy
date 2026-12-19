@@ -10,7 +10,6 @@ Type=simple
 User=root
 Group={{ app_group | default('hadmin') }}
 
-EnvironmentFile=-{{ haproxy_admin_env_file }}
 Environment="METRICSD_SOCKET_PATH={{ metricsd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-metricsd.sock') }}"
 Environment="METRICSD_SOCKET_GROUP={{ metricsd_socket_group | default(app_group | default('hadmin')) }}"
 Environment="METRICSD_CONFIG={{ metricsd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/metricsd.json') }}"

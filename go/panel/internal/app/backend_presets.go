@@ -335,12 +335,16 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 	if len(proxies) > 0 {
 		writes = append(writes, write{"tcp", tcp})
 	}
-	for _, w := range writes {
-		dumped, err := dumpYAML(w.data)
+	dumped := make([]string, len(writes))
+	for i, w := range writes {
+		var err error
+		dumped[i], err = dumpYAML(w.data)
 		if err != nil {
 			return false, "Failed to serialize YAML: " + err.Error()
 		}
-		ok, msg := deps.haproxyService().UpdateYAMLFile(op, w.kind, dumped)
+	}
+	for i, w := range writes {
+		ok, msg := deps.haproxyService().UpdateYAMLFile(op, w.kind, dumped[i])
 		if !ok {
 			failed := putBack(before)
 			if len(failed) > 0 {

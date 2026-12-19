@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -240,9 +241,10 @@ var managedPathsApparentUsage = func(paths []string) (int64, int64, map[uint64]b
 		devices[id.dev] = true
 		members++
 		if fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
-			if fi.Size() > 0 {
-				bytes += fi.Size()
+			if fi.Size() > math.MaxInt64-bytes {
+				return backupErrorf("Managed data size is too large to calculate restore space")
 			}
+			bytes += fi.Size()
 		}
 		if !fi.IsDir() {
 			return nil
@@ -277,11 +279,11 @@ var managedPathsApparentUsage = func(paths []string) (int64, int64, map[uint64]b
 // automatic rollback copy.
 var preflightRestoreSpace = func(manifest map[string]any, rollbackPaths []string, replaceManaged, restoreSSH bool) error {
 	payloadBytes, ok := integer(manifest["payload_expanded_bytes"])
-	if !ok {
-		return backupErrorf("Backup inspection did not report core expanded size.")
+	if !ok || payloadBytes < 0 {
+		return backupErrorf("Backup inspection did not report a valid core expanded size.")
 	}
 	sshBytes, sshOK := integer(manifest["ssh_payload_expanded_bytes"])
-	if restoreSSH && !sshOK {
+	if restoreSSH && (!sshOK || sshBytes < 0 || sshBytes > math.MaxInt64-payloadBytes) {
 		return backupErrorf("Backup inspection did not report SSH expanded size.")
 	}
 	candidate := payloadBytes
@@ -294,6 +296,9 @@ var preflightRestoreSpace = func(manifest map[string]any, rollbackPaths []string
 	}
 	var rollbackBytes int64
 	if members > 0 {
+		if current > math.MaxInt64-limit.rollbackBase || members > (math.MaxInt64-limit.rollbackBase-current)/limit.rollbackPerMember {
+			return backupErrorf("Rollback size is too large to calculate restore space")
+		}
 		rollbackBytes = current + members*limit.rollbackPerMember + limit.rollbackBase
 	}
 	rootPath, err := existingAncestor(apparentRoot)
@@ -329,6 +334,10 @@ var preflightRestoreSpace = func(manifest map[string]any, rollbackPaths []string
 	growth := candidate - reclaimable
 	if growth < 0 {
 		growth = 0
+	}
+	if growth > math.MaxInt64-limit.restoreMinFree || rollbackBytes > math.MaxInt64-limit.restoreMinFree ||
+		(rootDevice == backupDevice && rollbackBytes > math.MaxInt64-limit.restoreMinFree-growth) {
+		return backupErrorf("Restore requires more disk space than can be represented")
 	}
 	if rootDevice == backupDevice {
 		if required := rollbackBytes + growth + limit.restoreMinFree; rootUsage.free < required {

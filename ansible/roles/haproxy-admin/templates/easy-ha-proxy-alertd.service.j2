@@ -10,7 +10,6 @@ Type=simple
 User=root
 Group={{ app_group | default('hadmin') }}
 
-EnvironmentFile=-{{ haproxy_admin_env_file }}
 Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
 Environment="ALERTD_SOCKET_GROUP={{ alertd_socket_group | default(app_group | default('hadmin')) }}"
 Environment="ALERTD_CONFIG={{ alertd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/alertd.json') }}"

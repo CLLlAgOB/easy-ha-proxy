@@ -325,7 +325,7 @@ status_check_managed_artifacts:
   - name: "haproxy-lua-http"
     label: "HAProxy Lua HTTP library"
     path: "/etc/haproxy/lua/haproxy-lua-http/http.lua"
-    expected_checksum: "e1ef01995fb040f82cad2e142d01662d1209fed81c19a6c9768d19924eb0efde"
+    expected_checksum: "a61dc00dc2cb03d8012c70f3c115bb80ff5f1ffa7a74b255d35b1f03e3ad2da3"
     enabled: "{{ authelia_enabled | default(false) | bool }}"
 
   - name: "haproxy-json-lua"

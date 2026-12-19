@@ -141,6 +141,8 @@ func haproxyConfig(b *Builder) []engine.Step {
 	policyOpts := haproxypolicy.Options{
 		AllowedListFiles: []string{whitelistGlobal, adminAllow, whitelistGeo},
 		MTLSDir:          mtlsDir,
+		StatsSocket:      b.S("{{ haproxy_socket | default('/run/haproxy/admin.sock', true) }}"),
+		StatsGroup:       b.S("{{ haproxy_socket_group | default('hadmin', true) }}"),
 		CertsDir:         b.S("{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}"),
 	}
 	shieldDir := b.S("{{ guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')) | dirname) }}")

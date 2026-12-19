@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -23,7 +24,7 @@ import (
 
 // NewDaemon builds the daemon state; alerts come from the environment.
 func NewDaemon(opts Options) *Daemon {
-	d := &Daemon{Opts: opts, logScans: make(chan struct{}, 2), logsCache: map[string]logsCacheEntry{}}
+	d := &Daemon{Opts: opts, logScans: make(chan struct{}, 2), heavyRequests: make(chan struct{}, 2), logsCache: map[string]logsCacheEntry{}}
 	if c := alerts.FromEnv(); c.Enabled() {
 		d.alerts = c
 	}
@@ -127,7 +128,7 @@ func (r replier) b64(ok bool, v any) {
 }
 
 var rebootBlockedPrefixes = []string{"certs-restore ", "write-config ", "apply-config ", "begin-config-transaction ",
-	"geoip-update ", "geoip-configure ", "geoip-schedule "}
+	"geoip-update ", "geoip-configure ", "geoip-schedule ", "global-allowlist "}
 
 func errText(err error) string { return pyx.TruncRunes(pyErr(err), 4000) }
 
@@ -146,6 +147,25 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		}
 	}()
 	var chunks bytes.Buffer
+	heavy := false
+	acquire := func() bool {
+		if heavy || d.heavyRequests == nil {
+			return true
+		}
+		select {
+		case d.heavyRequests <- struct{}{}:
+			heavy = true
+			return true
+		default:
+			r.send("ERROR busy\n")
+			return false
+		}
+	}
+	defer func() {
+		if heavy {
+			<-d.heavyRequests
+		}
+	}()
 	buf := make([]byte, 4096)
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	for {
@@ -153,6 +173,9 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		if n > 0 {
 			if chunks.Len()+n > d.Opts.MaxCommandBytes {
 				r.send("ERROR command is too large\n")
+				return
+			}
+			if chunks.Len()+n > 64*1024 && !acquire() {
 				return
 			}
 			chunks.Write(buf[:n])
@@ -178,6 +201,14 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		line = line[:i]
 	}
 	cmd := pyStrip(decodeReplace(line))
+
+	verb, _, _ := strings.Cut(cmd, " ")
+	switch verb {
+	case "certs-backup", "certs-restore", "check-config", "write-config", "apply-config", "begin-config-transaction":
+		if !acquire() {
+			return
+		}
+	}
 
 	blocked := cmd == "reload" || cmd == "udp-apply" || cmd == "udp-apply-json"
 	for _, p := range rebootBlockedPrefixes {
@@ -247,7 +278,7 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		out["failover"] = d.failover.publicState()
 		r.send("OK " + compactB64(out) + "\n")
 
-	case strings.HasPrefix(cmd, "udp-port-check"):
+	case strings.HasPrefix(cmd, "udp-port-check "):
 		parts := pyFields(cmd)
 		bad := func() { r.send("ERROR udp-port-check: invalid port range\n") }
 		if len(parts) < 2 {
@@ -277,13 +308,28 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		}
 
 	case cmd == "certs-backup":
-		b64, err := d.certsBackupB64()
+		f, err := os.CreateTemp("", "ehp-certs-backup-*.zip")
+		if err == nil {
+			defer os.Remove(f.Name())
+			defer f.Close()
+			err = d.writeCertsBackup(f)
+		}
+		if err == nil {
+			_, err = f.Seek(0, io.SeekStart)
+		}
 		if err != nil {
 			log.Printf("certs-backup error: %s", pyErr(err))
 			r.send("ERROR certs-backup: " + pyErr(err) + "\n")
 			return
 		}
-		r.send("OK " + b64 + "\n")
+		r.send("OK ")
+		encoder := base64.NewEncoder(base64.StdEncoding, conn)
+		if _, err := io.Copy(encoder, f); err != nil {
+			return
+		}
+		if err := encoder.Close(); err == nil {
+			r.send("\n")
+		}
 
 	case strings.HasPrefix(cmd, "certs-restore "):
 		msg, err := d.certsRestoreB64(pySplitN(cmd, " ", 1)[1])

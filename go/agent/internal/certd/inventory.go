@@ -276,30 +276,11 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 			case caTop:
 				return certrestore.WriteCAFile(base, rel, data)
 			}
-			target, err := ensureWithin(base, filepath.Join(base, rel[0]))
-			if err != nil {
-				return err
-			}
-			mode := os.FileMode(0o755)
+			mode := uint32(0o755)
 			if top == disabledCertificateFolder {
 				mode = 0o700
 			}
-			if err := os.MkdirAll(filepath.Dir(target), mode); err != nil {
-				return err
-			}
-			fh, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscallNoFollow, 0o600)
-			if err != nil {
-				return err
-			}
-			if _, err := fh.Write(data); err != nil {
-				_ = fh.Close()
-				return err
-			}
-			_ = fh.Sync()
-			if err := fh.Close(); err != nil {
-				return err
-			}
-			return setCertPermissions(target)
+			return certrestore.WriteHAProxyPEM(base, rel[0], data, mode)
 		}()
 		if writeErr != nil {
 			skipped++

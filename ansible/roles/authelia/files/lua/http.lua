@@ -147,20 +147,20 @@ end
 --
 -- @return Table with parsed keys and values or nil
 local function parse_kv(s, sep)
-    if s == nil then return nil end
-    idx = 1
-    result = {}
+    if type(s) ~= "string" or type(sep) ~= "string" or sep == "" then return nil end
+    local idx = 1
+    local result = {}
 
     while idx < s:len() do
-        i, j = s:find(sep, idx)
+        local i, j = s:find(sep, idx, true)
 
         if i == nil then
-            k, v = string.match(s:sub(idx), "^(.-)=(.*)$")
+            local k, v = string.match(s:sub(idx), "^(.-)=(.*)$")
             if k then result[k] = v end
             break
         end
 
-        k, v = string.match(s:sub(idx, i-1), "^(.-)=(.*)$")
+        local k, v = string.match(s:sub(idx, i-1), "^(.-)=(.*)$")
         if k then result[k] = v end
         idx = j + 1
     end
@@ -374,7 +374,7 @@ function M.request.parse(applet)
     self.params = {}
     if applet.qs:len() > 0 then
         for _, arg in ipairs(core.tokenize(applet.qs, "&", true)) do
-            kv = core.tokenize(arg, "=", true)
+            local kv = core.tokenize(arg, "=", true)
             self.params[kv[1]] = kv[2]
         end
         url[#url+1] = "?"
@@ -476,11 +476,15 @@ end
 --                or yield every chunk separately.
 --
 -- @return Full response payload or nil and an error message
+local max_response_body = 1024 * 1024
+local max_response_headers = 64 * 1024
+
 function M.receive_chunked(socket, get_all)
     if socket == nil then
         return nil, "http.receive_chunked: Socket is nil"
     end
     local data = {}
+    local total = 0
 
     while true do
         local chunk, err = socket:receive("*l")
@@ -489,10 +493,16 @@ function M.receive_chunked(socket, get_all)
             return nil, "http.receive_chunked(): Receive error (chunk length): " .. tostring(err)
         end
 
-        local chunk_len = tonumber(chunk, 16)
-        if chunk_len == nil then
+        local hex, extension = chunk:match("^([%da-fA-F]+)(.*)$")
+        local chunk_len = hex and tonumber(hex, 16)
+        if not chunk_len or chunk_len < 0 or chunk_len % 1 ~= 0
+            or (extension ~= "" and extension:sub(1, 1) ~= ";") then
             return nil, "http.receive_chunked(): Could not parse chunk length"
         end
+        if chunk_len > max_response_body - total then
+            return nil, "http.receive_chunked(): Response body is too large"
+        end
+        total = total + chunk_len
 
         if chunk_len == 0 then
             -- TODO: support trailers
@@ -506,7 +516,10 @@ function M.receive_chunked(socket, get_all)
         end
 
         -- Strip the \r\n before collection
-        local chunk_data = string.sub(chunk, 1, -3)
+        if chunk:sub(-2) ~= "\r\n" or #chunk ~= chunk_len + 2 then
+            return nil, "http.receive_chunked(): Invalid chunk terminator"
+        end
+        local chunk_data = chunk:sub(1, -3)
 
         if get_all == false then
             return chunk_data
@@ -707,15 +720,16 @@ function M.send(method, t)
         req[2] = table.concat(hdr_tbl, "\r\n")
         req[3] = "\r\n\r\n"
 
-        local r, e = socket:send(table.concat(req))
+        local sent, e = socket:send(table.concat(req))
 
-        if not r then
+        if not sent then
             socket:close()
             return nil, "http." .. method:lower() .. ": " .. tostring(e)
         end
 
         local line
-        r = M.response.create()
+        local header_bytes = 0
+        local r = M.response.create()
 
         while true do
             line, err = socket:receive("*l")
@@ -727,18 +741,26 @@ function M.send(method, t)
             end
 
             if line == "" then break end
+            header_bytes = header_bytes + #line + 2
+            if header_bytes > max_response_headers then
+                socket:close()
+                return nil, "http: Response headers are too large"
+            end
 
             if not r.status_code then
-                _, r.status_code, r.reason =
-                    line:match("(HTTP/1.[01]) (%d%d%d)(.*)")
-                if not _ then
+                r.status_code, r.reason = line:match("^HTTP/1%.[01] (%d%d%d)(.*)$")
+                if not r.status_code then
                     socket:close()
                     return nil, "http." .. method:lower() ..
                         ": Could not parse request line"
                 end
                 r.status_code = tonumber(r.status_code)
             else
-                local sep = line:find(":")
+                local sep = line:find(":", 1, true)
+                if not sep or sep == 1 then
+                    socket:close()
+                    return nil, "http: Invalid response header"
+                end
                 local hdr_name = line:sub(1, sep-1):lower()
                 local hdr_val = line:sub(sep+1):match("^%s*(.*%S)%s*$") or ""
 
@@ -755,28 +777,46 @@ function M.send(method, t)
             end
         end
 
-        if method:lower() == "head" then
+        if not r.status_code then
+            socket:close()
+            return nil, "http: Missing status line"
+        end
+        if method:lower() == "head" or r.status_code == 204 or r.status_code == 304 then
             r.content = nil
             socket:close()
             return r
         end
 
-        if r.headers["content-length"] and tonumber(r.headers["content-length"]) > 0 then
-            r.content, err = socket:receive("*a")
-
-            if not r.content then
+        local content_length = r.headers["content-length"]
+        local encoding = r.headers["transfer-encoding"]
+        local length
+        if content_length ~= nil then
+            if type(content_length) ~= "string" or not content_length:match("^%d+$") then
                 socket:close()
-                return nil, "http." .. method:lower() ..
-                       ": Receive error (content): " .. err
+                return nil, "http: Invalid response content-length"
+            end
+            length = tonumber(content_length)
+            if not length or length > max_response_body then
+                socket:close()
+                return nil, "http: Response body is too large"
             end
         end
-
-        if r.headers["transfer-encoding"] and r.headers["transfer-encoding"] == "chunked" then
+        if encoding ~= nil then
+            if type(encoding) ~= "string" or encoding:lower() ~= "chunked" or length ~= nil then
+                socket:close()
+                return nil, "http: Invalid response transfer-encoding"
+            end
             r.content, err = M.receive_chunked(socket)
-            if r.content == nil then
+            if not r.content then
                 socket:close()
                 return nil, err
             end
+        elseif length and length > 0 then
+            r.content, err = socket:receive(length)
+        end
+        if err or (length and length > 0 and (not r.content or #r.content ~= length)) then
+            socket:close()
+            return nil, "http: Could not read response body: " .. tostring(err)
         end
 
         socket:close()

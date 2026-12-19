@@ -3,17 +3,15 @@ package controld
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // ensureWithin is _ensure_within: candidate resolved must stay under root.
@@ -85,68 +83,83 @@ func (d *Daemon) validateZip(zr *zip.Reader) ([]*zip.File, error) {
 	return zr.File, nil
 }
 
-func (d *Daemon) certsBackupB64() (string, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+type zipBudget struct {
+	io.Writer
+	remaining int64
+}
+
+func (b *zipBudget) Write(data []byte) (int, error) {
+	if int64(len(data)) > b.remaining {
+		return 0, vErr("certificate backup exceeds the allowed size")
+	}
+	n, err := b.Writer.Write(data)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (d *Daemon) writeCertsBackup(out io.Writer) error {
+	budget := &zipBudget{Writer: out, remaining: d.Opts.MaxArchiveBytes}
+	zw := zip.NewWriter(budget)
 	var totalFiles, totalSize int64
 	add := func(root, prefix string) error {
 		if !isDir(root) {
 			return nil
 		}
 		return filepath.WalkDir(root, func(p string, de fs.DirEntry, err error) error {
-			if err != nil || p == root {
+			if err != nil || p == root || de.IsDir() {
 				return nil
 			}
-			fi, serr := os.Stat(p)
-			if serr != nil || !fi.Mode().IsRegular() {
+			resolved, err := ensureWithin(root, p)
+			if err != nil {
 				return nil
 			}
-			if _, werr := ensureWithin(root, p); werr != nil {
+			src, err := hostfile.OpenRegular(resolved)
+			if err != nil {
 				return nil
+			}
+			defer src.Close()
+			fi, err := src.Stat()
+			if err != nil {
+				return err
 			}
 			totalFiles++
-			totalSize += fi.Size()
-			if totalFiles > d.Opts.MaxArchiveFiles || totalSize > d.Opts.MaxArchiveExpandedBytes {
+			if totalFiles > d.Opts.MaxArchiveFiles || fi.Size() > d.Opts.MaxArchiveExpandedBytes-totalSize {
 				return vErr("certificate backup exceeds the allowed size")
 			}
-			rel, _ := filepath.Rel(root, p)
-			hdr, herr := zip.FileInfoHeader(fi)
-			if herr != nil {
-				return herr
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			hdr, err := zip.FileInfoHeader(fi)
+			if err != nil {
+				return err
 			}
 			hdr.Name = prefix + "/" + filepath.ToSlash(rel)
 			hdr.Method = zip.Deflate
-			w, cerr := zw.CreateHeader(hdr)
-			if cerr != nil {
-				return cerr
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return err
 			}
-			src, oerr := os.Open(p)
-			if oerr != nil {
-				return oerr
+			n, err := io.Copy(w, io.LimitReader(src, fi.Size()+1))
+			if err != nil {
+				return err
 			}
-			defer src.Close()
-			_, cerr = io.Copy(w, src)
-			return cerr
+			if n > fi.Size() {
+				return vErr("certificate file changed during backup")
+			}
+			totalSize += n
+			return nil
 		})
 	}
 	if err := add(d.Opts.CertsHAPDir, "haproxy_certs"); err != nil {
-		return "", err
+		return err
 	}
 	if d.Opts.CertsLEDir != "" {
 		if err := add(d.Opts.CertsLEDir, "letsencrypt"); err != nil {
-			return "", err
+			return err
 		}
 	}
-	if err := zw.Close(); err != nil {
-		return "", err
-	}
-	raw := buf.Bytes()
-	if int64(len(raw)) > d.Opts.MaxArchiveBytes {
-		return "", vErr("certificate backup exceeds the allowed size")
-	}
-	b64 := base64.StdEncoding.EncodeToString(raw)
-	log.Printf("certs-backup: size=%d bytes, b64_len=%d", len(raw), len(b64))
-	return b64, nil
+	return zw.Close()
 }
 
 func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
@@ -174,16 +187,12 @@ func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
 			continue
 		}
 		isLE := false
-		var dst string
 		var rel []string
 		switch {
 		case strings.HasPrefix(name, "haproxy_certs/"):
 			rel = pyPathParts(name)[1:]
 			if len(rel) != 1 || !strings.HasSuffix(rel[0], ".pem") || strings.HasPrefix(rel[0], ".") {
 				continue
-			}
-			if dst, err = ensureWithin(hapDir, filepath.Join(hapDir, rel[0])); err != nil {
-				return "", err
 			}
 		case strings.HasPrefix(name, "letsencrypt/") && leRoot != "":
 			rel = pyPathParts(name)[1:]
@@ -238,23 +247,9 @@ func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
 			restored++
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+		if err := certrestore.WriteHAProxyPEM(hapDir, rel[0], payload.Bytes(), 0o755); err != nil {
 			return "", err
 		}
-		fd, err := syscall.Open(dst, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
-		if err != nil {
-			return "", &os.PathError{Op: "open", Path: dst, Err: err}
-		}
-		out := os.NewFile(uintptr(fd), dst)
-		if _, err := out.Write(payload.Bytes()); err != nil {
-			out.Close()
-			return "", err
-		}
-		if err := out.Sync(); err != nil {
-			out.Close()
-			return "", err
-		}
-		out.Close()
 		restored++
 	}
 	msg := "restored " + itoa(restored) + " files"

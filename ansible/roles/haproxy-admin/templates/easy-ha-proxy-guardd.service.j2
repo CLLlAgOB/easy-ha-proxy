@@ -20,7 +20,6 @@ TimeoutStartSec=300
 User=root
 Group={{ app_group | default('hadmin') }}
 
-EnvironmentFile=-{{ haproxy_admin_env_file }}
 Environment="GUARDD_SOCKET_PATH={{ guardd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-guardd.sock') }}"
 Environment="GUARDD_SOCKET_GROUP={{ guardd_socket_group | default(app_group | default('hadmin')) }}"
 Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') }}"

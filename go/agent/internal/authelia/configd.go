@@ -521,7 +521,11 @@ func unsafeTemplateSyntax(value string) bool {
 
 // ValidateAccessRuleValues checks rules before root copies or renders them.
 func ValidateAccessRuleValues(rules any) error {
-	return rejectUnsafeValues(rules, false)
+	if err := rejectUnsafeValues(rules, false); err != nil {
+		return err
+	}
+	list, _ := rules.([]any)
+	return rejectUnscopedBypass(list)
 }
 
 func rejectUnsafe(node any, depth int, aliased bool) (int, error) {
@@ -872,15 +876,26 @@ func (c *Configd) handleRulesGet() map[string]any {
 	return map[string]any{"ok": true, "rules_yaml": text, "revision": rulesRevision(rules)}
 }
 
+func rejectUnscopedBypass(rules []any) error {
+	for i, value := range rules {
+		rule := asMap(value)
+		if strings.EqualFold(pyStrip(pyStrOr(rule.Value("policy"))), "bypass") &&
+			len(ruleStrings(rule.Value("domain"))) == 0 && len(ruleStrings(rule.Value("domain_regex"))) == 0 {
+			return newErr("ValueError", "rules[%d]: policy 'bypass' requires a domain or domain_regex", i)
+		}
+	}
+	return nil
+}
+
 func (c *Configd) rejectUnprotectedControlPlane(rules []any) error {
+	if err := rejectUnscopedBypass(rules); err != nil {
+		return err
+	}
 	protected := map[string]bool{}
 	for _, item := range strings.Split(c.protectedDomains(), ",") {
 		if s := pyStrip(item); s != "" {
 			protected[strings.TrimRight(strings.ToLower(s), ".")] = true
 		}
-	}
-	if len(protected) == 0 {
-		return nil
 	}
 	for i, r := range rules {
 		rule := asMap(r)
@@ -888,7 +903,8 @@ func (c *Configd) rejectUnprotectedControlPlane(rules []any) error {
 		if policy != "bypass" {
 			continue
 		}
-		for _, domain := range ruleStrings(rule.Value("domain")) {
+		domains, patterns := ruleStrings(rule.Value("domain")), ruleStrings(rule.Value("domain_regex"))
+		for _, domain := range domains {
 			name := strings.TrimRight(strings.ToLower(pyStrip(domain)), ".")
 			for host := range protected {
 				if host == name || strings.HasPrefix(name, "*.") && strings.HasSuffix(host, name[1:]) {
@@ -896,7 +912,7 @@ func (c *Configd) rejectUnprotectedControlPlane(rules []any) error {
 				}
 			}
 		}
-		for _, pattern := range ruleStrings(rule.Value("domain_regex")) {
+		for _, pattern := range patterns {
 			expression, err := regexp.Compile(pattern)
 			if err != nil {
 				return newErr("ValueError", "rules[%d]: invalid domain_regex", i)
@@ -914,11 +930,16 @@ func (c *Configd) rejectUnprotectedControlPlane(rules []any) error {
 func ruleStrings(value any) []string {
 	switch value := value.(type) {
 	case string:
-		return []string{value}
+		if text := strings.TrimSpace(value); text != "" {
+			return []string{text}
+		}
+		return nil
 	case []any:
 		items := make([]string, 0, len(value))
 		for _, item := range value {
-			items = append(items, pyStr(item))
+			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+				items = append(items, text)
+			}
 		}
 		return items
 	default:

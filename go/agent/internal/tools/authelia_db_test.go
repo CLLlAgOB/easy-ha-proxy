@@ -157,3 +157,19 @@ func TestADamagedAutheliaDatabaseFailsAndLeavesNothingHalfWritten(t *testing.T) 
 		t.Fatalf("left behind %v", entries)
 	}
 }
+
+func TestAutheliaBackupRequiresRegularSidecars(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.sqlite3")
+	makeAutheliaDB(t, source, 1)
+	if err := os.Symlink(filepath.Base(source), source+"-wal"); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "backups")
+	if _, err := CopyAutheliaDB(source, out, "fixture", 2); err == nil {
+		t.Fatal("accepted a symlink in the SQLite source files")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("rejected input created a backup directory: %v", err)
+	}
+}

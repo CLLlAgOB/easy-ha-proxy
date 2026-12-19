@@ -146,7 +146,7 @@ pub fn parse_access_line(line: &str, sigs: &SignatureEngine) -> Option<ParsedReq
 
     let host_raw = find_labelled_field(prefix, "host=");
     let host = match host_raw {
-        Some(h) if h != "-" && h != "{}" => truncate_chars(h, MAX_HOST_LENGTH).to_string(),
+        Some(h) if h != "-" && h != "{}" => authority_host(h),
         _ => extract_host(uri),
     };
 
@@ -203,18 +203,32 @@ pub fn extract_host(value: &str) -> String {
     if let Some(at) = authority.rfind('@') {
         authority = &authority[at + 1..];
     }
-    let host_slice = if let Some(after_open) = authority.strip_prefix('[') {
-        match after_open.find(']') {
-            Some(close) => &after_open[..close],
-            None => return String::new(),
+    authority_host(authority)
+}
+
+fn authority_host(authority: &str) -> String {
+    let literal = authority.trim();
+    let host_slice = if let Some(bracketed) = literal.strip_prefix('[') {
+        let Some((host, suffix)) = bracketed.split_once(']') else {
+            return String::new();
+        };
+        if !suffix.is_empty() && !suffix.strip_prefix(':').is_some_and(valid_port) {
+            return String::new();
         }
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return String::new();
+        }
+        host
+    } else if literal.parse::<std::net::Ipv6Addr>().is_ok() {
+        literal
     } else {
-        match authority.find(':') {
-            Some(colon) => &authority[..colon],
-            None => authority,
+        match literal.rsplit_once(':') {
+            Some((host, port)) if valid_port(port) => host,
+            Some(_) => return String::new(),
+            None => literal,
         }
     };
-    let trimmed = host_slice.trim();
+    let trimmed = host_slice.trim().trim_end_matches('.');
     let mut cleaned = String::with_capacity(trimmed.len().min(MAX_HOST_LENGTH));
     for c in trimmed.chars() {
         let code = c as u32;
@@ -227,6 +241,10 @@ pub fn extract_host(value: &str) -> String {
         }
     }
     cleaned
+}
+
+fn valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
 /// Pure arithmetic HAProxy `%t` (`DD/Mon/YYYY:HH:MM:SS`) -> UTC Unix epoch seconds.

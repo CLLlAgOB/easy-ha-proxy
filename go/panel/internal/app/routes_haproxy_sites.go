@@ -201,6 +201,9 @@ func (a *App) registerSiteRoutes() {
 		if rerr != nil {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "Failed to read uploaded file: "+rerr.Error()))
 		}
+		if len(pem) > maxCertUploadBytes {
+			return c.JSON(413, pycompat.NewMap("ok", false, "error", "The certificate file is too large"))
+		}
 		if len(pem) == 0 {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "The file is empty"))
 		}
