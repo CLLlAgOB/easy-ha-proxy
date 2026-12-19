@@ -315,6 +315,12 @@ func (s *Set) Get(name string) (any, error) {
 	if !ok {
 		return nil, &UndefinedError{Name: name}
 	}
+	if name == "authelia_access_control_rules" {
+		if fact, ok := raw.(rawFact); ok {
+			return fact.value, nil
+		}
+		return raw, nil
+	}
 	if s.resolving[name] {
 		return nil, fmt.Errorf("recursive loop detected in template string: %s", name)
 	}

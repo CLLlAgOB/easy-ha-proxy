@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certd"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypolicy"
 	"golang.org/x/sys/unix"
 
@@ -105,6 +106,7 @@ func (d *Daemon) policyOptions() haproxypolicy.Options {
 		AllowedListFiles: []string{d.Opts.WhitelistGlobalPath, d.Opts.AdminAllowlistPath, d.Opts.WhitelistGeoPath},
 		GeoIPDir:         d.Opts.GeoIPDirectory,
 		MTLSDir:          d.Opts.MTLSDir,
+		CertsDir:         d.Opts.CertsHAPDir,
 	}
 }
 
@@ -126,6 +128,14 @@ func (d *Daemon) haproxyWriteConfigFromB64(value string) error {
 	}
 	if err := d.enforceConfigPolicy(raw); err != nil {
 		return err
+	}
+	mtlsDir := filepath.Clean(d.Opts.MTLSDir)
+	if len(certd.ClientAuthStoreIDs(raw, mtlsDir)) != 0 {
+		lock, err := certd.LockClientAuthStores(mtlsDir)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
 	}
 	cfgPath := d.Opts.HAProxyCfgPath
 	dir := filepath.Dir(cfgPath)

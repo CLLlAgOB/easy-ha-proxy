@@ -242,34 +242,7 @@ func builtinFilters() map[string]FilterFunc {
 				}
 			}
 		}
-		html := false
-		if !env.Autoescape {
-			parts := make([]string, len(items))
-			for i, it := range items {
-				parts[i] = Str(it)
-			}
-			return strings.Join(parts, Str(d)), nil
-		}
-		if _, ok := d.(Markup); ok {
-			html = true
-		}
-		for _, it := range items {
-			if _, ok := it.(Markup); ok {
-				html = true
-			}
-		}
-		parts := make([]string, len(items))
-		for i, it := range items {
-			if html {
-				parts[i] = string(Escape(it))
-			} else {
-				parts[i] = Str(it)
-			}
-		}
-		if html {
-			return Markup(strings.Join(parts, string(Escape(d)))), nil
-		}
-		return strings.Join(parts, Str(d)), nil
+		return joinWithAutoescape(items, d, env.Autoescape)
 	}
 	f["length"] = func(_ *Environment, v any, _ []any, _ *Map) (any, error) { return length(v) }
 	f["count"] = f["length"]
@@ -427,7 +400,7 @@ func builtinFilters() map[string]FilterFunc {
 			count, _, _, _ = asNumber(c)
 		}
 		if !env.Autoescape {
-			return strings.Replace(Str(v), Str(old), Str(nw), int(count)), nil
+			return boundedReplace(Str(v), Str(old), Str(nw), count, false)
 		}
 		_, oldHTML := old.(Markup)
 		_, newHTML := nw.(Markup)
@@ -439,9 +412,9 @@ func builtinFilters() map[string]FilterFunc {
 			s = softStr(v)
 		}
 		if m, ok := s.(Markup); ok {
-			return Markup(strings.Replace(string(m), string(Escape(old)), string(Escape(nw)), int(count))), nil
+			return boundedReplace(string(m), string(Escape(old)), string(Escape(nw)), count, true)
 		}
-		return strings.Replace(s.(string), Str(old), Str(nw), int(count)), nil
+		return boundedReplace(s.(string), Str(old), Str(nw), count, false)
 	}
 	f["striptags"] = func(_ *Environment, v any, _ []any, _ *Map) (any, error) {
 		s := stripCommentsRe.ReplaceAllString(Str(v), "")

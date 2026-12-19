@@ -96,7 +96,16 @@
 {% set portal_acls = ['host_authelia'] + (['host_authelia_extra'] if extra_portals else []) %}
 {# passthrough sites #}
 {% set passthru_sites = sites | selectattr('tcp_passthrough','defined') | selectattr('tcp_passthrough') | list %}
-{% set has_passthru = (passthru_sites | length > 0) %}
+{% set mtls_sites = [] %}
+{% for site in sites %}
+{% set s = sd | combine(site, recursive=True) %}
+{% if (s.mtls_mode | default('disabled')) in ['optional', 'required'] and s.mtls_ca_id | default('') %}
+{% set _ = mtls_sites.append(s) %}
+{% endif %}
+{% endfor %}
+{% set mtls_ca_ids = mtls_sites | map(attribute='mtls_ca_id') | unique | list %}
+{% set mtls_dir = haproxy_mtls_dir | default('/etc/haproxy/mtls') %}
+{% set tls_router_enabled = passthru_sites or mtls_sites %}
 {% set has_tcp_proxies = (tcp_proxies | length > 0) %}
 #################################
 # GLOBAL
@@ -299,7 +308,7 @@ backend tbl_err_other
     # guardd-hard-floor table={{ table }} conn_rate={{ conn_rate_hard }} conn_cur={{ conn_cur_limit }}{% if with_requests %} http_req_rate={{ hard_req_rate }}{% endif %}
 {%- endmacro %}
 
-{% if has_passthru %}
+{% if tls_router_enabled %}
 {# The router's own connection counters. Not fe_https's table: a request
    tracked there counts as a connection too, so a client making 200 requests
    over keep-alive would have looked like 200 connections. #}
@@ -310,9 +319,9 @@ backend tbl_nosni_tcp
     stick-table type ip size 100k expire {{ sd.nosni_tcp_window | default('20s') }} store conn_rate({{ sd.nosni_tcp_window | default('20s') }})
 {% endif %}
 
-{% if has_passthru %}
+{% if tls_router_enabled %}
 #################################
-# TCP SNI router (:443) for passthrough domains
+# TCP SNI router (:443) for passthrough and client authentication
 #################################
 frontend fe_tls_router
     mode tcp
@@ -340,10 +349,9 @@ frontend fe_tls_router
 
 {% endif %}
     {# The connection limits live here when this router stands in front:
-       fe_https behind it takes connections from 127.0.0.1 with a PROXY
-       header, and at its connection stage the source is still 127.0.0.1 --
-       every client shared one counter there (seen on the test host: one row,
-       key 127.0.0.1). Here the source is the client, and the excess is
+       fe_https behind it takes local connections with a PROXY header. At
+       the connection stage it would count the router as the client. Here the
+       source is the client, and the excess is
        refused before any TLS work. #}
     tcp-request connection track-sc1 src table tbl_conn_edge
     tcp-request connection reject if { sc1_conn_rate(tbl_conn_edge) gt {{ conn_rate_burst }} } !ip_whitelist{% if admin_ips_enabled %} !allowed_admin{% endif %}{% if authelia_enabled %} !ip_auth_ok{% endif %}
@@ -368,6 +376,11 @@ frontend fe_tls_router
     use_backend be_{{ pid }}_tcp if sni_{{ pid }}
 {% endfor %}
 
+{% for site in mtls_sites %}
+{% set hostnames = [site.domain] + (site.alt_names | default([])) %}
+    acl sni_mtls_{{ loop.index }} req.ssl_sni -i {{ hostnames | join(' ') }}
+    use_backend be_tls_mtls_{{ mtls_ca_ids.index(site.mtls_ca_id) + 1 }} if sni_mtls_{{ loop.index }}
+{% endfor %}
     default_backend be_tls_terminator
 {% endif %}
 
@@ -375,33 +388,16 @@ frontend fe_tls_router
 # FRONTEND HTTPS (:443) with TLS termination
 #################################
 frontend fe_https
-{# ---- Client certificates (mTLS) ------------------------------------------
-   A bind takes one ca-file, so every site that wants client certificates
-   shares one bundle and the per-site decision happens below, on the issuer.
-
-   "verify optional" asks for a certificate without requiring one, and the
-   two ignore-err options keep a bad certificate from killing the handshake.
-   That is deliberate: the bind is shared with every other site on :443, and
-   a visitor to a site that never asked for mTLS must not be cut off because
-   their client offered a certificate this gateway does not know. The error
-   is not ignored, only deferred -- ssl_c_verify is checked per site.
-
-   Only the CA names in the bundle are advertised in the certificate request,
-   so a browser holding nothing issued by them prompts for nothing.          #}
-{% set mtls_sites = [] %}
-{% for site in sites %}
-{% set s = sd | combine(site, recursive=True) %}
-{% if (s.mtls_mode | default('disabled')) in ['optional', 'required'] and s.mtls_ca_id | default('') %}
-{% set _ = mtls_sites.append(s) %}
-{% endif %}
-{% endfor %}
-{% set mtls_dir = haproxy_mtls_dir | default('/etc/haproxy/mtls') %}
-{% set mtls_bind = ' ca-file ' ~ mtls_dir ~ '/clients-ca.pem verify optional ca-ignore-err all crt-ignore-err all' if mtls_sites else '' %}
-{% if has_passthru %}
-    bind 127.0.0.1:8443 ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }}{{ mtls_bind }} alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
+{% if tls_router_enabled %}
+    bind unix@/var/lib/haproxy/mtls-default.sock mode 0600 user haproxy ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }} alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
 {% else %}
-    bind ipv4@*:443 ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }}{{ mtls_bind }} alpn h2,http/1.1 no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
+    bind ipv4@*:443 ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }} alpn h2,http/1.1 no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
 {% endif %}
+{% for ca_id in mtls_ca_ids %}
+    # Each listener verifies against one authority. HTTP rules check which
+    # listener received the connection before accepting the certificate.
+    bind unix@/var/lib/haproxy/mtls-{{ loop.index }}.sock mode 0600 user haproxy name mtls_{{ loop.index }} ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }} ca-file {{ mtls_dir }}/trust-{{ ca_id }}.pem verify optional ca-ignore-err all crt-ignore-err all alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
+{% endfor %}
     mode http
     option dontlognull
 
@@ -427,7 +423,7 @@ frontend fe_https
 
     # Conn-flood limits (the table lives right in fe_https)
     stick-table type ip size 200k expire {{ conn_expire }} store conn_rate({{ conn_rate_window }}),conn_cur,http_req_rate({{ hard_req_window }})
-{% if not has_passthru %}
+{% if not tls_router_enabled %}
     tcp-request connection track-sc0 src
     acl conn_rate_burst sc0_conn_rate(fe_https) gt {{ conn_rate_burst }}
     acl conn_rate_hard  sc0_conn_rate(fe_https) gt {{ conn_rate_hard }}
@@ -463,7 +459,7 @@ frontend fe_https
     # The hard request ceiling, for everyone (see the hard floor above). Here,
     # before any counter of errors and before the sign-in check: the cheapest
     # place, and a refusal here is the gateway's own, not the client's error.
-{% if has_passthru %}
+{% if tls_router_enabled %}
     # Behind the router the PROXY header has been read by now, so the
     # source is the client's: count its requests under its own address.
     http-request track-sc0 src
@@ -1030,23 +1026,16 @@ frontend fe_https
     acl mtls_verified ssl_c_verify eq 0
     # openssl x509 -in client.crt -outform der | openssl dgst -sha256
     acl mtls_revoked  ssl_c_der,sha2(256),hex,lower -f {{ mtls_dir }}/revoked.list
-{# Numbered, not named after the authority: sanitize() collapses dots and
-   dashes to underscores, so "corp.pki" and "corp-pki" would share one ACL
-   name and HAProxy would quietly merge two authorities into one. The file
-   name on each line says which authority it is. #}
-{% set mtls_ca_ids = mtls_sites | map(attribute='mtls_ca_id') | unique | list %}
 {% for ca_id in mtls_ca_ids %}
-    # The bundle is shared by the whole bind, so "the certificate verified" is
-    # not yet "the certificate came from this site's authority".
-    acl mtls_ca_{{ loop.index }} ssl_c_i_dn(CN) -f {{ mtls_dir }}/issuers-{{ ca_id }}.list
+    acl mtls_listener_{{ loop.index }} so_name -m str mtls_{{ loop.index }}
 {% endfor %}
 {% for s in mtls_sites %}
 {% set id = sanitize(s.name) %}
+    http-request deny status 403 if host_{{ id }} !mtls_listener_{{ mtls_ca_ids.index(s.mtls_ca_id) + 1 }}
 {% if (s.mtls_mode | default('disabled')) == 'required' %}
     http-request deny status 403 if host_{{ id }} !mtls_present
 {% endif %}
     http-request deny status 403 if host_{{ id }} mtls_present !mtls_verified
-    http-request deny status 403 if host_{{ id }} mtls_present !mtls_ca_{{ mtls_ca_ids.index(s.mtls_ca_id) + 1 }}
     http-request deny status 403 if host_{{ id }} mtls_present mtls_revoked
 {% endfor %}
 {% endif %}
@@ -1372,13 +1361,18 @@ backend be_http_challenge
     server certbot 127.0.0.1:8000
 {% endif %}
 
-{% if has_passthru %}
+{% if tls_router_enabled %}
 #################################
-# TLS terminator for "the rest" (when there is passthrough)
+# TLS terminators behind the SNI router
 #################################
 backend be_tls_terminator
     mode tcp
-    server local_ssl 127.0.0.1:8443 send-proxy-v2
+    server local_ssl unix@/mtls-default.sock send-proxy-v2
+{% for ca_id in mtls_ca_ids %}
+backend be_tls_mtls_{{ loop.index }}
+    mode tcp
+    server local_ssl unix@/mtls-{{ loop.index }}.sock send-proxy-v2
+{% endfor %}
 {% endif %}
 
 #################################

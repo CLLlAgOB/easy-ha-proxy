@@ -13,7 +13,7 @@ import (
 var (
 	headerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,63}$`)
 	subjectRe    = regexp.MustCompile(`^(?:-|[A-Za-z0-9][A-Za-z0-9 ._:/@*-]{0,199})$`)
-	emailRe      = regexp.MustCompile(`^[^@\s]{1,64}@[^@\s]{1,253}\.[A-Za-z0-9-]{2,63}$`)
+	emailRe      = regexp.MustCompile(`^[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z0-9-]{2,63}$`)
 )
 
 // RuleSettings holds per-rule operator overrides.
@@ -164,8 +164,8 @@ func ParseConfigMap(raw map[string]any) Config {
 			cfg.EmailEnabled = false
 		}
 	}
-	if rec := strings.TrimSpace(asString(raw["recipient"])); emailRe.MatchString(rec) {
-		cfg.Recipient = rec
+	if rawRecipient := asString(raw["recipient"]); !hasAnyControlChar(rawRecipient) && emailRe.MatchString(strings.TrimSpace(rawRecipient)) {
+		cfg.Recipient = strings.TrimSpace(rawRecipient)
 	}
 	sev := strings.ToLower(strings.TrimSpace(asString(raw["min_severity"])))
 	if ValidSeverity(sev) {

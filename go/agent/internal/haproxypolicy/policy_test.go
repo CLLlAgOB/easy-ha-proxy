@@ -30,11 +30,11 @@ func TestPolicyTokensFollowHAProxy(t *testing.T) {
 
 func TestTLSPathPolicyRequiresAnAbsoluteFileName(t *testing.T) {
 	for _, option := range []string{"crt", "ca-file", "crl-file", "issuers-chain-path"} {
-		if err := policyFilePaths("frontend", "bind", []string{"bind", "127.0.0.1:8443", option, "test.pem"}, "", Options{}); err == nil {
+		if err := policyFilePaths("frontend", "frontend example", "bind", []string{"bind", "127.0.0.1:8443", option, "test.pem"}, "", Options{}); err == nil {
 			t.Fatalf("accepted a relative %s path", option)
 		}
 	}
-	if err := policyFilePaths("backend", "default-server", []string{"default-server", "ca-file", "/etc/haproxy/ca/test.pem"}, "", Options{}); err != nil {
+	if err := policyFilePaths("backend", "backend example", "default-server", []string{"default-server", "ca-file", "/etc/haproxy/ca/test.pem"}, "", Options{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -60,7 +60,7 @@ func TestOperatorConfiguredPublicListsAreAllowedWhileSecretsStayBlocked(t *testi
 		"/etc/haproxy/custom-mtls/revoked.list",
 		"/etc/haproxy/custom-mtls/issuers-corp.list",
 	} {
-		if err := policyFilePaths("frontend", "acl", []string{"acl", "x", "src", "-f", allowed}, "", opts); err != nil {
+		if err := policyFilePaths("frontend", "frontend example", "acl", []string{"acl", "x", "src", "-f", allowed}, "", opts); err != nil {
 			t.Fatalf("rejected configured public list %s: %v", allowed, err)
 		}
 	}
@@ -72,8 +72,26 @@ func TestOperatorConfiguredPublicListsAreAllowedWhileSecretsStayBlocked(t *testi
 		"/etc/haproxy/custom-mtls/guardd-shield-paths.lst",
 		"/etc/shadow",
 	} {
-		if err := policyFilePaths("frontend", "acl", []string{"acl", "x", "src", "-f", blocked}, "", opts); err == nil {
+		if err := policyFilePaths("frontend", "frontend example", "acl", []string{"acl", "x", "src", "-f", blocked}, "", opts); err == nil {
 			t.Fatalf("accepted forbidden path %s", blocked)
+		}
+	}
+}
+
+func TestPrivateMTLSBind(t *testing.T) {
+	parts := []string{"bind", "unix@/var/lib/haproxy/mtls-12.sock", "mode", "0600", "user", "haproxy", "ssl", "ca-file", "/etc/haproxy/mtls/trust-office.pem"}
+	if err := policyFilePaths("frontend", "frontend fe_https", "bind", parts, "", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	withDuplicateMode := append(append([]string(nil), parts...), "mode", "0666")
+	if err := policyFilePaths("frontend", "frontend fe_https", "bind", withDuplicateMode, "", Options{}); err == nil {
+		t.Fatal("accepted repeated socket ownership permissions")
+	}
+	for i, value := range map[int]string{1: "unix@/other/directory/mtls-12.sock", 3: "0666", 8: "/etc/haproxy/mtls/alternate.pem"} {
+		bind := append([]string(nil), parts...)
+		bind[i] = value
+		if err := policyFilePaths("frontend", "frontend fe_https", "bind", bind, "", Options{}); err == nil {
+			t.Errorf("accepted an unapproved mTLS bind value at position %d", i)
 		}
 	}
 }

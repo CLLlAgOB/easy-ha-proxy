@@ -53,6 +53,11 @@ func policyPathUnder(raw string, prefixes ...string) bool {
 // The template serves the host-installed binary icon only for a missing favicon.
 const defaultFaviconResponse = `http-response return status 200 content-type "image/x-icon" file /etc/haproxy/errors/default-favicon.ico hdr Cache-Control "public, max-age=86400" if { var(txn.favicon_req) -m bool } { status 404 }`
 
+var mtlsListenerPath = regexp.MustCompile("^unix@/var/lib/haproxy/mtls-(default|[1-9][0-9]{0,2})\\.sock$")
+var mtlsTrustFileName = regexp.MustCompile("^trust-[a-z0-9][a-z0-9_.-]{0,119}\\.pem$")
+
+var envFetchRe = regexp.MustCompile(`(?i)(?:^|[,\[(\s])env\(`)
+
 var mapConverterPathRe = regexp.MustCompile(`(?i)(?:^|[,\[(\s])map(?:_[a-z0-9]+)*\(([^,)]+)`)
 
 func hasDotDotSegment(raw string) bool {
@@ -231,6 +236,7 @@ type Options struct {
 	AllowedListFiles []string
 	GeoIPDir         string
 	MTLSDir          string
+	CertsDir         string
 }
 
 // policyFilePaths guards file-bearing directives in EVERY section. HAProxy
@@ -238,7 +244,7 @@ type Options struct {
 // privilege drop, so a path outside the host-owned directories in any section
 // lets a compromised panel container read arbitrary root files (errorfile,
 // acl -f, crt, ca-file, map, return ... file) or overwrite host files (unix bind).
-func policyFilePaths(section, token string, parts []string, rawLine string, opts Options) error {
+func policyFilePaths(section, sectionLine, token string, parts []string, rawLine string, opts Options) error {
 	// No path argument or converter argument may climb out with "..". The
 	// directives that take a relative path check it themselves below.
 	for i, p := range parts {
@@ -281,7 +287,18 @@ func policyFilePaths(section, token string, parts []string, rawLine string, opts
 		// Only the bind address can be a Unix socket; crt/ca-file options are
 		// file paths checked by the embedded-keyword scan below.
 		if len(parts) >= 2 {
-			if err := policyListenAddress(parts[1]); err != nil {
+			privateMTLS := sectionLine == "frontend fe_https" && token == "bind" && mtlsListenerPath.MatchString(parts[1])
+			if privateMTLS {
+				if len(parts) < 6 || strings.Join(parts[2:6], " ") != "mode 0600 user haproxy" {
+					return vErr("HAProxy mTLS bind socket must be private")
+				}
+				for _, opt := range parts[6:] {
+					switch strings.ToLower(opt) {
+					case "mode", "user", "group", "uid", "gid":
+						return vErr("HAProxy mTLS bind socket ownership and mode may be set only once")
+					}
+				}
+			} else if err := policyListenAddress(parts[1]); err != nil {
 				return err
 			}
 		}
@@ -298,36 +315,28 @@ func policyFilePaths(section, token string, parts []string, rawLine string, opts
 			return vErr("HAProxy filter 'spoe' is not allowed")
 		}
 	}
-	// File-bearing keywords also appear as options inside bind/server/
-	// default-server/acl/return lines, not only as the leading directive.
+	// Skip fixed arguments such as a server name before scanning options.
 	for i, p := range parts {
-		if policyFreeText(token, parts, i) {
+		if i < firstOption(token) || policyFreeText(token, parts, i) {
 			continue
 		}
 		lp := strings.ToLower(p)
 		switch lp {
-		case "crt", "ca-file", "crl-file", "issuers-chain-path":
-			if i+1 >= len(parts) {
-				return vErr("HAProxy %s requires a path", lp)
+		case "crt":
+			certsDir := cleanConfiguredAbsPath(opts.CertsDir)
+			if certsDir == "" {
+				certsDir = "/etc/haproxy/certs"
 			}
-			arg := parts[i+1]
-			if hasDotDotSegment(arg) {
-				return vErr("HAProxy file path may not contain '..'")
+			if i+1 >= len(parts) || !cleanTLSPath(parts[i+1]) ||
+				!policyPathUnder(parts[i+1], certsDir+"/") {
+				return vErr("HAProxy crt must stay under its certificate directory")
 			}
-			if lp == "ca-file" && arg == "@system-ca" {
-				continue
+		case "ca-file":
+			if i+1 >= len(parts) || !publicCAFile(token, parts[i+1], opts.MTLSDir) {
+				return vErr("HAProxy ca-file is outside the public CA locations")
 			}
-			if lp == "ca-file" && (token == "server" || token == "server-template" || token == "default-server") {
-				if !proxyargs.BackendCAFile(arg) {
-					return vErr("HAProxy backend CA file must be absolute and stay under /etc/haproxy/ca or /etc/ssl/certs")
-				}
-			} else if !policyPathUnder(arg, "/etc/haproxy/", "/etc/ssl/certs/", "/etc/ssl/private/") {
-				return vErr("HAProxy %s must be absolute and stay under /etc/haproxy or /etc/ssl", lp)
-			}
-		case "crt-list", "tls-ticket-keys", "ca-verify-file", "ca-sign-file":
-			if i+1 >= len(parts) || !policyPathUnder(parts[i+1], "/etc/haproxy/") {
-				return vErr("HAProxy %s must stay under /etc/haproxy", lp)
-			}
+		case "crt-list", "tls-ticket-keys", "ca-verify-file", "ca-sign-file", "crl-file", "issuers-chain-path":
+			return vErr("HAProxy option '%s' is not allowed", lp)
 		case "-f":
 			if i+1 >= len(parts) || !publicList(parts[i+1], opts) {
 				return vErr("HAProxy ACL file is outside the public list locations")
@@ -338,8 +347,7 @@ func policyFilePaths(section, token string, parts []string, rawLine string, opts
 			}
 		case "file":
 			// Limit raw file responses to the template's fixed favicon rule.
-			if (token == "http-request" || token == "http-response" || token == "http-after-response") &&
-				strings.Join(pyFields(rawLine), " ") != defaultFaviconResponse {
+			if strings.Join(pyFields(rawLine), " ") != defaultFaviconResponse {
 				return vErr("HAProxy %s ... file is not allowed", token)
 			}
 		case "lf-file":
@@ -361,7 +369,8 @@ var (
 		"uid": true, "gid": true, "external-check": true, "external-check-path": true, "external-check-command": true,
 		"setenv": true, "presetenv": true, "ssl-engine": true, "insecure-fork-wanted": true,
 		"insecure-setuid-wanted": true, "crt-store": true, "fcgi-app": true,
-		"acme": true, "backing-file": true}
+		"acme": true, "backing-file": true, "http-error": true, "http-errors": true, "errorfiles": true,
+		"issuers-chain-path": true}
 	policySections = map[string]bool{"defaults": true, "frontend": true, "backend": true, "listen": true, "resolvers": true,
 		"mailers": true, "peers": true, "userlist": true, "cache": true, "program": true, "ring": true, "log-forward": true,
 		"fcgi-app": true, "crt-store": true, "traces": true, "http-errors": true, "acme": true}
@@ -475,7 +484,10 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		if token == "global" || policySections[token] {
 			section, sectionLine = token, strings.Join(parts, " ")
 		}
-		if err := policyFilePaths(section, token, parts, line, opts); err != nil {
+		if err := policyEnvironmentFetch(sectionLine, line, parts); err != nil {
+			return inSection(err)
+		}
+		if err := policyFilePaths(section, sectionLine, token, parts, line, opts); err != nil {
 			return inSection(err)
 		}
 		if token == "global" {
@@ -507,7 +519,7 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 			required["chroot"] = !seenPrivDrop["chroot"] && len(parts) == 2 && parts[1] == "/var/lib/haproxy"
 			seenPrivDrop["chroot"] = true
 		case token == "stats" && len(parts) >= 2 && strings.ToLower(parts[1]) == "socket":
-			if len(parts) < 3 || !normalizedPrefixPath(parts[2], "/run/haproxy/") {
+			if len(parts) < 3 || strings.ContainsAny(parts[2], ",@") || !normalizedPrefixPath(parts[2], "/run/haproxy/") {
 				return vErr("HAProxy stats socket must stay under /run/haproxy")
 			}
 		case token == "lua-load":
@@ -534,6 +546,56 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 		return vErr("required HAProxy privilege-drop directives are missing")
 	}
 	return nil
+}
+
+func firstOption(token string) int {
+	switch token {
+	case "server", "peer":
+		return 3
+	case "server-template":
+		return 4
+	case "acl", "bind", "dgram-bind":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func policyEnvironmentFetch(section, line string, parts []string) error {
+	if !envFetchRe.MatchString(strings.Join(parts, " ")) {
+		return nil
+	}
+	const inject = "http-request set-header X-Easy-HA-Proxy-Secret %[env(HAPROXY_ADMIN_PROXY_SECRET)]"
+	const check = "http-check send meth GET uri /api/access-portal-health ver HTTP/1.1 hdr Host localhost hdr X-Easy-HA-Proxy-Secret %[env(HAPROXY_ADMIN_PROXY_SECRET)] hdr Remote-User easy-ha-proxy-healthcheck hdr Remote-Groups healthcheck"
+	line = strings.Join(pyFields(line), " ")
+	if (section == "frontend fe_https" && line == inject+" if host_admin") ||
+		(section == "backend be_access_portal" && (line == inject || line == check)) {
+		return nil
+	}
+	return vErr("HAProxy environment fetch is not allowed here")
+}
+
+func cleanTLSPath(file string) bool {
+	return cleanConfiguredAbsPath(file) == file && file != "" && !strings.ContainsAny(file, ",@")
+}
+
+func publicCAFile(token, file, mtlsDir string) bool {
+	if file == "@system-ca" {
+		return true
+	}
+	if !cleanTLSPath(file) || strings.HasSuffix(strings.ToLower(file), ".key") {
+		return false
+	}
+	if proxyargs.BackendCAFile(file) {
+		return true
+	}
+	if token != "bind" {
+		return false
+	}
+	if mtlsDir = cleanConfiguredAbsPath(mtlsDir); mtlsDir == "" {
+		mtlsDir = "/etc/haproxy/mtls"
+	}
+	return filepath.Dir(file) == mtlsDir && (filepath.Base(file) == "clients-ca.pem" || mtlsTrustFileName.MatchString(filepath.Base(file)))
 }
 
 func cleanConfiguredAbsPath(raw string) string {

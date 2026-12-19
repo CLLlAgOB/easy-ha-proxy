@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,16 @@ func TestBackendProbeDialsOnlyTheResolvedBackend(t *testing.T) {
 	}
 	if out := service.BackendProbe("0.0.0.0", 443); out.Checked {
 		t.Fatalf("unspecified address should not be checked: %+v", out)
+	}
+}
+
+func TestProbeAddressPolicy(t *testing.T) {
+	for literal, allowed := range map[string]bool{
+		"100.100.100.200": false, "fd00:ec2::254": false, "64:ff9b::": false,
+		"64:ff9b:1::": false, "100::": false, "10.0.0.2": true, "fd00:ab::5": true,
+	} {
+		if got := probeAddressAllowed(netip.MustParseAddr(literal)); got != allowed {
+			t.Errorf("probeAddressAllowed(%q) = %t, want %t", literal, got, allowed)
+		}
 	}
 }

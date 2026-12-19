@@ -720,6 +720,9 @@ func loadRuntimeHAProxyDocuments(runtimeDir string) (*pyyaml.Map, *pyyaml.Map, *
 			return nil, nil, nil, false, installerErrorf("Runtime vars.yml site_defaults must be a mapping.")
 		}
 	}
+	if err := validation.ValidateEffectiveSites(rv, rw); err != nil {
+		return nil, nil, nil, false, err
+	}
 	if err := ValidateAutheliaExtraDomains(rv.Value("authelia_extra_domains"), "Runtime vars.yml"); err != nil {
 		return nil, nil, nil, false, err
 	}

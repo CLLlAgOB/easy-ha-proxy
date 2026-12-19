@@ -124,7 +124,7 @@ func ResolveWebhookTarget(ctx context.Context, rawURL string, allowPrivate bool,
 
 	addrs, err := lookup(ctx, hostname)
 	if err != nil {
-		return WebhookTarget{}, fmt.Errorf("the webhook host does not resolve: %v", err)
+		return WebhookTarget{}, errors.New("the webhook host does not resolve")
 	}
 	for _, raw := range addrs {
 		addr := raw.Unmap()
@@ -172,12 +172,12 @@ func (w *WebhookChannel) Post(ctx context.Context, cfg Config, payload map[strin
 	}
 	doc, err := json.Marshal(payload)
 	if err != nil {
-		return false, err.Error()
+		return false, "the webhook payload could not be encoded"
 	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, target.RawURL, bytes.NewReader(doc))
 	if err != nil {
-		return false, err.Error()
+		return false, "the webhook request could not be prepared"
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("User-Agent", WebhookUserAgent)
@@ -211,7 +211,10 @@ func (w *WebhookChannel) Post(ctx context.Context, cfg Config, payload map[strin
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, fmt.Sprintf("the webhook could not be reached: %v", err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return false, "the webhook timed out"
+		}
+		return false, "the webhook could not be reached"
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, WebhookMaxRespBytes))
@@ -219,7 +222,7 @@ func (w *WebhookChannel) Post(ctx context.Context, cfg Config, payload map[strin
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return true, ""
 	}
-	return false, fmt.Sprintf("the webhook answered %s", resp.Status)
+	return false, fmt.Sprintf("the webhook answered HTTP %d", resp.StatusCode)
 }
 
 // EmailChannel delivers plain-text notifications through the mail_relay container.

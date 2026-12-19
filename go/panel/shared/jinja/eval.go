@@ -217,14 +217,7 @@ func (ctx *context) eval(e expr, f *frame) (any, error) {
 			}
 			parts = append(parts, v)
 		}
-		if !ctx.env.Autoescape {
-			var b strings.Builder
-			for _, p := range parts {
-				b.WriteString(Str(p))
-			}
-			return b.String(), nil
-		}
-		return markupJoin(parts), nil
+		return joinWithAutoescape(parts, "", ctx.env.Autoescape)
 	case *nsRefExpr:
 		ns, _ := f.resolve(x.name)
 		return getAttr(ns, x.attr)

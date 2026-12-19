@@ -626,8 +626,7 @@ func sortedUnique(items []string) []any {
 func (a *App) registerAutheliaUsers() {
 	a.Handle("routes.authelia_users", func(c *Ctx) error {
 		users, all, errV := a.Deps.GetAutheliaUsers()
-		msg := c.QueryStr("msg")
-		return c.Render("authelia_users.html", map[string]any{"users": users, "all_groups": all, "error": errV, "message": msg})
+		return c.Render("authelia_users.html", map[string]any{"users": users, "all_groups": all, "error": errV})
 	})
 	a.Handle("routes.authelia_user_new", func(c *Ctx) error {
 		_, all, usersErr := a.Deps.GetAutheliaUsers()
@@ -676,12 +675,14 @@ func (a *App) registerAutheliaUsers() {
 		after := pycompat.CopyMap(fields)
 		after.Set("password", "set")
 		c.RecordRequest("user.create", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(pycompat.NewMap(), after)})
-		return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" created"), 303)
+		c.Flash("User "+username+" created", "success")
+		return c.Redirect(c.URLFor("routes.authelia_users"), 303)
 	})
 	a.Handle("routes.authelia_user_edit", func(c *Ctx) error {
 		username := strings.TrimFunc(c.Args["username"], pycompat.IsSpace)
 		if username == "" {
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Empty username"), 302)
+			c.Flash("Empty username", "danger")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 302)
 		}
 		if c.R.Method == http.MethodPost {
 			displayname := c.FormStrip("displayname")
@@ -751,11 +752,13 @@ func (a *App) registerAutheliaUsers() {
 				return renderErr(e)
 			}
 			c.RecordRequest("user.update", AuditEntry{ObjectType: "user", ObjectID: username, Summary: AuditSummarize(before, after)})
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" updated"), 303)
+			c.Flash("User "+username+" updated", "success")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 303)
 		}
 		user, e := a.Deps.GetAutheliaUser(username)
 		if e != "" {
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", e), 302)
+			c.Flash(e, "danger")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 302)
 		}
 		_, all, _ := a.Deps.GetAutheliaUsers()
 		return c.Render("authelia_user_edit.html", map[string]any{"user": user, "all_groups": all, "error": nil, "is_new": false})
@@ -763,17 +766,21 @@ func (a *App) registerAutheliaUsers() {
 	a.Handle("routes.authelia_user_delete", func(c *Ctx) error {
 		username := strings.TrimFunc(c.Args["username"], pycompat.IsSpace)
 		if username == "" {
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Empty username"), 302)
+			c.Flash("Empty username", "danger")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 302)
 		}
 		if strings.EqualFold(username, strings.TrimFunc(c.User(), pycompat.IsSpace)) {
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "The currently authenticated user cannot be deleted"), 303)
+			c.Flash("The currently authenticated user cannot be deleted", "danger")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 303)
 		}
 		if e := a.Deps.deleteAutheliaUser(username); e != "" {
 			c.RecordRequest("user.delete", AuditEntry{ObjectType: "user", ObjectID: username, Result: auditResultFailure, Detail: e})
-			return c.Redirect(c.URLFor("routes.authelia_users", "msg", "Deletion error: "+username+": "+e), 302)
+			c.Flash("Deletion error: "+username+": "+e, "danger")
+			return c.Redirect(c.URLFor("routes.authelia_users"), 302)
 		}
 		c.RecordRequest("user.delete", AuditEntry{ObjectType: "user", ObjectID: username})
-		return c.Redirect(c.URLFor("routes.authelia_users", "msg", "User "+username+" deleted"), 303)
+		c.Flash("User "+username+" deleted", "success")
+		return c.Redirect(c.URLFor("routes.authelia_users"), 303)
 	})
 	a.Handle("routes.authelia_bans", func(c *Ctx) error {
 		logIP := pycompat.TruncateRunes(pycompat.StripSpace(c.QueryStr("log_ip")), 256)

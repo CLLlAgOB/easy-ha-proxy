@@ -140,10 +140,23 @@ func (service Service) DNSCheck(domain string) api.SimpleDNSCheck {
 	}
 }
 
+var excludedProbePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+}
+
 func probeAddressAllowed(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.Zone() != "" {
 		return false
+	}
+	for _, prefix := range excludedProbePrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
 	}
 	if ip.Is4() {
 		first := ip.As4()[0]

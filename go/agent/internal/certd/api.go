@@ -579,8 +579,14 @@ func Run(opts Options) error {
 		}
 		startup = append(startup, id)
 	}
-	if _, err := d.rebuildClientAuthMaterial(startup); err != nil {
-		log.Printf("cannot prepare client authentication material: %v", err)
+	if lock, err := LockClientAuthStores(d.Opts.MTLSDir); err != nil {
+		log.Printf("cannot lock client authentication material: %v", err)
+	} else {
+		_, err := d.rebuildClientAuthMaterial(startup)
+		lock.Close()
+		if err != nil {
+			log.Printf("cannot prepare client authentication material: %v", err)
+		}
 	}
 	ln, err := unixrpc.ListenUnix(opts.SocketPath, "", opts.GroupName, 0o660)
 	if err != nil {

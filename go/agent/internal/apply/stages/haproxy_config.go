@@ -14,6 +14,7 @@ import (
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"easy-ha-proxy/panel/shared/validation"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	certificates "github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certd"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypolicy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
@@ -93,6 +94,34 @@ func fact(name string, when func(*engine.Run) bool, set func() error) engine.Ste
 	return engine.Step{Name: name, When: when, Build: func(*engine.Run) (engine.Resource, error) { return nil, set() }}
 }
 
+type haproxyClientAuthConfig struct {
+	*engine.File
+	caRoot, mtlsDir string
+	ids             []string
+	restored        bool
+}
+
+func (cfg *haproxyClientAuthConfig) Check(sys *engine.System) (engine.Change, error) {
+	change, err := cfg.File.Check(sys)
+	change.Run = cfg.restored
+	return change, err
+}
+
+func (cfg *haproxyClientAuthConfig) Apply(sys *engine.System, change engine.Change) error {
+	mtlsDir := sys.Path(cfg.mtlsDir)
+	lock, err := certificates.LockClientAuthStores(mtlsDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := certificates.PrepareClientAuthMaterial(certificates.Options{
+		CARootDir: sys.Path(cfg.caRoot), MTLSDir: mtlsDir,
+	}, cfg.ids); err != nil {
+		return err
+	}
+	return cfg.File.Apply(sys, change)
+}
+
 // haproxyConfig transcribes config.yml: the runtime source the panel writes
 // (or else the managed one) and the configuration generation derived from
 // it, HAProxy's private environment, the server-state dumper, the path
@@ -112,6 +141,7 @@ func haproxyConfig(b *Builder) []engine.Step {
 	policyOpts := haproxypolicy.Options{
 		AllowedListFiles: []string{whitelistGlobal, adminAllow, whitelistGeo},
 		MTLSDir:          mtlsDir,
+		CertsDir:         b.S("{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}"),
 	}
 	shieldDir := b.S("{{ guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')) | dirname) }}")
 	shieldEnabled := b.Bool(truthy("guardd_shield | default(true)"))
@@ -145,6 +175,7 @@ func haproxyConfig(b *Builder) []engine.Step {
 		}
 	}
 
+	caRoot := b.S("{{ haproxy_ca_root_dir | default('/etc/haproxy/certificate-authorities') }}")
 	cfg := b.Template("haproxy.cfg.j2", "/etc/haproxy/haproxy.cfg", "root", "haproxy", "0644", LstripBlocks)
 	steps := []engine.Step{
 		assertStep("Validate the HAProxy path shield directory", func(*engine.Run) bool {
@@ -203,12 +234,17 @@ func haproxyConfig(b *Builder) []engine.Step {
 		}, "Refusing an unsafe HAProxy Admin runtime source file. Runtime YAML must be a regular, non-symlink file between 1 byte and 2 MiB."),
 		fact("Read the HAProxy Admin runtime source", complete, slurp(runtimeDir, &runtimeRaw)),
 		fact("Decode the HAProxy Admin runtime source in a private namespace", complete, func() error {
+			var documents [3]*pyyaml.Map
 			for i, name := range []string{"easy_ha_proxy_runtime_vars", "easy_ha_proxy_runtime_websites", "easy_ha_proxy_runtime_tcp"} {
 				v, err := validation.LoadHAProxyYAML(strings.TrimSuffix(runtimeSources[i], ".yml"), runtimeRaw[i])
 				if err != nil {
 					return fmt.Errorf("%s: %w", runtimeSources[i], err)
 				}
+				documents[i] = v
 				b.Set.SetFactRaw(name, v)
+			}
+			if err := validation.ValidateEffectiveSites(documents[0], documents[1]); err != nil {
+				return err
 			}
 			b.Set.SetFact("easy_ha_proxy_runtime_source_active", true)
 			active = true
@@ -311,6 +347,12 @@ func haproxyConfig(b *Builder) []engine.Step {
 					return fmt.Errorf("haproxy -c refused the new configuration (exit %d); /etc/haproxy/haproxy.cfg was left as it was:\n%s", code, out)
 				}
 				return nil
+			}
+			ids := certificates.ClientAuthStoreIDs(f.Content, filepath.Clean(mtlsDir))
+			if len(ids) != 0 {
+				return &haproxyClientAuthConfig{
+					File: f, caRoot: caRoot, mtlsDir: mtlsDir, ids: ids, restored: applyRestored,
+				}, nil
 			}
 			return f, nil
 		}},

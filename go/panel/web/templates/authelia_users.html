@@ -6,6 +6,13 @@
 
 {% block content %}
 
+{% for category, flashed_message in get_flashed_messages(with_categories=true) %}
+  <div class="u-mb-3 alert {% if category == 'danger' %}alert-error{% else %}alert-success{% endif %}"
+       >
+    <span {% if category == 'danger' %}class="notranslate" translate="no" data-i18n-skip{% endif %}>{{ flashed_message }}</span>
+  </div>
+{% endfor %}
+
 {% if error %}
 <div class="u-mb-4 card" >
     <div class="card-header">
@@ -13,17 +20,6 @@
     </div>
     <div  class="u-p-12px-16px text-danger">
         {{ error }}
-    </div>
-</div>
-{% endif %}
-
-{% if message %}
-<div class="u-mb-4 card" >
-    <div class="card-header">
-        <div class="table-title">Message</div>
-    </div>
-    <div  class="u-p-12px-16px text-success">
-        {{ message }}
     </div>
 </div>
 {% endif %}

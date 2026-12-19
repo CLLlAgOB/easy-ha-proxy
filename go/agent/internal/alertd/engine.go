@@ -15,6 +15,7 @@ import (
 var (
 	// ErrInvalid indicates client input validation failure (HTTP 400).
 	ErrInvalid = errors.New("invalid request")
+	ErrBusy    = errors.New("manual alert delivery is temporarily unavailable")
 	// ErrNotFound indicates a missing alert record (HTTP 404).
 	ErrNotFound = errors.New("not found")
 )
@@ -34,6 +35,9 @@ func notFoundErr(msg string) error { return codedError{kind: ErrNotFound, msg: m
 type Engine struct {
 	mu           sync.Mutex
 	configMu     sync.Mutex
+	manualMu     sync.Mutex
+	manualBusy   bool
+	manualNext   time.Time
 	retryMu      sync.Mutex
 	retryTimer   *time.Timer
 	retryDelay   time.Duration
@@ -831,8 +835,9 @@ func (e *Engine) UpdateConfig(ctx context.Context, payload map[string]any) (Conf
 		next.EmailEnabled = !isBool || b
 	}
 	if v, ok := payload["recipient"]; ok {
-		rec := strings.TrimSpace(asString(v))
-		if rec != "" && !emailRe.MatchString(rec) {
+		raw := asString(v)
+		rec := strings.TrimSpace(raw)
+		if hasAnyControlChar(raw) || (rec != "" && !emailRe.MatchString(rec)) {
 			return Config{}, invalidErr("the recipient is not a valid email address")
 		}
 		next.Recipient = rec
@@ -975,7 +980,27 @@ func (e *Engine) CheckMailQueue(ctx context.Context) *bool {
 }
 
 // RetryMail flushes the Postfix queue via `postqueue -f` and schedules a recheck.
+func (e *Engine) beginManualDelivery() (func(), error) {
+	e.manualMu.Lock()
+	defer e.manualMu.Unlock()
+	if e.manualBusy || time.Now().Before(e.manualNext) {
+		return nil, ErrBusy
+	}
+	e.manualBusy = true
+	return func() {
+		e.manualMu.Lock()
+		defer e.manualMu.Unlock()
+		e.manualBusy = false
+		e.manualNext = time.Now().Add(10 * time.Second)
+	}, nil
+}
+
 func (e *Engine) RetryMail(ctx context.Context) (map[string]any, error) {
+	finish, err := e.beginManualDelivery()
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if err := exec.CommandContext(cmdCtx, e.opts.DockerBin, "exec", e.opts.MailRelayContainer, "postqueue", "-f").Run(); err != nil {

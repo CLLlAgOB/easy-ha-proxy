@@ -515,17 +515,26 @@ func rejectUnsafeValues(node any, aliased bool) error {
 
 func rejectAliasedFirst(node any, depth int) error { return nil }
 
+func unsafeTemplateSyntax(value string) bool {
+	return strings.Contains(value, "{{") || strings.Contains(value, "{%") || strings.Contains(value, "{#")
+}
+
+// ValidateAccessRuleValues checks rules before root copies or renders them.
+func ValidateAccessRuleValues(rules any) error {
+	return rejectUnsafeValues(rules, false)
+}
+
 func rejectUnsafe(node any, depth int, aliased bool) (int, error) {
 	if depth > 20 {
 		return 0, newErr("ValueError", "configuration fragment is too deeply nested")
 	}
 	switch x := node.(type) {
 	case string:
-		if utf8.RuneCountInString(x) > 16384 {
+		if utf8.RuneCountInString(x) > 16384 || unsafeTemplateSyntax(x) {
 			return 0, newErr("ValueError", "configuration contains an unsafe string")
 		}
 		for _, r := range x {
-			if r < 32 {
+			if r < 32 || r == 127 {
 				return 0, newErr("ValueError", "configuration contains an unsafe string")
 			}
 		}
@@ -535,7 +544,7 @@ func rejectUnsafe(node any, depth int, aliased bool) (int, error) {
 		var ferr error
 		for _, k := range x.Keys() {
 			ks, ok := k.(string)
-			if !ok || utf8.RuneCountInString(ks) > 128 {
+			if !ok || utf8.RuneCountInString(ks) > 128 || unsafeTemplateSyntax(ks) {
 				return 0, newErr("ValueError", "configuration contains an invalid key")
 			}
 			n, err := rejectUnsafe(x.Value(k), depth+1, aliased)

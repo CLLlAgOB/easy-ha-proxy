@@ -79,6 +79,9 @@ func specFromSourceBundle(b Bundle) (Spec, error) {
 }
 
 func (service *Service) renderHAProxyCfgFromDocuments(sitesDoc, tcpDoc, configVars *pycompat.Map, extra map[string]any) (string, error) {
+	if err := validation.ValidateEffectiveSites(configVars, sitesDoc); err != nil {
+		return "", &RenderError{err.Error()}
+	}
 	spec := configsnapshot.FromDocuments(sitesDoc, tcpDoc, configVars)
 	ctx := map[string]any{}
 	configVars.Each(func(k, v any) { ctx[jinja.Str(k)] = v })

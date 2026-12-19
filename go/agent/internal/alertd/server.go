@@ -91,6 +91,9 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 
 func writeErr(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrBusy):
+		w.Header().Set("Retry-After", "10")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": err.Error()})
 	case errors.Is(err, ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 	case errors.Is(err, ErrNotFound):
@@ -197,6 +200,12 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePostAuth(w, r) {
 		return
 	}
+	finish, err := s.Engine.beginManualDelivery()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer finish()
 	subj := fmt.Sprintf("[%s] easy-ha-proxy alert test", s.Engine.opts.GatewayName)
 	body := "This is a test message from easy-ha-proxy.\n\nIf you received it, alert delivery works.\n"
 	delivered, errs := s.Engine.Deliver(r.Context(), subj, body, "")

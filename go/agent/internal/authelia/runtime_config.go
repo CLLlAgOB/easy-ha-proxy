@@ -17,12 +17,8 @@ func RuntimeAccessRules(path string, managed any) ([]any, bool) {
 	if err != nil {
 		return nil, false
 	}
-	// Refuse malformed documents before taking their rules as the live input.
-	if configMapping(raw) == nil {
-		return nil, false
-	}
-	data, err := pyyaml.Load(raw)
-	if err != nil {
+	data, aliases, err := pyyaml.LoadAliases(raw)
+	if err != nil || aliases || configMapping(raw) == nil {
 		return nil, false
 	}
 	config, _ := data.(*pyyaml.Map)
@@ -41,6 +37,9 @@ func RuntimeAccessRules(path string, managed any) ([]any, bool) {
 		if _, ok := rule.(*pyyaml.Map); !ok {
 			return nil, false
 		}
+	}
+	if ValidateAccessRuleValues(rules) != nil {
+		return nil, false
 	}
 	return rules, true
 }

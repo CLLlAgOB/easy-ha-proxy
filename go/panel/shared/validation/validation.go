@@ -552,14 +552,14 @@ func validateSiteFields(site *pycompat.Map, p string) error {
 	if mtls != nil && !(mtls == "disabled" || mtls == "optional" || mtls == "required") {
 		return ValueErr("%s.mtls_mode must be disabled, optional or required", p)
 	}
-	if mtls == "optional" || mtls == "required" {
-		ca := pycompat.OrStr(site.Value("mtls_ca_id"))
-		if ca == "" {
-			return ValueErr("%s.mtls_ca_id is required when client certificates are enabled", p)
-		}
-		if !CaIDRe.MatchString(ca) {
+	ca := site.Value("mtls_ca_id")
+	if ca != nil && ca != "" {
+		if text, ok := ca.(string); !ok || !CaIDRe.MatchString(text) {
 			return ValueErr("%s.mtls_ca_id: invalid identifier", p)
 		}
+	}
+	if (mtls == "optional" || mtls == "required") && (ca == nil || ca == "") {
+		return ValueErr("%s.mtls_ca_id is required when client certificates are enabled", p)
 	}
 	for _, key := range []string{"access_gate", "access_portal_enabled", "alert_enabled"} {
 		if v := site.Value(key); v != nil && !IsBool(v) {
@@ -748,6 +748,11 @@ func validateErrorExclusions(raw any, label string, exact bool) error {
 
 func validateSiteDefaults(defaults *pycompat.Map) error {
 	const label = "site_defaults"
+	for _, key := range []string{"name", "domain"} {
+		if v := defaults.Value(key); v != nil && v != "" {
+			return ValueErr("%s.%s may only be set on an individual site", label, key)
+		}
+	}
 	if err := validateSiteFields(defaults, label); err != nil {
 		return err
 	}
@@ -969,6 +974,32 @@ func ValidateProtectedVarsUnchanged(existing, candidate *pycompat.Map, allow ...
 func PyEqual(a, b any) bool { return pycompat.Equal(a, b) }
 
 // ValidateConfigData is validate_config_data.
+// ValidateEffectiveSites checks the same recursive merge that the template uses.
+func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
+	defaults := config.Value("site_defaults")
+	if defaults == nil {
+		return nil
+	}
+	sd, ok := defaults.(*pyyaml.Map)
+	if !ok {
+		return ValueErr("site_defaults must be a mapping")
+	}
+	if err := validateSiteDefaults(sd); err != nil {
+		return err
+	}
+	sites, _ := websites.Value("sites").([]any)
+	for i, site := range sites {
+		target, err := jinja.CombineFilter(nil, sd, []any{site, true}, nil)
+		if err != nil {
+			return err
+		}
+		if err := ValidateSite(target, i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ValidateConfigData(kind string, data *pycompat.Map) error {
 	if err := RejectUnsafeScalars(data); err != nil {
 		return err

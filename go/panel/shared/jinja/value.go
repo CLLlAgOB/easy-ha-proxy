@@ -393,6 +393,28 @@ func typeName(v any) string {
 
 // Equal is a == b.
 func Equal(a, b any) bool {
+	budget := comparisonBudget{remaining: maxRepeatItems}
+	return budget.equal(a, b, 0)
+}
+
+type comparisonBudget struct {
+	remaining int
+	exhausted bool
+}
+
+func (budget *comparisonBudget) take(depth int) bool {
+	if budget.exhausted || budget.remaining == 0 || depth > maxRenderDepth {
+		budget.exhausted = true
+		return false
+	}
+	budget.remaining--
+	return true
+}
+
+func (budget *comparisonBudget) equal(a, b any, depth int) bool {
+	if !budget.take(depth) {
+		return false
+	}
 	a, b = normalize(a), normalize(b)
 	if isUndefined(a) || isUndefined(b) {
 		return isUndefined(a) && isUndefined(b)
@@ -415,19 +437,26 @@ func Equal(a, b any) bool {
 		return b == nil
 	case []any:
 		y, ok := b.([]any)
-		return ok && seqEqual(x, y)
+		return ok && budget.seqEqual(x, y, depth+1)
 	case Tuple:
 		y, ok := b.(Tuple)
-		return ok && seqEqual(x, y)
+		return ok && budget.seqEqual(x, y, depth+1)
 	case *Map:
 		y, ok := b.(*Map)
 		if !ok || x.Len() != y.Len() {
 			return false
 		}
+		if x.Len() > budget.remaining {
+			budget.exhausted = true
+			return false
+		}
 		eq := true
 		x.Each(func(k, v any) {
+			if !eq {
+				return
+			}
 			w, found := y.Get(k)
-			if !found || !Equal(v, w) {
+			if !found || !budget.equal(v, w, depth+1) {
 				eq = false
 			}
 		})
@@ -439,12 +468,12 @@ func Equal(a, b any) bool {
 	return false
 }
 
-func seqEqual(a, b []any) bool {
+func (budget *comparisonBudget) seqEqual(a, b []any, depth int) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if !Equal(a[i], b[i]) {
+		if !budget.equal(a[i], b[i], depth) {
 			return false
 		}
 	}
@@ -453,6 +482,14 @@ func seqEqual(a, b []any) bool {
 
 // compare returns -1/0/1 for a < b ordering, or an error for unorderable types.
 func compare(a, b any) (int, error) {
+	budget := comparisonBudget{remaining: maxRepeatItems}
+	return budget.compare(a, b, 0)
+}
+
+func (budget *comparisonBudget) compare(a, b any, depth int) (int, error) {
+	if !budget.take(depth) {
+		return 0, errf("comparison exceeded its complexity budget")
+	}
 	a, b = normalize(a), normalize(b)
 	if ai, af, aint, ok := asNumber(a); ok {
 		if bi, bf, bint, ok2 := asNumber(b); ok2 {
@@ -482,8 +519,8 @@ func compare(a, b any) (int, error) {
 	if x, ok := seqOf(a); ok {
 		if y, ok2 := seqOf(b); ok2 && typeName(a) == typeName(b) {
 			for i := 0; i < len(x) && i < len(y); i++ {
-				if !Equal(x[i], y[i]) {
-					return compare(x[i], y[i])
+				if !budget.equal(x[i], y[i], depth+1) {
+					return budget.compare(x[i], y[i], depth+1)
 				}
 			}
 			switch {
@@ -584,26 +621,57 @@ func length(v any) (int64, error) {
 	return 0, errf("object of type '%s' has no len()", typeName(v))
 }
 
-// markupJoin is jinja2.runtime.markup_join (the ~ operator under autoescape).
-func markupJoin(parts []any) any {
-	html := false
-	for _, p := range parts {
-		if _, ok := p.(Markup); ok {
-			html = true
-		}
+func writeBounded(b *strings.Builder, value string) error {
+	if len(value) > maxOutputBytes-b.Len() {
+		return errf("string operation exceeded the output budget")
 	}
+	b.WriteString(value)
+	return nil
+}
+
+func boundedReplace(s, old, replacement string, n int64, html bool) (any, error) {
+	if len(s) > maxOutputBytes {
+		return nil, errf("string operation exceeded the output budget")
+	}
+	count := strings.Count(s, old)
+	if n >= 0 && n < int64(count) {
+		count = int(n)
+	}
+	delta := len(replacement) - len(old)
+	if delta > 0 && count > (maxOutputBytes-len(s))/delta {
+		return nil, errf("string operation exceeded the output budget")
+	}
+	return strResult(html, strings.Replace(s, old, replacement, count)), nil
+}
+
+func joinValues(parts []any, delimiter any, html bool) (any, error) {
 	var b strings.Builder
-	for _, p := range parts {
-		if html {
-			b.WriteString(string(Escape(p)))
-		} else {
-			b.WriteString(Str(p))
+	sep := strArg(delimiter, html)
+	for i, part := range parts {
+		if i > 0 {
+			if err := writeBounded(&b, sep); err != nil {
+				return nil, err
+			}
+		}
+		if err := writeBounded(&b, strArg(part, html)); err != nil {
+			return nil, err
 		}
 	}
-	if html {
-		return Markup(b.String())
+	return strResult(html, b.String()), nil
+}
+
+func joinWithAutoescape(parts []any, delimiter any, autoescape bool) (any, error) {
+	if autoescape {
+		if _, ok := delimiter.(Markup); ok {
+			return joinValues(parts, delimiter, true)
+		}
+		for _, part := range parts {
+			if _, ok := part.(Markup); ok {
+				return joinValues(parts, delimiter, true)
+			}
+		}
 	}
-	return b.String()
+	return joinValues(parts, delimiter, false)
 }
 
 func floorDiv(a, b int64) int64 {
@@ -680,29 +748,25 @@ func binop(op string, a, b any) (any, error) {
 	}
 	switch op {
 	case "+":
-		if am, ok := a.(Markup); ok {
-			if _, ok2 := isStr(b); ok2 {
-				return am + Escape(b), nil
-			}
-		}
-		if bm, ok := b.(Markup); ok {
-			if _, ok2 := isStr(a); ok2 {
-				return Escape(a) + bm, nil
-			}
-		}
-		if as, ok := a.(string); ok {
-			if bs, ok2 := b.(string); ok2 {
-				return as + bs, nil
+		if _, ok := isStr(a); ok {
+			if _, ok := isStr(b); ok {
+				return joinWithAutoescape([]any{a, b}, "", true)
 			}
 		}
 		if x, ok := a.([]any); ok {
 			if y, ok2 := b.([]any); ok2 {
+				if len(x) > maxRepeatItems-len(y) {
+					return nil, errf("sequence concatenation exceeded the item budget")
+				}
 				out := append(append([]any{}, x...), y...)
 				return out, nil
 			}
 		}
 		if x, ok := a.(Tuple); ok {
 			if y, ok2 := b.(Tuple); ok2 {
+				if len(x) > maxRepeatItems-len(y) {
+					return nil, errf("sequence concatenation exceeded the item budget")
+				}
 				return append(append(Tuple{}, x...), y...), nil
 			}
 		}

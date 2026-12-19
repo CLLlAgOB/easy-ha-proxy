@@ -83,3 +83,34 @@ func TestInternalCAClientTrust(t *testing.T) {
 		t.Fatalf("a root still in the bundle counts though off the list: %v", got)
 	}
 }
+
+func TestPrepareClientTrustKeepsTheLegacyBundle(t *testing.T) {
+	root := t.TempDir()
+	caDir, mtlsDir := filepath.Join(root, "ca"), filepath.Join(root, "mtls")
+	_, authorityPEM := testAuthority(t)
+	writeTestFile(t, filepath.Join(caDir, "external", "office.pem"), string(authorityPEM))
+	writeTestFile(t, filepath.Join(caDir, mtlsTrustFile), `{"ids": ["office"]}`)
+	legacy := filepath.Join(mtlsDir, mtlsBundleName)
+	writeTestFile(t, legacy, "existing bundle")
+	opts := Options{CARootDir: caDir, MTLSDir: mtlsDir}
+	lock, err := LockClientAuthStores(mtlsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := PrepareClientAuthMaterial(opts, []string{"office", "unselected"}); err == nil {
+		t.Fatal("prepared an authority outside the client trust selection")
+	}
+	if _, err := os.Stat(filepath.Join(mtlsDir, "trust-office.pem")); !os.IsNotExist(err) {
+		t.Fatalf("preparation wrote a partial trust store: %v", err)
+	}
+	if err := PrepareClientAuthMaterial(opts, []string{"office"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(mtlsDir, "trust-office.pem")); err != nil || string(got) != string(authorityPEM) {
+		t.Fatalf("wrong public trust material, read error %v", err)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != "existing bundle" {
+		t.Fatalf("legacy bundle modified, read error %v", err)
+	}
+}

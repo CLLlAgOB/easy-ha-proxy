@@ -15,6 +15,7 @@ import (
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
+	"golang.org/x/sys/unix"
 )
 
 func writePublicFile(path string, data []byte) error {
@@ -71,8 +72,10 @@ func (d *Daemon) loadClientAuthIDs() []string {
 	}
 	out := []string{}
 	for _, v := range ids {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
+		if id, ok := v.(string); ok {
+			if safe, err := safeSlug(id); err == nil && id == safe && id == strings.ToLower(id) {
+				out = append(out, id)
+			}
 		}
 	}
 	return out
@@ -124,6 +127,90 @@ func (d *Daemon) issuerListPath(caID string) (string, error) {
 	return filepath.Join(dir, "issuers-"+caID+".list"), nil
 }
 
+// ClientAuthStoreIDs identifies the per-authority stores required by a
+// rendered configuration. Legacy shared stores are left unchanged.
+func ClientAuthStoreIDs(config []byte, mtlsDir string) []string {
+	var ids []string
+	for path := range clientTrustFiles(config) {
+		name := filepath.Base(path)
+		if filepath.Dir(path) == mtlsDir && strings.HasPrefix(name, "trust-") && strings.HasSuffix(name, ".pem") {
+			ids = append(ids, strings.TrimSuffix(strings.TrimPrefix(name, "trust-"), ".pem"))
+		}
+	}
+	sortStrings(ids)
+	return ids
+}
+
+// LockClientAuthStores keeps the shared mTLS files stable until the
+// calling operation closes the returned directory.
+func LockClientAuthStores(dir string) (*os.File, error) {
+	lock, err := hostfile.OpenDirectory(dir, 0o755)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// PrepareClientAuthMaterial prepares only the stores required to validate the
+// candidate. The caller must hold LockClientAuthStores through publication.
+// This never rewrites the bundle or issuer lists of a live legacy configuration.
+func PrepareClientAuthMaterial(opts Options, ids []string) error {
+	d := &Daemon{Opts: opts}
+	trusted := d.loadClientAuthIDs()
+	material := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		if !containsStr(trusted, id) {
+			return vErr("certificate authority %s is not enabled for client authentication", pyRepr(id))
+		}
+		certs, err := d.caCertificates(id)
+		if err != nil {
+			return err
+		}
+		for _, cert := range certs {
+			material[id] = append(material[id], certPEM(cert)...)
+		}
+	}
+	for _, id := range ids {
+		if err := writePublicFile(filepath.Join(opts.MTLSDir, "trust-"+id+".pem"), material[id]); err != nil {
+			return err
+		}
+	}
+	revoked := filepath.Join(opts.MTLSDir, mtlsRevokedName)
+	if !isFile(revoked) {
+		return writePublicFile(revoked, []byte(mtlsEmptyMarker))
+	}
+	return nil
+}
+
+func (d *Daemon) liveClientTrustFiles() map[string]bool {
+	raw, _ := os.ReadFile(d.Opts.HAProxyCfg)
+	return clientTrustFiles(raw)
+}
+
+func clientTrustFiles(raw []byte) map[string]bool {
+	inUse := map[string]bool{}
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		fields := bytes.Fields(line)
+		if len(fields) == 0 || !bytes.Equal(fields[0], []byte("bind")) {
+			continue
+		}
+		for i := 2; i+1 < len(fields); i++ {
+			if bytes.Equal(fields[i], []byte("ca-file")) {
+				inUse[string(fields[i+1])] = true
+			}
+		}
+	}
+	return inUse
+}
+
+func (d *Daemon) clientTrustInUse(id string, paths map[string]bool) bool {
+	return paths[filepath.Join(d.Opts.MTLSDir, "trust-"+id+".pem")]
+}
+
 // rebuildClientAuthMaterial is _rebuild_client_auth_material.
 func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, error) {
 	dir, err := d.mtlsDir(true)
@@ -132,6 +219,7 @@ func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, e
 	}
 	resolved := map[string][]string{}
 	order := []string{}
+	materials := map[string][]byte{}
 	var bundle []byte
 	seenCNs := map[string]string{}
 	for _, id := range ids {
@@ -157,11 +245,18 @@ func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, e
 			order = append(order, id)
 		}
 		resolved[id] = names
+		var material []byte
 		for _, c := range certs {
-			bundle = append(bundle, certPEM(c)...)
+			material = append(material, certPEM(c)...)
 		}
+		materials[id] = material
 	}
 	for _, id := range order {
+		material := materials[id]
+		if err := writePublicFile(filepath.Join(dir, "trust-"+id+".pem"), material); err != nil {
+			return nil, err
+		}
+		bundle = append(bundle, material...)
 		path, err := d.issuerListPath(id)
 		if err != nil {
 			return nil, err
@@ -174,6 +269,7 @@ func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, e
 			return nil, err
 		}
 	}
+	inUse := d.liveClientTrustFiles()
 	liveRaw, _ := os.ReadFile(d.Opts.HAProxyCfg)
 	live := strings.ToValidUTF8(string(liveRaw), "�")
 	for _, path := range globSorted(filepath.Join(dir, "issuers-*.list")) {
@@ -187,6 +283,14 @@ func (d *Daemon) rebuildClientAuthMaterial(ids []string) (map[string][]string, e
 			}
 		} else {
 			_ = os.Remove(path)
+		}
+	}
+	for _, path := range globSorted(filepath.Join(dir, "trust-*.pem")) {
+		id := strings.TrimPrefix(stem(path), "trust-")
+		if _, ok := materials[id]; !ok && !d.clientTrustInUse(id, inUse) {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return nil, err
+			}
 		}
 	}
 	content := bundle
@@ -255,6 +359,20 @@ func (d *Daemon) handleCAClientAuth(body map[string]any) (int, map[string]any) {
 		}
 	}
 	d.caMu.Lock()
+	lock, err := LockClientAuthStores(d.Opts.MTLSDir)
+	if err != nil {
+		d.caMu.Unlock()
+		return 500, map[string]any{"ok": false, "error": "cannot lock client authentication material: " + pyOSErr(err)}
+	}
+	defer lock.Close()
+	previous := d.loadClientAuthIDs()
+	inUse := d.liveClientTrustFiles()
+	for _, id := range previous {
+		if !containsStr(ids, id) && d.clientTrustInUse(id, inUse) {
+			d.caMu.Unlock()
+			return 409, map[string]any{"ok": false, "error": "Change the client certificate authority of the sites that use it and apply the configuration before removing it from the trust list."}
+		}
+	}
 	resolved, err := d.rebuildClientAuthMaterial(ids)
 	if err != nil {
 		d.caMu.Unlock()
@@ -657,6 +775,10 @@ func (d *Daemon) handleExternalCADelete(body map[string]any) (int, map[string]an
 	if !isFile(path) {
 		d.caMu.Unlock()
 		return 404, map[string]any{"ok": false, "error": "certificate authority was not found"}
+	}
+	if d.clientTrustInUse(caID, d.liveClientTrustFiles()) {
+		d.caMu.Unlock()
+		return 409, map[string]any{"ok": false, "error": "Change the client certificate authority of the sites that use it and apply the configuration before deleting it."}
 	}
 	trustedBefore := containsStr(d.loadClientAuthIDs(), caID)
 	kept, err := d.trashPut("external_ca", caID, []string{path}, pyx.StrOr(body["actor"]), d.certDetails(path),

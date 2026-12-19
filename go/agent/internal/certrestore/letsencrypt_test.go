@@ -12,12 +12,16 @@ func TestRenewalPolicy(t *testing.T) {
 	const standalone = "version = 5.5.0\narchive_dir = /etc/letsencrypt/archive/example.test\n" +
 		"privkey = /etc/letsencrypt/live/example.test/privkey.pem\n[renewalparams]\nauthenticator = standalone\n"
 	const profile = "[renewalparams]\nauthenticator = dns-cloudflare\ndns_cloudflare_credentials = "
-	for _, data := range []string{standalone + "[[webroot_map]]\n", profile + DefaultDNSCredentialsDir + "/operator.ini\n"} {
+	for _, data := range []string{standalone + "[[webroot_map]]\n\n[acme_renewal_info]\nari_retry_after = 2026-12-18T16:01:00.123456\n", standalone + "http01_address = 0.0.0.0\nhttp01_port = 8000\nautorenew = False\n", standalone + "server = https://acme-v02.api.letsencrypt.org/directory\n", profile + DefaultDNSCredentialsDir + "/operator.ini\n"} {
 		if !SafeRenewal([]byte(data), root, DefaultDNSCredentialsDir, "example.test") {
 			t.Errorf("refused supported renewal config %q", data)
 		}
 	}
 	for _, data := range []string{
+		standalone + "# line\r\n",
+		standalone + "# line\u2028",
+		standalone + "# line\xff",
+		standalone + "server = https://acme.example.test/directory\n",
 		standalone + "manual-auth-hook = disabled\n",
 		strings.Replace(standalone, "= standalone", "= webroot", 1),
 		standalone + "[[webroot_map]]\nexample.test = /unmanaged\n",

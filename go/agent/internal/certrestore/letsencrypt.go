@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const DefaultDNSCredentialsDir = "/etc/easy-ha-proxy/dns-providers"
@@ -37,17 +40,28 @@ func AllowedLEPath(parts []string) bool {
 // this project. Any path Certbot uses to write lineage data is tied to the
 // imported certificate name. DNS credentials belong to the destination host.
 func SafeRenewal(data []byte, root, dnsDir, lineage string) bool {
-	if strings.ContainsAny(string(data), "\x00\ufeff") {
+	if !utf8.Valid(data) {
+		return false
+	}
+	text := string(data)
+	if strings.ContainsFunc(text, func(r rune) bool {
+		return r != '\n' && r != '\t' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\ufeff')
+	}) {
 		return false
 	}
 	section := ""
-	for line := range strings.SplitSeq(string(data), "\n") {
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if line == "[renewalparams]" && section == "" {
 			section = "renewalparams"
+			continue
+		}
+		if line == "[acme_renewal_info]" && (section == "renewalparams" || section == "empty map") {
+			section = "acme_renewal_info"
 			continue
 		}
 		if line == "[[webroot_map]]" && section == "renewalparams" {
@@ -67,10 +81,17 @@ func SafeRenewal(data []byte, root, dnsDir, lineage string) bool {
 		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
 			value = value[1 : len(value)-1]
 		}
-		if strings.HasSuffix(key, "_hook") || strings.HasPrefix(key, "webroot") {
+		if seen[key] || !renewalKeyAllowed(section, key) {
 			return false
 		}
+		seen[key] = true
 		switch key {
+		case "ari_retry_after":
+			if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+				if _, err := time.Parse("2006-01-02T15:04:05.999999999", value); err != nil {
+					return false
+				}
+			}
 		case "archive_dir":
 			if value != filepath.Join(root, "archive", lineage) {
 				return false
@@ -93,13 +114,47 @@ func SafeRenewal(data []byte, root, dnsDir, lineage string) bool {
 			if !safeCredentialPath(dnsDir, value) {
 				return false
 			}
-		default:
-			if strings.HasSuffix(key, "_credentials") || strings.HasSuffix(key, "_path") || strings.HasSuffix(key, "_dir") {
+		case "http01_address":
+			if value != "0.0.0.0" {
+				return false
+			}
+		case "http01_port":
+			if value != "8000" {
+				return false
+			}
+		case "autorenew":
+			if value != "True" && value != "False" {
+				return false
+			}
+		case "server":
+			switch value {
+			case "https://acme-v02.api.letsencrypt.org/directory", "https://acme-staging-v02.api.letsencrypt.org/directory", "https://acme-v01.api.letsencrypt.org/directory":
+			default:
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func renewalKeyAllowed(section, key string) bool {
+	if section == "acme_renewal_info" {
+		return key == "ari_retry_after"
+	}
+	if section == "" {
+		switch key {
+		case "version", "archive_dir", "cert", "privkey", "chain", "fullchain":
+			return true
+		}
+		return false
+	}
+	switch key {
+	case "account", "authenticator", "installer", "key_type", "elliptic_curve", "rsa_key_size", "pref_challs", "reuse_key", "must_staple", "server", "http01_address", "http01_port", "autorenew",
+		"dns_cloudflare_credentials", "dns_digitalocean_credentials", "dns_rfc2136_credentials",
+		"dns_cloudflare_propagation_seconds", "dns_digitalocean_propagation_seconds", "dns_rfc2136_propagation_seconds", "dns_route53_propagation_seconds":
+		return section == "renewalparams"
+	}
+	return false
 }
 
 func safeCredentialPath(dir, value string) bool {

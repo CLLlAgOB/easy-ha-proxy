@@ -2,6 +2,7 @@ package stages
 
 import (
 	"crypto/sha1"
+	"easy-ha-proxy/panel/shared/pyyaml"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -261,6 +262,46 @@ func autheliaMailNotifyState(b *Builder) engine.Step {
 		Build: b.Template("mail-notify.json.j2", "{{ easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy') }}/mail-notify.json", "root", "root", "0600")}
 }
 
+// Installer rules have historically used this placeholder for domain names.
+// Expand only that placeholder in the domain field, without evaluating Jinja.
+func managedAutheliaRules(input any, rootDomain string) any {
+	rules, ok := input.([]any)
+	if !ok {
+		return input
+	}
+	expanded := make([]any, len(rules))
+	expandDomain := func(value any) any {
+		if domain, ok := value.(string); ok {
+			return strings.ReplaceAll(domain, "{{ root_domain }}", rootDomain)
+		}
+		return value
+	}
+	for i, value := range rules {
+		rule, ok := value.(*pyyaml.Map)
+		expanded[i] = value
+		if !ok {
+			continue
+		}
+		domain, ok := rule.Get("domain")
+		if !ok {
+			continue
+		}
+		copy := pyyaml.NewMap()
+		rule.Each(copy.Set)
+		if domains, ok := domain.([]any); ok {
+			next := make([]any, len(domains))
+			for j, item := range domains {
+				next[j] = expandDomain(item)
+			}
+			copy.Set("domain", next)
+		} else {
+			copy.Set("domain", expandDomain(domain))
+		}
+		expanded[i] = copy
+	}
+	return expanded
+}
+
 // autheliaConfig transcribes config.yml for a role entry (install or
 // config): the files, then restart.yml (config) or start.yml (install) when
 // one of them changed or a restart is forced.
@@ -278,15 +319,25 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 		autheliaMailNotifyState(b),
 		{Name: "Deploy Authelia configuration", Register: "authelia_cfg_t",
 			Build: func(r *engine.Run) (engine.Resource, error) {
-				if r.Mode == engine.Plan && useRuntimeRules {
-					// Project the same sync that update does, without touching managed YAML.
-					managed, err := b.Set.Template("{{ authelia_access_control_rules | default([]) }}")
+				const rulesName = "authelia_access_control_rules"
+				var managed any
+				if b.Set.Has(rulesName) {
+					rules, err := b.Set.Get(rulesName)
 					if err != nil {
 						return nil, err
 					}
+					managed = managedAutheliaRules(rules, b.S("{{ root_domain }}"))
+					b.Set.SetFactRaw(rulesName, managed)
+				}
+				if r.Mode == engine.Plan && useRuntimeRules {
+					// Project the same sync that update does, without touching managed YAML.
 					if rules, ok := authelia.RuntimeAccessRules(r.Sys.Path(path), managed); ok {
-						b.Set.SetFact("authelia_access_control_rules", rules)
+						managed = rules
+						b.Set.SetFactRaw(rulesName, rules)
 					}
+				}
+				if err := authelia.ValidateAccessRuleValues(managed); err != nil {
+					return nil, err
 				}
 				resource, err := template(r)
 				if err != nil {

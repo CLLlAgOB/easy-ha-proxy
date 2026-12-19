@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -234,12 +235,11 @@ func strMethod(s string, html bool, name string) (any, bool) {
 		}), true
 	case "replace":
 		return Func(func(args []any, _ *Map) (any, error) {
-			n := -1
+			n := int64(-1)
 			if len(args) > 2 {
-				c, _, _, _ := asNumber(args[2])
-				n = int(c)
+				n, _, _, _ = asNumber(args[2])
 			}
-			return strResult(html, strings.Replace(s, strArg(argOr(args, nil, 0, "", ""), html), strArg(argOr(args, nil, 1, "", ""), html), n)), nil
+			return boundedReplace(s, strArg(argOr(args, nil, 0, "", ""), html), strArg(argOr(args, nil, 1, "", ""), html), n, html)
 		}), true
 	case "join":
 		return Func(func(args []any, _ *Map) (any, error) {
@@ -247,11 +247,7 @@ func strMethod(s string, html bool, name string) (any, bool) {
 			if err != nil {
 				return nil, err
 			}
-			parts := make([]string, len(items))
-			for i, it := range items {
-				parts[i] = strArg(it, html)
-			}
-			return strResult(html, strings.Join(parts, s)), nil
+			return joinValues(items, strResult(html, s), html)
 		}), true
 	case "title":
 		return Func(func([]any, *Map) (any, error) { return strResult(html, pyTitle(s)), nil }), true
@@ -358,11 +354,17 @@ func pyCapitalize(s string) string {
 
 // strFormat is str.format for "{}", "{0}" and "{name}" fields.
 func strFormat(s string, html bool, args []any, kwargs *Map) (any, error) {
+	if len(s) > maxOutputBytes {
+		return nil, errf("formatted string exceeds the output budget")
+	}
 	var b strings.Builder
 	auto := 0
 	rs := []rune(s)
 	for i := 0; i < len(rs); i++ {
 		c := rs[i]
+		if b.Len() > maxOutputBytes-utf8.RuneLen(c) {
+			return nil, errf("formatted string exceeds the output budget")
+		}
 		if c == '{' {
 			if i+1 < len(rs) && rs[i+1] == '{' {
 				b.WriteRune('{')
@@ -429,7 +431,9 @@ func strFormat(s string, html bool, args []any, kwargs *Map) (any, error) {
 					text = string(m)
 				}
 			}
-			b.WriteString(text)
+			if err := writeBounded(&b, text); err != nil {
+				return nil, err
+			}
 			i = end
 			continue
 		}
