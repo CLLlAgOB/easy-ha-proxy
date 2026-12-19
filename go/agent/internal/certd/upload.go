@@ -485,31 +485,80 @@ func (d *Daemon) handleCertsImportForm(form *multipartForm) (int, map[string]any
 			}
 		}
 	}
+	if status, err := d.installImportedCertificates(destination, pemData, caPath, oldCA, canonical); err != nil {
+		return status, map[string]any{"ok": false, "error": err.Error(), "completed": done}
+	}
 	if destination != "" {
-		ok, _, _, stderr, err := d.activateServerPEM(destination, pemData, false, false)
-		if err != nil {
-			panic(err)
-		}
-		if !ok {
-			return 400, map[string]any{"ok": false, "error": "HAProxy rejected the certificate and the previous one was restored: " +
-				pyx.TruncRunes(strings.TrimSpace(stderr), 300), "completed": done}
-		}
 		done = append(done, "server certificate installed for "+domain)
 	}
 	if caPath != "" {
-		var err error
-		switch {
-		case oldCA == nil:
-			err = writeNewExternalCA(caPath, canonical)
-		case !bytes.Equal(oldCA, canonical):
-			err = hostfile.WriteAtomic(caPath, canonical, 0o644)
-		}
-		if err != nil {
-			panic(err)
-		}
 		done = append(done, "certificate authority "+pyRepr(caID)+" imported")
 	}
 	return 200, merge(map[string]any{"ok": true, "completed": done, "message": strings.Join(done, "; ")}, plan.summary)
+}
+
+// installImportedCertificates saves the verified authority before installing
+// the server PEM. The caller holds the CA and client trust locks when caPath
+// is set, so a failed activation can safely undo this import's CA change.
+func (d *Daemon) installImportedCertificates(destination string, pemData []byte, caPath string, oldCA, newCA []byte) (int, error) {
+	caChanged := caPath != "" && !bytes.Equal(oldCA, newCA)
+	if caChanged {
+		var err error
+		if oldCA == nil {
+			err = writeNewExternalCA(caPath, newCA)
+			if os.IsExist(err) {
+				return 409, fmt.Errorf("a certificate authority already exists under this name")
+			}
+		} else {
+			err = hostfile.WriteAtomic(caPath, newCA, 0o644)
+			if err != nil {
+				// An error syncing the directory can follow a successful rename.
+				current, readErr := hostfile.ReadRegular(caPath, int64(len(newCA)))
+				if readErr == nil && bytes.Equal(current, newCA) {
+					err = errors.Join(err, restoreImportedAuthority(caPath, oldCA))
+				}
+			}
+		}
+		if err != nil {
+			return 500, fmt.Errorf("could not save the certificate authority: %w", err)
+		}
+	}
+	if destination == "" {
+		return 200, nil
+	}
+
+	ok, _, _, stderr, err := d.activateServerPEM(destination, pemData, false, false)
+	if ok && err == nil {
+		return 200, nil
+	}
+	status := 500
+	if err == nil {
+		status = 400
+		err = fmt.Errorf("HAProxy rejected the certificate and the previous one was restored: %s",
+			pyx.TruncRunes(strings.TrimSpace(stderr), 300))
+	}
+	if caChanged {
+		if rollbackErr := restoreImportedAuthority(caPath, oldCA); rollbackErr != nil {
+			return 500, errors.Join(err, rollbackErr)
+		}
+	}
+	return status, err
+}
+
+func restoreImportedAuthority(path string, previous []byte) error {
+	var err error
+	if previous == nil {
+		err = os.Remove(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+	} else {
+		err = hostfile.WriteAtomic(path, previous, 0o644)
+	}
+	if err != nil {
+		return fmt.Errorf("could not restore the previous certificate authority: %w", err)
+	}
+	return nil
 }
 
 func (d *Daemon) handleCertsUploadForm(form *multipartForm) (int, map[string]any) {
@@ -620,6 +669,8 @@ func (d *Daemon) handleExternalCAUploadForm(form *multipartForm) (int, map[strin
 	if caID == "internal" {
 		return 400, map[string]any{"ok": false, "error": "the CA identifier 'internal' is reserved"}
 	}
+	d.caMu.Lock()
+	defer d.caMu.Unlock()
 	ext, err := d.prepareCASubdir("external", true)
 	if err != nil {
 		return 400, map[string]any{"ok": false, "error": err.Error()}

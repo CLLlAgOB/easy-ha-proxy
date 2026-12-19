@@ -214,9 +214,13 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	hapTop, leTop, caTop := filepath.Base(hapDir), filepath.Base(leRoot), filepath.Base(caRoot)
 	written, skipped := 0, 0
 	budget := d.Opts.MaxArchiveExpanded
-	// A site pause must not move certificates halfway through the restore.
+	// Keep CA mutations and site pauses out of the restore's file updates.
+	d.caMu.Lock()
 	d.certFilesMu.Lock()
-	unlockFiles := sync.OnceFunc(d.certFilesMu.Unlock)
+	unlockFiles := sync.OnceFunc(func() {
+		d.certFilesMu.Unlock()
+		d.caMu.Unlock()
+	})
 	defer unlockFiles()
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
