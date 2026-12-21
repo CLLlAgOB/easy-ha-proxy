@@ -1246,7 +1246,8 @@ frontend fe_https
 frontend fe_http80
     bind ipv4@*:80
     mode http
-    option dontlognull
+    # Empty connections must also stay out of req_tot, which guardd compares with the access log.
+    option http-ignore-probes
 
     acl ip_whitelist src -f {{ whitelist_global_file }}
 {% if admin_ips_enabled %}
