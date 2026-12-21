@@ -432,7 +432,11 @@ func EnsureSecuritySecrets(out io.Writer, directory string) error {
 	if truthy(data.Value("haproxy_admin_proxy_secret")) {
 		return nil
 	}
-	data.Set("haproxy_admin_proxy_secret", tokenURLSafe(48))
+	proxySecret, err := tokenURLSafe(48)
+	if err != nil {
+		return installerErrorf("Cannot generate the internal proxy secret: %v", err)
+	}
+	data.Set("haproxy_admin_proxy_secret", proxySecret)
 	if err := WriteYAML(path, data, 0o600); err != nil {
 		return err
 	}

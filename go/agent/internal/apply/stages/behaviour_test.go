@@ -693,10 +693,11 @@ func TestAChangedHAProxyEnvironmentRestartsInsteadOfReloading(t *testing.T) {
 		part := Part{Name: "haproxy/handlers", Role: "haproxy", File: "handlers"}
 		b := &Builder{Set: mustSet(t, repoRoot(t), part), Sys: sys, Shared: map[string]any{}}
 		steps := append(handlerValidateHaproxy(b), handlerApplyHaproxy(b)...)
-		r := engine.NewRun(engine.Apply, sys, nil)
+		var registers []string
 		if changed != "" {
-			r.MarkChanged(changed)
+			registers = append(registers, changed)
 		}
+		r := engine.NewRun(engine.Apply, sys, nil, registers...)
 		if err := r.Do("handlers", steps); err != nil {
 			t.Fatal(err)
 		}

@@ -25,9 +25,9 @@ import (
 
 // Paths specifies the template, active configuration, sources and snapshots.
 type Paths struct {
-	BaseDir                                                                                              string
-	HAPTemplate, HAProxyCfgPath, WebsitesYAML, TCPYAML, UDPYAML, ConfigYAML, HAProxyBackupDir, StatePath string
-	StateWebsites, StateTCP, StateVars, PendingTxPath                                                    string
+	BaseDir                                                                            string
+	HAPTemplate, HAProxyCfgPath, WebsitesYAML, TCPYAML, UDPYAML, ConfigYAML, StatePath string
+	StateWebsites, StateTCP, StateVars, PendingTxPath                                  string
 }
 
 // Service coordinates rendering, source storage and the controld transaction.

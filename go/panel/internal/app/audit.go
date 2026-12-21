@@ -30,8 +30,7 @@ func (c *Ctx) RecordRequest(action string, e AuditEntry) bool {
 		e.ActorType = "user"
 	}
 	if e.SourceIP == "" {
-		forwarded := strings.Split(c.R.Header.Get("X-Forwarded-For"), ",")
-		ip := strings.TrimSpace(forwarded[0])
+		ip := c.trustedClientIP()
 		if ip == "" {
 			ip = remoteHost(c.R.RemoteAddr)
 		}

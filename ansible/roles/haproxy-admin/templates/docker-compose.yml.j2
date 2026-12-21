@@ -41,7 +41,6 @@ services:
       - "{{ haproxy_admin_data_dir }}:/var/lib/haproxy-admin"
       - "/opt/authelia/logs:/opt/authelia/logs:ro"
       - "/etc/haproxy:/etc/haproxy:ro"
-      - "{{ whitelist_global_file }}:{{ whitelist_global_file }}:rw"
       - "{{ whitelist_geo_file }}:{{ whitelist_geo_file }}:rw"
       - "/var/log/haproxy.log:/var/log/haproxy.log:ro"
       - "/run/haproxy:/run/haproxy:ro"

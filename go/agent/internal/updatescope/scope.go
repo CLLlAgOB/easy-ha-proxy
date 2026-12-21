@@ -175,7 +175,6 @@ var Rules = []Rule{
 	{cert + "/templates/906-deliver-certificates.sh.j2", tags("crt-hooks")},
 	{cert + "/templates/910-mail-notify.sh.j2", tags("crt-notify")},
 	{cert + "/templates/mail-notify.json.j2", tags("crt-notify")},
-	{cert + "/templates/_san_flags.j2", nil},
 
 	// Authelia's host daemons. Its configuration and container are not
 	// mapped: those go through the full stack.

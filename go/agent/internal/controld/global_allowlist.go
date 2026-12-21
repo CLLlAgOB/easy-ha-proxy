@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"easy-ha-proxy/panel/shared/allowlist"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,39 +44,53 @@ func (d *Daemon) globalAllowlist(parts []string) (allowlist.Reply, error) {
 
 func (d *Daemon) withGlobalAllowlist(edit func([]string) ([]string, allowlist.Reply)) (allowlist.Reply, error) {
 	path := d.Opts.WhitelistGlobalPath
-	flags := os.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	dir, err := hostfile.OpenDirectory(filepath.Dir(path), 0)
+	if errors.Is(err, os.ErrNotExist) && edit == nil {
+		return allowlist.Reply{Missing: true}, nil
+	}
+	if err != nil {
+		return allowlist.Reply{}, err
+	}
+	defer dir.Close()
+
+	// Lock the directory, whose inode stays the same across list replacements.
 	lock := unix.LOCK_SH
 	if edit != nil {
-		flags = os.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK
 		lock = unix.LOCK_EX
 	}
-	f, err := os.OpenFile(path, flags, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		if edit == nil {
-			return allowlist.Reply{Missing: true}, nil
+	dirFD := int(dir.Fd())
+	if err := unix.Flock(dirFD, lock); err != nil {
+		return allowlist.Reply{}, err
+	}
+	name := filepath.Base(path)
+	fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing && edit == nil {
+		return allowlist.Reply{Missing: true}, nil
+	}
+	if err != nil && !missing {
+		return allowlist.Reply{}, err
+	}
+	var original unix.Stat_t
+	var raw []byte
+	mode, uid, gid := os.FileMode(0o644), -1, -1
+	if !missing {
+		f := os.NewFile(uintptr(fd), path)
+		defer f.Close()
+		if err := unix.Fstat(fd, &original); err != nil {
+			return allowlist.Reply{}, err
 		}
-		f, err = os.OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0o644)
-	}
-	if err != nil {
-		return allowlist.Reply{}, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return allowlist.Reply{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return allowlist.Reply{}, fmt.Errorf("global allow list is not a regular file: %s", path)
-	}
-	if err := unix.Flock(int(f.Fd()), lock); err != nil {
-		return allowlist.Reply{}, err
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxGlobalAllowlistBytes+1))
-	if err != nil {
-		return allowlist.Reply{}, err
-	}
-	if len(raw) > maxGlobalAllowlistBytes {
-		return allowlist.Reply{}, errors.New("global allow list is too large")
+		if original.Mode&unix.S_IFMT != unix.S_IFREG {
+			return allowlist.Reply{}, fmt.Errorf("global allow list is not a regular file: %s", path)
+		}
+		raw, err = io.ReadAll(io.LimitReader(f, maxGlobalAllowlistBytes+1))
+		if err != nil {
+			return allowlist.Reply{}, err
+		}
+		if len(raw) > maxGlobalAllowlistBytes {
+			return allowlist.Reply{}, errors.New("global allow list is too large")
+		}
+		mode, uid, gid = os.FileMode(original.Mode).Perm(), int(original.Uid), int(original.Gid)
 	}
 	lines := allowlist.Lines(string(raw))
 	if edit == nil {
@@ -87,32 +103,25 @@ func (d *Daemon) withGlobalAllowlist(edit func([]string) ([]string, allowlist.Re
 	if !result.Added && len(result.Removed) == 0 {
 		return result, nil
 	}
-	current, err := os.Lstat(path)
-	if err != nil {
-		return allowlist.Reply{}, err
-	}
-	if !os.SameFile(info, current) {
-		return allowlist.Reply{}, errors.New("global allow list was replaced during the edit; retry")
-	}
 	text := strings.Join(updated, "")
 	if len(text) > maxGlobalAllowlistBytes {
 		return allowlist.Reply{}, errors.New("global allow list is too large")
 	}
-	if _, err := f.WriteAt([]byte(text), 0); err != nil {
-		return allowlist.Reply{}, err
+	check := func() error {
+		var current unix.Stat_t
+		err := unix.Fstatat(dirFD, name, &current, unix.AT_SYMLINK_NOFOLLOW)
+		if missing {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		} else if err == nil && original.Dev == current.Dev && original.Ino == current.Ino &&
+			original.Ctim == current.Ctim && original.Mtim == current.Mtim && original.Size == current.Size {
+			return nil
+		}
+		return errors.New("global allow list changed during the edit; retry")
 	}
-	if err := f.Truncate(int64(len(text))); err != nil {
+	if err := hostfile.WriteAtomicCheckedAt(dir, name, []byte(text), mode, uid, gid, check); err != nil {
 		return allowlist.Reply{}, err
-	}
-	if err := f.Sync(); err != nil {
-		return allowlist.Reply{}, err
-	}
-	current, err = os.Lstat(path)
-	if err != nil {
-		return allowlist.Reply{}, err
-	}
-	if !os.SameFile(info, current) {
-		return allowlist.Reply{}, errors.New("global allow list was replaced during the edit; retry")
 	}
 	return result, nil
 }

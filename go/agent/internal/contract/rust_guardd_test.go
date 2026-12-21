@@ -1,9 +1,11 @@
 package contract
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -328,13 +330,35 @@ func TestGuarddAPIRespondsWhileAlertdIOIsBlocked(t *testing.T) {
 		"ALERTD_SOCKET_PATH="+alertSock, "ALERTD_TOKEN=alert-test-token")
 	defer killIfRunning(p)
 
-	// Wait for the engine_failing alert after consecutive poll failures,
-	// then hold the connection open.
-	stalled := accept(t, alertLn, 20*time.Second)
-	stalled.SetDeadline(time.Now().Add(3 * time.Second))
-	req := recv(t, stalled, 4096)
-	if !strings.Contains(string(req), "security.engine_failing") {
-		t.Fatalf("no engine_failing alert: %q", req)
+	// A scheduled summary can arrive before the watchdog alert. Acknowledge
+	// other alerts so only engine_failing blocks the real daemon.
+	const acknowledged = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+	deadline := time.Now().Add(20 * time.Second)
+	var stalled net.Conn
+	for stalled == nil {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatal("no engine_failing alert before deadline")
+		}
+		conn := accept(t, alertLn, remaining)
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			t.Fatalf("read alert request: %v", err)
+		}
+		var alert struct {
+			Rule string `json:"rule"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&alert); err != nil {
+			t.Fatalf("decode alert: %v", err)
+		}
+		req.Body.Close()
+		if alert.Rule == "security.engine_failing" {
+			stalled = conn
+			stalled.SetDeadline(time.Now().Add(3 * time.Second))
+		} else {
+			send(t, conn, acknowledged)
+			conn.Close()
+		}
 	}
 	started := time.Now()
 	stream := dial(t, api, time.Second)
@@ -347,7 +371,7 @@ func TestGuarddAPIRespondsWhileAlertdIOIsBlocked(t *testing.T) {
 	if elapsed >= time.Second {
 		t.Fatalf("health took %s while alertd blocked", elapsed)
 	}
-	send(t, stalled, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+	send(t, stalled, acknowledged)
 	stalled.Close()
 	p.cmd.Process.Signal(syscall.SIGTERM)
 	waitExit(t, p, 5*time.Second)

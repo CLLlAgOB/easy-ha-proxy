@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Error is UpdatedError: an expected failure safe to return to the web UI.
@@ -39,6 +40,7 @@ const (
 	maxProgressTask        = 160
 	autoCheckRetrySeconds  = 3600
 	autoCheckPollSeconds   = 60
+	completedJobRetention  = 90 * 24 * time.Hour
 	systemdRunPath         = "/usr/bin/systemd-run"
 	systemctlPath          = "/usr/bin/systemctl"
 	transientStopTimeout   = 30
@@ -54,6 +56,7 @@ const (
 
 var (
 	identifierRe     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	stateTempRe      = regexp.MustCompile(`^\.[a-z0-9-]+\.json\.[1-9][0-9]*\.[0-9a-f]{12}\.tmp$`)
 	bootIDRe         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	actorRe          = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,128}$`)
 	sourceRevisionRe = regexp.MustCompile(`^[0-9a-f]{40,64}$`)

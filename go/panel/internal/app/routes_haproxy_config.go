@@ -61,9 +61,15 @@ func (c *Ctx) silentJSONMap() any {
 	return v
 }
 
-// trustedClientIP is _trusted_client_ip.
+// The authenticated proxy supplies the peer IP. HAProxy replaces the
+// header, and proxies that append their peer put it at the end.
 func (c *Ctx) trustedClientIP() string {
-	raw, _, _ := strings.Cut(c.R.Header.Get("X-Forwarded-For"), ",")
+	values := c.R.Header.Values("X-Forwarded-For")
+	if len(values) == 0 {
+		return ""
+	}
+	raw := values[len(values)-1]
+	raw = raw[strings.LastIndexByte(raw, ',')+1:]
 	if a, ok := validation.PyIPAddress(strings.TrimSpace(raw)); ok {
 		return a.String()
 	}

@@ -260,11 +260,11 @@ func TestARuleEditedByHandIsNotAPortalRule(t *testing.T) {
 func TestNoSiteMayTakeASignInPortal(t *testing.T) {
 	newSignInFixture(t, signInVarsWithOther, "sites: []\n")
 	site := pycompat.NewMap("name", "portal", "domain", "x.other.test", "alt_names", []any{"aut.other.test"})
-	if got := testDeps.SiteIdentityConflict(site, nil); got != signInPortalTaken {
+	if got := validation.SiteIdentityConflict(site, nil, testDeps.signInPortalConflict); got != signInPortalTaken {
 		t.Fatalf("%q", got)
 	}
 	site.Set("paused", true)
-	if got := testDeps.SiteIdentityConflict(site, nil); got != "" {
+	if got := validation.SiteIdentityConflict(site, nil, testDeps.signInPortalConflict); got != "" {
 		t.Fatalf("a paused site serves nothing: %q", got)
 	}
 }

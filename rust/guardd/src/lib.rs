@@ -40,12 +40,11 @@ pub use livebuf::{LiveBuffer, LiveRecord};
 pub use parser::{extract_host, parse_access_line, parse_stamp, ParsedRequest};
 pub use reqlog::RequestLog;
 pub use runtime::{
-    banned_now, list_tables, load_config, parse_table, read_table, runtime_command, GuardConfig,
-    RuntimeError,
+    banned_now, load_config, parse_table, read_table, runtime_command, GuardConfig, RuntimeError,
 };
 pub use scoring::{
-    enforceable, ip_family, score_events, state_for, ExclusionModel, ScoreContribution,
-    ScoreResult, ScoringPolicy, StoredEvent, Verdict,
+    enforceable, score_events, state_for, ExclusionModel, ScoreContribution, ScoreResult,
+    ScoringPolicy, StoredEvent, Verdict,
 };
 pub use secdb::SecurityDatabase;
 pub use signatures::{

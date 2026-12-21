@@ -63,7 +63,7 @@ func stateTestService(t *testing.T) *Service {
 			HAProxyCfgPath: filepath.Join(root, "haproxy.cfg"),
 			WebsitesYAML:   filepath.Join(source, "websites.yml"), TCPYAML: filepath.Join(source, "tcp.yml"),
 			UDPYAML: filepath.Join(source, "udp.yml"), ConfigYAML: filepath.Join(source, "vars.yml"),
-			HAProxyBackupDir: backup, StatePath: filepath.Join(backup, "last_applied_state.json"),
+			StatePath:     filepath.Join(backup, "last_applied_state.json"),
 			StateWebsites: filepath.Join(backup, "last_applied_websites.yml"),
 			StateTCP:      filepath.Join(backup, "last_applied_tcp.yml"),
 			StateVars:     filepath.Join(backup, "last_applied_vars.yml"),

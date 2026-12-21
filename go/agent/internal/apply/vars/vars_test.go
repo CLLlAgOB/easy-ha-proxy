@@ -104,9 +104,6 @@ func TestRoleDefaultsFollowThePlayAndTheRunningRole(t *testing.T) {
 	if v := get(t, beta, "beta_derived"); v != "from-beta/example-alpha" {
 		t.Fatalf("a default reading another role's default: %v", v)
 	}
-	if beta.Source("shared") != "role beta defaults (running role)" {
-		t.Fatalf("source: %s", beta.Source("shared"))
-	}
 }
 
 // Ansible 2.17 renders to text, then turns text that looks like a list, a

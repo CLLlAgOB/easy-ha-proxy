@@ -679,8 +679,8 @@ func TestPayloadACLSkipsUnknownAccountAndPreservesInstallerFiles(t *testing.T) {
 	dropData := filepath.Join(root, "config", "old.yml")
 	writeText(t, keepEnv, "KEEP=1\n")
 	writeText(t, dropData, "old\n")
-	if err := removePathsPreserving([]string{root}, []string{keepEnv}); err != nil {
-		t.Fatalf("removePathsPreserving: %v", err)
+	if err := removeOnePreserving(root, append(effectiveRestorePreservedPaths(), keepEnv)); err != nil {
+		t.Fatalf("removeOnePreserving: %v", err)
 	}
 	if !lexists(keepEnv) || lexists(dropData) {
 		t.Fatalf("keepEnv=%v dropData=%v", lexists(keepEnv), lexists(dropData))

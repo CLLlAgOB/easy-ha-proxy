@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/netip"
 	"os"
@@ -62,7 +63,7 @@ func TestUDPForwardGeneratorValidationAndFailover(t *testing.T) {
 	// Reject loopback backend.
 	badCfg := filepath.Join(dir, "bad.yml")
 	_ = os.WriteFile(badCfg, []byte("udp_forwards:\n  - name: bad\n    listen_port: 53\n    backend_host: 127.0.0.1\n    backend_port: 53\n"), 0o644)
-	if _, err := LoadUDPForwards(UDPForwardOptions{ConfigPath: badCfg}); err == nil {
+	if _, err := (UDPForwardOptions{ConfigPath: badCfg}).loadForwards(io.Discard); err == nil {
 		t.Fatal("loopback backend_host must be rejected")
 	}
 }

@@ -97,13 +97,6 @@ func firstNonEmptyStr(values ...string) string {
 	return ""
 }
 
-func enforceConfigPolicy(raw []byte) error {
-	if err := haproxypolicy.Validate(raw); err != nil {
-		return vErr("%s", err)
-	}
-	return nil
-}
-
 func (d *Daemon) policyOptions() haproxypolicy.Options {
 	return haproxypolicy.Options{
 		AllowedListFiles: []string{d.Opts.WhitelistGlobalPath, d.Opts.AdminAllowlistPath, d.Opts.WhitelistGeoPath},

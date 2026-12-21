@@ -120,7 +120,7 @@ func TestFetchAgentVerifiedAndRejectedCases(t *testing.T) {
 	goodSums := []byte(fmt.Sprintf("%s  sbin/easy-ha-proxy-agent\n", sha256Hex(agent)))
 
 	startFakeRegistry(t, agent, goodSums, testRevision)
-	got, err := FetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64")
+	got, err := fetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64", nil)
 	if err != nil {
 		t.Fatalf("FetchAgent failed: %v", err)
 	}
@@ -130,20 +130,20 @@ func TestFetchAgentVerifiedAndRejectedCases(t *testing.T) {
 
 	// Wrong revision
 	startFakeRegistry(t, agent, goodSums, strings.Repeat("f", 40))
-	if _, err := FetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64"); err == nil || !strings.Contains(err.Error(), "built from") {
+	if _, err := fetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64", nil); err == nil || !strings.Contains(err.Error(), "built from") {
 		t.Fatalf("expected built-from error, got %v", err)
 	}
 
 	// Bad checksum
 	badSums := []byte(strings.Repeat("0", 64) + "  sbin/easy-ha-proxy-agent\n")
 	startFakeRegistry(t, agent, badSums, testRevision)
-	if _, err := FetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64"); err == nil || !strings.Contains(err.Error(), "SHA256SUMS") {
+	if _, err := fetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "arm64", nil); err == nil || !strings.Contains(err.Error(), "SHA256SUMS") {
 		t.Fatalf("expected SHA256SUMS error, got %v", err)
 	}
 
 	// Missing platform
 	startFakeRegistry(t, agent, goodSums, testRevision)
-	if _, err := FetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "amd64"); err == nil || !strings.Contains(err.Error(), "no linux/amd64") {
+	if _, err := fetchAgent("clllagob/haproxy-admin-ui:native-alpha-0123456789ab", testRevision, "amd64", nil); err == nil || !strings.Contains(err.Error(), "no linux/amd64") {
 		t.Fatalf("expected platform error, got %v", err)
 	}
 }

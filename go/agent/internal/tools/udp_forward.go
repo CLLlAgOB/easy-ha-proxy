@@ -366,11 +366,6 @@ func (o UDPForwardOptions) normalizeBackup(m *pyyaml.Map, backendIP string, bs, 
 	return &UDPBackup{Host: host, IP: ip, Start: start, End: end, Check: check, HealthPort: healthPort}, nil
 }
 
-// LoadUDPForwards is load_forwards; logw receives the generator's log lines.
-func LoadUDPForwards(opts UDPForwardOptions) ([]UDPForward, error) {
-	return opts.loadForwards(io.Discard)
-}
-
 func (o UDPForwardOptions) loadForwards(logw io.Writer) ([]UDPForward, error) {
 	path := o.ConfigPath
 	raw, err := hostfile.ReadRegular(path, 1024*1024)

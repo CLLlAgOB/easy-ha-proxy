@@ -98,32 +98,6 @@ impl Engine {
         }
     }
 
-    /// One piece of the background read-back; Some(wait) while more remains.
-    pub fn continue_refill_step(&mut self) -> Option<Duration> {
-        let (inode, boundary, horizon) = self.refill_resume.take()?;
-        let live = self.live.clone()?;
-        if boundary == 0 || self.live_full() {
-            return None;
-        }
-        if stat_inode_size(&self.config.log_file).map(|(i, _)| i) != Some(inode) {
-            return None;
-        }
-        let started = Instant::now();
-        let start = boundary.saturating_sub(LIVE_REFILL_CHUNK_BYTES);
-        let Ok((records, reached_back, first)) = self.read_back(start, boundary, horizon) else {
-            return None;
-        };
-        if let Some(first_ts) = records.first().map(|r| r.ts) {
-            lock(&live).refill(records, if reached_back { horizon } else { first_ts });
-        }
-        if reached_back {
-            return None;
-        }
-        let next = if first < boundary { first } else { start };
-        self.refill_resume = Some((inode, next, horizon));
-        Some(started.elapsed().max(Duration::from_millis(50)))
-    }
-
     // -- the live buffer's memory -------------------------------------------------
 
     pub(super) fn load_live_budget(&self) -> Value {

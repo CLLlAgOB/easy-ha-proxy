@@ -1,12 +1,5 @@
 package app
 
-import (
-	"easy-ha-proxy/panel/shared/pycompat"
-	"easy-ha-proxy/panel/shared/validation"
-)
+import "easy-ha-proxy/panel/shared/validation"
 
 type ValueError = validation.ValueError
-
-func (deps *Deps) SiteIdentityConflict(candidate *pycompat.Map, others []any) string {
-	return validation.SiteIdentityConflict(candidate, others, deps.signInPortalConflict)
-}

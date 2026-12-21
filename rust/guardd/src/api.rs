@@ -2,14 +2,13 @@
 //! `guardd.api.GuardHandler`, with the same payloads, status codes and token.
 
 use crate::constants::{
-    clamp_str, decision_feed_kinds, detection_host, utc_now, utc_now_f, ADAPTIVE_BAN_CODE,
-    CANDIDATE_MIN_ADDRESSES, CANDIDATE_TTL, CUSTOM_CATEGORY, DECISION_FEED_SOURCES,
-    MAX_CUSTOM_RULES, MAX_TOKEN_LENGTH, QUALITY_MAX_DAYS, SIGNATURE_OVERRIDES_KEY,
-    UNKNOWN_HOSTS_TTL, WOULD_BAN_SCORE,
+    clamp_str, decision_feed_kinds, utc_now, utc_now_f, ADAPTIVE_BAN_CODE, CANDIDATE_MIN_ADDRESSES,
+    CANDIDATE_TTL, CUSTOM_CATEGORY, DECISION_FEED_SOURCES, MAX_CUSTOM_RULES, MAX_TOKEN_LENGTH,
+    QUALITY_MAX_DAYS, SIGNATURE_OVERRIDES_KEY, UNKNOWN_HOSTS_TTL, WOULD_BAN_SCORE,
 };
 use crate::engine::{dismiss_candidate, dismissed_candidates, EngineError, Shared};
 use crate::live::DIGEST_BOUNDS_MS;
-use crate::livebuf::{live_filters, truthy};
+use crate::livebuf::live_filters;
 use crate::reqlog::{RequestLog, RequestQuery};
 use crate::runtime::banned_now;
 use crate::scoring::ScoringPolicy;
@@ -1593,14 +1592,6 @@ pub fn request_log_wanted(
         "off" => false,
         _ => config.request_log_enabled,
     }
-}
-
-pub fn detection_host_ok(h: &str) -> bool {
-    detection_host(h).is_ok()
-}
-
-pub fn truthy_param(v: Option<&String>) -> bool {
-    truthy(v)
 }
 
 #[cfg(test)]

@@ -13,6 +13,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func ReleaseMaintenanceLock() {
+	if maintenanceLockFD >= 0 {
+		_ = unix.Close(maintenanceLockFD)
+		maintenanceLockFD = -1
+	}
+	_ = os.Unsetenv(MaintenanceLockHeldEnv)
+}
+
 func resetLockHooks(t *testing.T) {
 	t.Helper()
 	origLockPath := maintenanceLockPath

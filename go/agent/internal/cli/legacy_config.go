@@ -119,10 +119,12 @@ func writeLegacyYAML(path string, data *pyyaml.Map) error {
 	return os.Chmod(path, 0o600)
 }
 
-func tokenURLSafe(nBytes int) string {
+func tokenURLSafe(nBytes int) (string, error) {
 	buf := make([]byte, nBytes)
-	_, _ = rand.Read(buf)
-	return base64.RawURLEncoding.EncodeToString(buf)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
 // Only known portable settings are carried from the panel's old vars.yml.
@@ -362,7 +364,11 @@ func PrepareLegacyConfig(liveDir, controllerDir, outputDir string, stdout io.Wri
 	secretsData.Set("authelia_jwt_secret", mapNested(liveAuthelia, "identity_validation", "reset_password", "jwt_secret"))
 	secretsData.Set("authelia_storage_key", mapNested(liveAuthelia, "storage", "encryption_key"))
 	secretsData.Set("mail_smtp_pass", mailPass)
-	secretsData.Set("haproxy_admin_proxy_secret", tokenURLSafe(48))
+	proxySecret, err := tokenURLSafe(48)
+	if err != nil {
+		return prepErrorf("Cannot generate the internal proxy secret: %v", err)
+	}
+	secretsData.Set("haproxy_admin_proxy_secret", proxySecret)
 
 	var missingSecrets []string
 	for _, key := range []string{"authelia_session_secret", "authelia_jwt_secret", "authelia_storage_key"} {

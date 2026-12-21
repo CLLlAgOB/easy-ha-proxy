@@ -395,6 +395,7 @@ func (d *Daemon) newJob(operation string, values map[string]any) (map[string]any
 	}
 	d.stateMu.Lock()
 	defer d.stateMu.Unlock()
+	d.pruneCompletedJobs()
 	path, _ := d.statePath(jobID)
 	if err := d.atomicJSON(path, state); err != nil {
 		return nil, err
@@ -636,10 +637,41 @@ func (d *Daemon) activeJob() map[string]any {
 	return nil
 }
 
+// Keep the full recent history and at least the number of completed jobs
+// the API can list. Pending jobs are always available for recovery.
+// The caller either holds stateMu or is running startup recovery.
+func (d *Daemon) pruneCompletedJobs() {
+	cutoff := d.now().Add(-completedJobRetention)
+	keep := max(d.Opts.ListLimit, 1)
+	for _, job := range d.scanJobs(0) {
+		switch job["status"] {
+		case "completed", "failed", "interrupted":
+		default:
+			continue
+		}
+		if keep > 0 {
+			keep--
+			continue
+		}
+		completed, err := time.Parse(time.RFC3339Nano, pyx.StrOr(job["completed_at"]))
+		if err != nil || !completed.Before(cutoff) {
+			continue
+		}
+		path, err := d.statePath(pyx.StrOr(job["id"]))
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.Printf("Cannot remove expired update job %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
 func (d *Daemon) recoverStaleJobs() error {
 	if err := d.stopOrphanTransientJobs(); err != nil {
 		return err
 	}
+	d.removeAbandonedStateFiles()
 	for _, job := range d.scanJobs(0) {
 		if !activeStatus(job["status"]) {
 			continue
@@ -668,7 +700,38 @@ func (d *Daemon) recoverStaleJobs() error {
 			_ = os.Remove(path)
 		}
 	}
+	d.pruneCompletedJobs()
 	return nil
+}
+
+// Recovery runs before opening the API, after the old workers have stopped.
+func (d *Daemon) removeAbandonedStateFiles() {
+	for _, dir := range []string{d.Opts.StateRoot, d.Opts.JobsDir(), d.Opts.OSSecurityRoot()} {
+		dirInfo, err := pyx.Lstat(dir)
+		if err != nil || !dirInfo.Mode.IsDir() || dirInfo.UID != d.rootUID {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				log.Printf("Cannot inspect update state directory %s: %v", dir, err)
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if !stateTempRe.MatchString(entry.Name()) {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			info, err := pyx.Lstat(path)
+			if err != nil || !info.Mode.IsRegular() || info.UID != d.rootUID || info.Nlink != 1 {
+				continue
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				log.Printf("Cannot remove abandoned update state %s: %v", path, err)
+			}
+		}
+	}
 }
 
 func (d *Daemon) stopOrphanTransientJobs() error {

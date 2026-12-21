@@ -269,16 +269,6 @@ func (s *Set) Raw(name string) (any, bool) {
 	return nil, false
 }
 
-// Source names the source a variable's value comes from.
-func (s *Set) Source(name string) string {
-	for i := len(s.layers) - 1; i >= 0; i-- {
-		if _, ok := s.layers[i].values.Get(name); ok {
-			return s.layers[i].name
-		}
-	}
-	return ""
-}
-
 // Names lists every name the playbook's sources define: role defaults,
 // inventory, vars_files, secrets, set_fact, role parameters and extra
 // variables; facts and magic variables are left out.

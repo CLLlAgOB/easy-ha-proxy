@@ -1171,10 +1171,18 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		secretValues = pyyaml.DeepCopy(existingSecrets).(*pyyaml.Map)
 	} else {
 		secretValues = pyyaml.NewMap()
-		secretValues.Set("authelia_session_secret", randomHex(64))
-		secretValues.Set("authelia_jwt_secret", randomHex(64))
-		secretValues.Set("authelia_storage_key", randomHex(64))
-		secretValues.Set("haproxy_admin_proxy_secret", tokenURLSafe(48))
+		for _, key := range []string{"authelia_session_secret", "authelia_jwt_secret", "authelia_storage_key"} {
+			secret, err := randomHex(64)
+			if err != nil {
+				return "", installerErrorf("Cannot generate the Authelia secrets: %v", err)
+			}
+			secretValues.Set(key, secret)
+		}
+		proxySecret, err := tokenURLSafe(48)
+		if err != nil {
+			return "", installerErrorf("Cannot generate the internal proxy secret: %v", err)
+		}
+		secretValues.Set("haproxy_admin_proxy_secret", proxySecret)
 	}
 	if changeMail {
 		notifier, smtpAuth, autheliaProtocol := "filesystem", "off", "smtp"
@@ -1304,10 +1312,12 @@ func defaultAutheliaRules(adminDomain, autheliaDomain string) []any {
 	return []any{r1, r2, r3, r4}
 }
 
-func randomHex(nBytes int) string {
+func randomHex(nBytes int) (string, error) {
 	b := make([]byte, nBytes)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func stringsToAnySlice(list []string) []any {

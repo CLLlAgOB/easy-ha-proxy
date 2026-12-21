@@ -108,7 +108,7 @@ func newDeps(cfg *config.Config) *Deps {
 			HAProxyCfgPath: configured(cfg.HAProxyCfg, "/etc/haproxy/haproxy.cfg"),
 			WebsitesYAML:   filepath.Join(source, "websites.yml"),
 			TCPYAML:        filepath.Join(source, "tcp.yml"), UDPYAML: filepath.Join(source, "udp.yml"),
-			ConfigYAML: filepath.Join(source, "vars.yml"), HAProxyBackupDir: backup,
+			ConfigYAML:    filepath.Join(source, "vars.yml"),
 			StatePath:     filepath.Join(backup, "last_applied_state.json"),
 			StateWebsites: filepath.Join(backup, "last_applied_websites.yml"),
 			StateTCP:      filepath.Join(backup, "last_applied_tcp.yml"),

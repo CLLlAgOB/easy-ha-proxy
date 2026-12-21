@@ -105,13 +105,6 @@ func (c *Client) Command(ctx context.Context, cmd string) (string, error) {
 // StatRow represents one parsed row from `show stat`.
 type StatRow map[string]string
 
-// ObjectKey identifies a HAProxy frontend, backend, or server object.
-type ObjectKey struct {
-	Kind   string // "frontend", "backend", "server"
-	Proxy  string
-	Server string
-}
-
 // ShowStat executes `show stat` and returns parsed rows.
 func (c *Client) ShowStat(ctx context.Context) ([]StatRow, error) {
 	raw, err := c.Command(ctx, "show stat")
@@ -119,15 +112,6 @@ func (c *Client) ShowStat(ctx context.Context) ([]StatRow, error) {
 		return nil, err
 	}
 	return ParseShowStat(raw), nil
-}
-
-// ShowInfo executes `show info` and returns key/value pairs.
-func (c *Client) ShowInfo(ctx context.Context) (map[string]string, error) {
-	raw, err := c.Command(ctx, "show info")
-	if err != nil {
-		return nil, err
-	}
-	return ParseShowInfo(raw), nil
 }
 
 // ParseShowStat parses HAProxy `show stat` CSV output matching Python `metricsd.runtime.parse_show_stat`.
@@ -180,41 +164,4 @@ func ParseShowStat(payload string) []StatRow {
 		}
 	}
 	return rows
-}
-
-// ParseShowInfo parses HAProxy `show info` lines (`Key: Value`).
-func ParseShowInfo(payload string) map[string]string {
-	out := make(map[string]string)
-	for _, rawLine := range strings.Split(payload, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		k, v, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(k)
-		if key != "" {
-			out[key] = strings.TrimSpace(v)
-		}
-	}
-	return out
-}
-
-// Classify returns the ObjectKey for a stat row, or (zero, false) if invalid.
-func Classify(row StatRow) (ObjectKey, bool) {
-	proxy := strings.TrimSpace(row["pxname"])
-	svname := strings.TrimSpace(row["svname"])
-	if proxy == "" || svname == "" {
-		return ObjectKey{}, false
-	}
-	switch svname {
-	case "FRONTEND":
-		return ObjectKey{Kind: "frontend", Proxy: proxy, Server: ""}, true
-	case "BACKEND":
-		return ObjectKey{Kind: "backend", Proxy: proxy, Server: ""}, true
-	default:
-		return ObjectKey{Kind: "server", Proxy: proxy, Server: svname}, true
-	}
 }

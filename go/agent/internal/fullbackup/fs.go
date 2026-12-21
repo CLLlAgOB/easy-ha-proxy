@@ -127,16 +127,6 @@ var clearConfigRoots = func(roots []string, dirsBefore map[string]bool) error {
 	return removePaths(remove)
 }
 
-func removePathsPreserving(paths, extraPreserved []string) error {
-	preserved := append(effectiveRestorePreservedPaths(), extraPreserved...)
-	for _, p := range paths {
-		if err := removeOnePreserving(p, preserved); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func removeOnePreserving(p string, preserved []string) error {
 	clean := filepath.Clean(p)
 	if pathIsPreserved(clean, preserved) {

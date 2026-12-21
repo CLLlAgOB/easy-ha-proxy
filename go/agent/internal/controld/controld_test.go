@@ -8,8 +8,16 @@ import (
 	"testing"
 
 	"easy-ha-proxy/panel/shared/jinja"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypolicy"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
+
+func enforceConfigPolicy(raw []byte) error {
+	if err := haproxypolicy.Validate(raw); err != nil {
+		return vErr("%s", err)
+	}
+	return nil
+}
 
 const goodConfig = `global
     user haproxy

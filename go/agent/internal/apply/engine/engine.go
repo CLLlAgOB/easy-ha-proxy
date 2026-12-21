@@ -114,9 +114,6 @@ func (r *Run) ChangedAny(registers ...string) bool {
 	return false
 }
 
-// MarkChanged records a change made outside a step's resource.
-func (r *Run) MarkChanged(register string) { r.changed[register] = true }
-
 // Notified lists the handlers the run's steps notified, in order, each once.
 func (r *Run) Notified() []string { return append([]string(nil), r.notified...) }
 

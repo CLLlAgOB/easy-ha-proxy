@@ -31,15 +31,6 @@ var handlerOrder = []Part{
 	}},
 }
 
-// HandlerTopics lists the topics the Go handlers listen on, in order.
-func HandlerTopics() []string {
-	out := make([]string, len(handlerOrder))
-	for i, h := range handlerOrder {
-		out[i] = h.File
-	}
-	return out
-}
-
 // FlushHandlers runs every notified handler, in definition order, until
 // none is left (meta: flush_handlers, and the end of a play). A topic no Go
 // handler listens on is an error: Ansible would have refused the notify.
@@ -134,7 +125,6 @@ var alertLine = regexp.MustCompile(`.*(ALERT|WARNING).*`)
 
 // cfgTest is the validate handler's haproxy -c, which apply reads.
 type cfgTest struct {
-	ran  bool
 	code int
 }
 
@@ -165,7 +155,7 @@ func handlerValidateHaproxy(b *Builder) []engine.Step {
 				if err != nil {
 					return engine.Change{}, err
 				}
-				out, test.ran, test.code = o, true, code
+				out, test.code = o, code
 				return engine.Change{Summary: fmt.Sprintf("rc=%d", code)}, nil
 			}}},
 		{Name: "show pretty syntax error", When: func(*engine.Run) bool { return test.code != 0 },

@@ -1,7 +1,6 @@
 //! The live activity buffer and its aggregation (Python `guardd.live`, the
 //! parts beyond the minute digests and the refusal rule in `live`).
 
-use crate::constants::clamp_str;
 use crate::live::live_refusal;
 use crate::parser::ParsedRequest;
 use crate::reqlog::{
@@ -1329,17 +1328,6 @@ impl LiveBuffer {
             "diagnostic": {"source": "guardd"},
         })
     }
-}
-
-/// An integer query parameter, clamped, with a default.
-pub fn int_param(
-    raw: &HashMap<String, String>,
-    name: &str,
-    default: i64,
-    min_v: i64,
-    max_v: i64,
-) -> i64 {
-    clamp_str(raw.get(name).map(String::as_str), default, min_v, max_v)
 }
 
 #[cfg(test)]

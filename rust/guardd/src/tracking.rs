@@ -238,11 +238,6 @@ impl IpMemory {
         Some(&self.slots[id].activity)
     }
 
-    pub fn get_mut(&mut self, ip: &str) -> Option<&mut IpActivity> {
-        let &id = self.index.get(ip)?;
-        Some(&mut self.slots[id].activity)
-    }
-
     /// Touch an IP at timestamp `ts`, promoting from probation to protected on second hit.
     pub fn touch(&mut self, ip: &str, ts: i64) -> &mut IpActivity {
         if let Some(&id) = self.index.get(ip) {

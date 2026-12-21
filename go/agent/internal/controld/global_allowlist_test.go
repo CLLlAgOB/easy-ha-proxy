@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"easy-ha-proxy/panel/shared/allowlist"
 )
 
 func TestGlobalAllowlistUsesTheCurrentHostFile(t *testing.T) {
@@ -25,6 +27,11 @@ func TestGlobalAllowlistUsesTheCurrentHostFile(t *testing.T) {
 	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
+	beforeEdit, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer beforeEdit.Close()
 	d := &Daemon{Opts: Options{WhitelistGlobalPath: path}}
 	result, err := d.globalAllowlist([]string{"toggle", "192.0.2.3/32"})
 	if err != nil || !result.Added {
@@ -45,6 +52,40 @@ func TestGlobalAllowlistUsesTheCurrentHostFile(t *testing.T) {
 	previous, err := io.ReadAll(old)
 	if err != nil || string(previous) != "192.0.2.1/32\n" {
 		t.Fatalf("old inode was changed: %q, %v", previous, err)
+	}
+	priorEdit, err := io.ReadAll(beforeEdit)
+	if err != nil || string(priorEdit) != "# host edit\n192.0.2.2/32\n" {
+		t.Fatalf("inode from before the API edit was changed: %q, %v", priorEdit, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("permissions after publication: %v, %v", info, err)
+	}
+}
+
+func TestGlobalAllowlistKeepsAnIndependentFileUpdate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "whitelist.ip")
+	if err := os.WriteFile(path, []byte("192.0.2.1/32\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(dir, "next")
+	if err := os.WriteFile(next, []byte("192.0.2.2/32\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{Opts: Options{WhitelistGlobalPath: path}}
+	_, err := d.withGlobalAllowlist(func(lines []string) ([]string, allowlist.Reply) {
+		if err := os.Rename(next, path); err != nil {
+			t.Fatal(err)
+		}
+		return allowlist.Toggle(lines, "192.0.2.3/32", true)
+	})
+	if err == nil {
+		t.Fatal("an edit of the previous revision unexpectedly succeeded")
+	}
+	current, err := os.ReadFile(path)
+	if err != nil || string(current) != "192.0.2.2/32\n" {
+		t.Fatalf("independent update: %q, %v", current, err)
 	}
 }
 

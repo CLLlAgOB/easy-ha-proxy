@@ -105,15 +105,6 @@ func HoldMaintenanceLock(path string) error {
 	return nil
 }
 
-// ReleaseMaintenanceLock closes the lock fd if held by this process (used by tests).
-func ReleaseMaintenanceLock() {
-	if maintenanceLockFD >= 0 {
-		_ = unix.Close(maintenanceLockFD)
-		maintenanceLockFD = -1
-	}
-	_ = os.Unsetenv(MaintenanceLockHeldEnv)
-}
-
 // RebootRequired reports whether the OS indicates a pending reboot.
 func RebootRequired() bool {
 	return rebootRequiredFn()

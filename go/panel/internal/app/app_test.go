@@ -26,6 +26,27 @@ func testApp(t *testing.T) *App {
 	return app
 }
 
+func TestTrustedClientIPUsesTheLastAddressSuppliedByTheProxy(t *testing.T) {
+	for _, tc := range []struct {
+		values []string
+		want   string
+	}{
+		{nil, ""},
+		{[]string{"192.0.2.10"}, "192.0.2.10"},
+		{[]string{"198.51.100.10, 192.0.2.10"}, "192.0.2.10"},
+		{[]string{"198.51.100.10", "2001:db8::1"}, "2001:db8::1"},
+		{[]string{"192.0.2.10, unknown"}, ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for _, raw := range tc.values {
+			req.Header.Add("X-Forwarded-For", raw)
+		}
+		if got := (&Ctx{R: req}).trustedClientIP(); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.values, got, tc.want)
+		}
+	}
+}
+
 func TestAppDependenciesAreIsolated(t *testing.T) {
 	newPanel := func(text string) *App {
 		t.Helper()

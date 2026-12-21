@@ -66,8 +66,8 @@ func mustSetWith(t *testing.T, root string, part Part, extra map[string]any) *va
 // Every topic a part notifies has a Go handler.
 func TestEveryNotifiedTopicHasAHandler(t *testing.T) {
 	topics := map[string]bool{}
-	for _, name := range HandlerTopics() {
-		topics[name] = true
+	for _, handler := range handlerOrder {
+		topics[handler.File] = true
 	}
 	for _, name := range []string{validateHaproxy, applyHaproxy, apparmorRsyslog, buildPEMs, "Restart Docker"} {
 		if !topics[name] {

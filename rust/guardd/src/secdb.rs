@@ -1084,17 +1084,6 @@ impl SecurityDatabase {
         Ok(out)
     }
 
-    pub fn strike_count(&self, ip: &str, since: i64) -> i64 {
-        self.scalar_i64(
-            "SELECT COUNT(*) FROM security_events WHERE ip = ?1 AND event_type = ?2 AND ts >= ?3",
-            &[
-                SqlValue::Text(ip.into()),
-                SqlValue::Text(EVENT_BAN_APPLIED.into()),
-                SqlValue::Integer(since),
-            ],
-        )
-    }
-
     pub fn ip_facts(&self, ip: &str) -> Value {
         self.rows(
             "SELECT s.first_seen, s.last_seen, s.excluded, s.exclusion_reason, \

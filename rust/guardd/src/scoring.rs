@@ -4,7 +4,7 @@ use crate::runtime::GuardConfig;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 
 pub const EVENT_SCANNER_PATH: &str = "SCANNER_PATH";
@@ -499,16 +499,6 @@ fn is_local_addr(addr: IpAddr) -> bool {
 /// True for routable/enforceable IPv4 addresses (mirrors Python `guardd.constants.enforceable`).
 pub fn enforceable(ip: &str) -> bool {
     ip.parse::<Ipv4Addr>().is_ok()
-}
-
-pub fn ip_family(ip: &str) -> i64 {
-    if ip.parse::<Ipv4Addr>().is_ok() {
-        4
-    } else if ip.parse::<Ipv6Addr>().is_ok() {
-        6
-    } else {
-        0
-    }
 }
 
 #[cfg(test)]

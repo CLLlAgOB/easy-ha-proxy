@@ -512,14 +512,6 @@ pub fn parse_table(payload: &str) -> HashMap<String, HashMap<String, String>> {
     rows
 }
 
-/// List stick-table names via `show table`.
-pub fn list_tables(socket_path: &str) -> Result<Vec<String>, RuntimeError> {
-    Ok(list_tables_with_fill(socket_path)?
-        .into_iter()
-        .map(|(name, _, _)| name)
-        .collect())
-}
-
 /// Every stick table with its entries in use and its size (`show table`).
 pub fn list_tables_with_fill(socket_path: &str) -> Result<Vec<(String, i64, i64)>, RuntimeError> {
     let payload = runtime_command(socket_path, "show table")?;

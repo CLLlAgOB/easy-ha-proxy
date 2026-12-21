@@ -139,10 +139,6 @@ func registryGet(url, token, accept string) ([]byte, string, error) {
 }
 
 // FetchAgent downloads and verifies the agent binary from an OCI registry image.
-func FetchAgent(reference, revision, arch string) ([]byte, error) {
-	return fetchAgent(reference, revision, arch, nil)
-}
-
 func fetchAgent(reference, revision, arch string, verify func(string) error) ([]byte, error) {
 	name, tag, _ := strings.Cut(reference, ":")
 	repo := name

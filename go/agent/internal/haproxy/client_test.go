@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestParseShowStatAndClassify(t *testing.T) {
+func TestParseShowStat(t *testing.T) {
 	csv := "# pxname,svname,scur,stot,bin,bout,hrsp_2xx,hrsp_5xx,status\n" +
 		"fe_https,FRONTEND,5,100,4096,8192,98,2,OPEN\n" +
 		"be_app,srv1,2,50,1024,2048,49,1,UP\n" +
@@ -20,17 +20,11 @@ func TestParseShowStatAndClassify(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("expected 3 rows, got %d", len(rows))
 	}
-	key0, ok := Classify(rows[0])
-	if !ok || key0.Kind != "frontend" || key0.Proxy != "fe_https" || key0.Server != "" {
-		t.Fatalf("unexpected row 0 classification: %+v ok=%v", key0, ok)
-	}
-	key1, ok := Classify(rows[1])
-	if !ok || key1.Kind != "server" || key1.Proxy != "be_app" || key1.Server != "srv1" {
-		t.Fatalf("unexpected row 1 classification: %+v ok=%v", key1, ok)
-	}
-	key2, ok := Classify(rows[2])
-	if !ok || key2.Kind != "backend" || key2.Proxy != "be_app" || key2.Server != "" {
-		t.Fatalf("unexpected row 2 classification: %+v ok=%v", key2, ok)
+	want := [][2]string{{"fe_https", "FRONTEND"}, {"be_app", "srv1"}, {"be_app", "BACKEND"}}
+	for i, row := range rows {
+		if got := [2]string{row["pxname"], row["svname"]}; got != want[i] {
+			t.Errorf("row %d: got %v, want %v", i, got, want[i])
+		}
 	}
 }
 
@@ -69,12 +63,12 @@ func TestUnixSocketShowStatAndInfo(t *testing.T) {
 	if len(rows) != 1 || rows[0]["pxname"] != "be_site" || rows[0]["status"] != "UP" {
 		t.Fatalf("unexpected stat rows: %+v", rows)
 	}
-	info, err := client.ShowInfo(context.Background())
+	info, err := client.Command(context.Background(), "show info")
 	if err != nil {
-		t.Fatalf("ShowInfo failed: %v", err)
+		t.Fatalf("show info failed: %v", err)
 	}
-	if info["Version"] != "2.8.12" || info["Uptime_sec"] != "3600" {
-		t.Fatalf("unexpected info: %+v", info)
+	if !strings.Contains(info, "Version: 2.8.12\n") || !strings.Contains(info, "Uptime_sec: 3600\n") {
+		t.Fatalf("unexpected info: %q", info)
 	}
 }
 

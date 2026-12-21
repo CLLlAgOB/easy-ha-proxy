@@ -192,10 +192,6 @@ impl SignatureEngine {
             .collect()
     }
 
-    pub fn decisive_categories(&self) -> &HashSet<String> {
-        &self.decisive
-    }
-
     /// Every category a path rule can produce.
     pub fn path_categories(&self) -> HashSet<String> {
         self.merged_segments

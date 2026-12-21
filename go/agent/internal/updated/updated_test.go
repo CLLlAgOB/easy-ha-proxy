@@ -39,6 +39,73 @@ func newTestDaemon(t testing.TB) *Daemon {
 	return d
 }
 
+func TestRecoveryRemovesOnlyAbandonedStateFiles(t *testing.T) {
+	d := newTestDaemon(t)
+	stale := filepath.Join(d.Opts.JobsDir(), ".0123456789abcdef0123456789abcdef.json.123.012345abcdef.tmp")
+	unrelated := filepath.Join(d.Opts.JobsDir(), "notes.tmp")
+	target := filepath.Join(d.Opts.StateRoot, "settings.json")
+	symlink := filepath.Join(d.Opts.StateRoot, ".settings.json.123.012345abcdef.tmp")
+	hardlink := filepath.Join(d.Opts.StateRoot, ".settings.json.123.012345abcdee.tmp")
+	for _, path := range []string{stale, unrelated, target} {
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, symlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(target, hardlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.recoverStaleJobs(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("abandoned temporary file: %v", err)
+	}
+	for _, path := range []string{unrelated, target, symlink, hardlink} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("recovery touched %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestPruningKeepsQueuedJobsAndRecentHistory(t *testing.T) {
+	d := newTestDaemon(t)
+	d.Opts.ListLimit = 1
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+	old := now.Add(-completedJobRetention - time.Hour).Format(time.RFC3339)
+	recent := now.Add(-time.Hour).Format(time.RFC3339)
+	saved := func(id, status, stamp string) string {
+		t.Helper()
+		path, err := d.statePath(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.atomicJSON(path, map[string]any{
+			"id": id, "status": status, "created_at": stamp, "completed_at": stamp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	stale := saved(strings.Repeat("a", 32), "failed", old)
+	queued := saved(strings.Repeat("b", 32), "queued", old)
+	done := saved(strings.Repeat("c", 32), "completed", recent)
+	if _, err := d.newJob("check", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expired update job: %v", err)
+	}
+	for _, path := range []string{queued, done} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("job removed by pruning: %v", err)
+		}
+	}
+}
+
 func TestDispatchValidation(t *testing.T) {
 	d := newTestDaemon(t)
 	cases := []struct {

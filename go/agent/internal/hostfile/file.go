@@ -114,14 +114,24 @@ func WriteAtomicAt(dir *os.File, name string, data []byte, mode os.FileMode) err
 
 // WriteAtomicOwnedAt sets ownership on the new inode before publishing it.
 func WriteAtomicOwnedAt(dir *os.File, name string, data []byte, mode os.FileMode, uid, gid int) error {
-	return WriteAtomicWith(dir, name, mode, uid, gid, func(w io.Writer) error {
+	return WriteAtomicCheckedAt(dir, name, data, mode, uid, gid, nil)
+}
+
+// WriteAtomicCheckedAt checks the destination after staging and syncing the
+// replacement, immediately before publication.
+func WriteAtomicCheckedAt(dir *os.File, name string, data []byte, mode os.FileMode, uid, gid int, check func() error) error {
+	return writeAtomic(dir, name, mode, uid, gid, func(w io.Writer) error {
 		_, err := w.Write(data)
 		return err
-	})
+	}, check)
 }
 
 // WriteAtomicWith publishes the file only after write succeeds and data is synchronized.
 func WriteAtomicWith(dir *os.File, name string, mode os.FileMode, uid, gid int, write func(io.Writer) error) error {
+	return writeAtomic(dir, name, mode, uid, gid, write, nil)
+}
+
+func writeAtomic(dir *os.File, name string, mode os.FileMode, uid, gid int, write func(io.Writer) error, check func() error) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
 		return fmt.Errorf("invalid file name %q", name)
 	}
@@ -155,6 +165,11 @@ func WriteAtomicWith(dir *os.File, name string, mode os.FileMode, uid, gid int, 
 	}
 	if err := f.Close(); err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	if err := unix.Renameat(dirFD, tmp, dirFD, name); err != nil {
 		return err
