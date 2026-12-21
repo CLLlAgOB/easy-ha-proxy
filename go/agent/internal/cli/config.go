@@ -782,6 +782,12 @@ func loadRuntimeHAProxyDocuments(runtimeDir string) (*pyyaml.Map, *pyyaml.Map, *
 // SyncRuntimeHAProxyConfigToManaged copies UI-owned HAProxy settings/sites/TCP
 // back into managed /etc/easy-ha-proxy before updates.
 func SyncRuntimeHAProxyConfigToManaged(out io.Writer, directory, runtimeDir string) (bool, error) {
+	return syncRuntimeHAProxyConfig(out, directory, runtimeDir, nil)
+}
+
+// A preview receives the same validated documents in memory, without
+// creating a backup or writing managed configuration.
+func syncRuntimeHAProxyConfig(out io.Writer, directory, runtimeDir string, preview map[string]*pyyaml.Map) (bool, error) {
 	if directory == "" {
 		directory = ConfigDir()
 	}
@@ -861,10 +867,23 @@ func SyncRuntimeHAProxyConfigToManaged(out io.Writer, directory, runtimeDir stri
 	effectiveTCP := pyyaml.NewMap()
 	effectiveTCP.Set("tcp_proxies", pyyaml.DeepCopy(tcpProxies))
 
-	if yamlValuesEqual(effectiveVars, managedVars) &&
-		yamlValuesEqual(effectiveWebsites, managedWebsites) &&
-		yamlValuesEqual(effectiveTCP, managedTCP) {
+	varsChanged := !yamlValuesEqual(effectiveVars, managedVars)
+	sitesChanged := !yamlValuesEqual(effectiveWebsites, managedWebsites)
+	tcpChanged := !yamlValuesEqual(effectiveTCP, managedTCP)
+	if !varsChanged && !sitesChanged && !tcpChanged {
 		return false, nil
+	}
+	if preview != nil {
+		if varsChanged {
+			preview["vars.yml"] = effectiveVars
+		}
+		if sitesChanged {
+			preview["websites.yml"] = effectiveWebsites
+		}
+		if tcpChanged {
+			preview["tcp.yml"] = effectiveTCP
+		}
+		return true, nil
 	}
 	if _, err := BackupConfiguration(out, directory); err != nil {
 		return false, err

@@ -411,12 +411,13 @@ func hasControl(s string) bool {
 }
 
 func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
+	name := destName(req["name"])
+	defer d.lockDestinationUse(name)()
 	d.destinationMu.Lock()
 	defer d.destinationMu.Unlock()
 	if err := d.ensureDestinationsDir(); err != nil {
 		return nil, err
 	}
-	name := destName(req["name"])
 	pathTarget, err := d.destinationPath(name)
 	if err != nil {
 		return nil, err
@@ -555,13 +556,20 @@ func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
 	}
 	record := map[string]any{
 		"name": name, "type": kind, "host": host, "port": port, "user": userName, "path": remote,
-		"auth": auth, "key_installed": keyInstalled, "password_installed": passwordInstalled,
+		"auth": auth, "key_installed": auth == "key" && keyInstalled, "password_installed": auth == "password" && passwordInstalled,
 		"host_key_pinned": true, "host_key_fingerprints": fingerprints, "host_key_source": source,
 		"keep_daily": keepDaily, "keep_weekly": keepWeekly, "keep_monthly": keepMonthly,
 		"verify": verify, "updated_at": utcNow(),
 	}
 	if err := d.atomicJSON(pathTarget, record, 0o600); err != nil {
 		return nil, err
+	}
+	obsolete := ".key"
+	if auth == "key" {
+		obsolete = ".password"
+	}
+	if err := os.Remove(d.destFile(name, obsolete)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("Could not remove unused credentials for backup destination %s: %v", name, err)
 	}
 	return map[string]any{"ok": true, "destination": d.publicDestination(record)}, nil
 }
@@ -764,9 +772,10 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 }
 
 func (d *Daemon) deleteDestination(req map[string]any) (map[string]any, error) {
+	name := destName(req["name"])
+	defer d.lockDestinationUse(name)()
 	d.destinationMu.Lock()
 	defer d.destinationMu.Unlock()
-	name := destName(req["name"])
 	pathTarget, err := d.destinationPath(name)
 	if err != nil {
 		return nil, err
@@ -905,6 +914,7 @@ func (d *Daemon) runSSH(record map[string]any, remote []string) (procResult, err
 }
 
 func (d *Daemon) retrustDestination(req map[string]any) (map[string]any, error) {
+	defer d.lockDestinationUse(destName(req["name"]))()
 	d.destinationMu.Lock()
 	defer d.destinationMu.Unlock()
 	record, err := d.loadDestination(req["name"])
@@ -1450,6 +1460,16 @@ func (d *Daemon) sftpUploadLock(record map[string]any) (func(), error) {
 	}
 	key := strings.Join([]string{strings.TrimRight(strings.ToLower(pyStr(record["host"])), "."),
 		port, pyStr(record["user"]), dir}, "\x00")
+	return d.lockUploadKey(key), nil
+}
+
+// Keep the destination's credential files stable until the transfer or
+// probe has finished opening them, including its verification and cleanup.
+func (d *Daemon) lockDestinationUse(name string) func() {
+	return d.lockUploadKey("destination\x00" + name)
+}
+
+func (d *Daemon) lockUploadKey(key string) func() {
 	d.uploadMu.Lock()
 	lock := d.uploads[key]
 	if lock == nil {
@@ -1467,7 +1487,7 @@ func (d *Daemon) sftpUploadLock(record map[string]any) (func(), error) {
 			delete(d.uploads, key)
 		}
 		d.uploadMu.Unlock()
-	}, nil
+	}
 }
 
 func copyRecord(record map[string]any) map[string]any {
@@ -1622,7 +1642,9 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	record, err := d.loadDestination(req["destination"])
+	name := destName(req["destination"])
+	defer d.lockDestinationUse(name)()
+	record, err := d.loadDestination(name)
 	if err != nil {
 		return nil, err
 	}
@@ -1702,7 +1724,9 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 }
 
 func (d *Daemon) testDestination(req map[string]any) (map[string]any, error) {
-	record, err := d.loadDestination(req["name"])
+	name := destName(req["name"])
+	defer d.lockDestinationUse(name)()
+	record, err := d.loadDestination(name)
 	if err != nil {
 		return nil, err
 	}

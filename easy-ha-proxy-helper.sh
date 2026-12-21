@@ -1132,7 +1132,7 @@ source_update_state() {
     local_revision="$(git -C "${source_dir}" rev-parse HEAD 2>/dev/null || true)"
     git_dirty="$(
       git -C "${source_dir}" -c core.fileMode=false \
-        status --porcelain 2>/dev/null ||
+        status --porcelain --untracked-files=no 2>/dev/null ||
         true
     )"
     origin="$(git -C "${source_dir}" remote get-url origin 2>/dev/null || true)"
@@ -1827,7 +1827,7 @@ check_updates() {
     local_revision="$(git -C "${source_dir}" rev-parse HEAD 2>/dev/null || true)"
     git_dirty="$(
       git -C "${source_dir}" -c core.fileMode=false \
-        status --porcelain 2>/dev/null ||
+        status --porcelain --untracked-files=no 2>/dev/null ||
         true
     )"
     origin="$(git -C "${source_dir}" remote get-url origin 2>/dev/null || true)"

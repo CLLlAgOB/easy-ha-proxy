@@ -29,6 +29,10 @@ type Daemon struct {
 	jobCacheMu sync.Mutex
 	jobCache   map[string]jobCacheEntry
 
+	migrationDigestMu   sync.Mutex
+	migrationDigestFile os.FileInfo
+	migrationDigest     string
+
 	opMu sync.Mutex // OPERATION_THREAD_LOCK
 
 	shutdown chan struct{}
@@ -547,6 +551,10 @@ type jobCacheEntry struct {
 }
 
 func (d *Daemon) listJobs() []map[string]any {
+	return d.scanJobs(d.Opts.ListLimit)
+}
+
+func (d *Daemon) scanJobs(limit int) []map[string]any {
 	matches, _ := filepath.Glob(filepath.Join(d.Opts.JobsDir(), "*.json"))
 	jobs := []map[string]any{}
 	d.jobCacheMu.Lock()
@@ -585,8 +593,8 @@ func (d *Daemon) listJobs() []map[string]any {
 	sort.SliceStable(jobs, func(i, j int) bool {
 		return pyx.StrOr(jobs[i]["created_at"]) > pyx.StrOr(jobs[j]["created_at"])
 	})
-	if len(jobs) > d.Opts.ListLimit {
-		jobs = jobs[:d.Opts.ListLimit]
+	if limit > 0 && len(jobs) > limit {
+		jobs = jobs[:limit]
 	}
 	// The cache keeps its own maps: callers get copies they may change.
 	for i, job := range jobs {
@@ -620,7 +628,7 @@ func deepCopyMap(m map[string]any) map[string]any {
 func activeStatus(s any) bool { return s == "queued" || s == "running" }
 
 func (d *Daemon) activeJob() map[string]any {
-	for _, job := range d.listJobs() {
+	for _, job := range d.scanJobs(0) {
 		if activeStatus(job["status"]) {
 			return job
 		}
@@ -632,7 +640,7 @@ func (d *Daemon) recoverStaleJobs() error {
 	if err := d.stopOrphanTransientJobs(); err != nil {
 		return err
 	}
-	for _, job := range d.listJobs() {
+	for _, job := range d.scanJobs(0) {
 		if !activeStatus(job["status"]) {
 			continue
 		}
@@ -767,7 +775,7 @@ func childEnvironment() []string {
 func runCapture(timeout time.Duration, env []string, argv ...string) (int, string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := pyx.GroupCommandContext(ctx, argv[0], argv[1:]...)
 	if env != nil {
 		cmd.Env = env
 	}

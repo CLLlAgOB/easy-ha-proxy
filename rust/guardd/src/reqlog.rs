@@ -386,6 +386,7 @@ pub struct RequestSummary {
     statuses: HashMap<i64, i64>,
     clients: HashMap<String, i64>,
     paths: HashMap<(String, String), i64>,
+    aggregation_limited: bool,
     pub counted: i64,
 }
 
@@ -399,6 +400,7 @@ impl RequestSummary {
             statuses: HashMap::new(),
             clients: HashMap::new(),
             paths: HashMap::new(),
+            aggregation_limited: false,
             counted: 0,
         }
     }
@@ -420,14 +422,26 @@ impl RequestSummary {
     }
 
     pub fn add_client(&mut self, client: &str, count: i64) {
-        *self.clients.entry(client.to_string()).or_insert(0) += count;
+        const MAX_TRACKED: usize = 4_096;
+        if let Some(existing) = self.clients.get_mut(client) {
+            *existing += count;
+        } else if self.clients.len() < MAX_TRACKED {
+            self.clients.insert(client.to_string(), count);
+        } else {
+            self.aggregation_limited = true;
+        }
     }
 
     pub fn add_path(&mut self, host: &str, path: &str, count: i64) {
-        *self
-            .paths
-            .entry((host.to_string(), path.to_string()))
-            .or_insert(0) += count;
+        const MAX_TRACKED: usize = 4_096;
+        let has_room = self.paths.len() < MAX_TRACKED;
+        match self.paths.entry((host.to_string(), path.to_string())) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => *entry.get_mut() += count,
+            std::collections::hash_map::Entry::Vacant(entry) if has_room => {
+                entry.insert(count);
+            }
+            std::collections::hash_map::Entry::Vacant(_) => self.aggregation_limited = true,
+        }
     }
 
     fn most<K: Clone, F: Fn(&K) -> String>(
@@ -447,6 +461,7 @@ impl RequestSummary {
             "bucket_seconds": self.step,
             "buckets": self.histogram,
             "counted": self.counted,
+            "aggregation_limited": self.aggregation_limited,
             "statuses": Self::most(&self.statuses, 12, |k| k.to_string()).into_iter()
                 .map(|(s, c)| json!({"status": s, "count": c})).collect::<Vec<_>>(),
             "clients": Self::most(&self.clients, REQUEST_SUMMARY_TOP, |k| k.clone()).into_iter()
@@ -1287,37 +1302,58 @@ pub(crate) fn incremental_vacuum(conn: &Connection, pages: i64) -> rusqlite::Res
     Ok(())
 }
 
-/// Version 1 stored HAProxy's %t (local wall clock read as UTC); move every
-/// row by the offset its hour had.
-fn local_stamps_to_utc(conn: &Connection) -> Result<i64, String> {
-    let (low, high): (Option<i64>, Option<i64>) = conn
-        .query_row("SELECT MIN(ts), MAX(ts) FROM requests", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+/// Find an offset that maps the UTC candidate back to the stored wall clock.
+/// If the clock repeated, both candidates are valid. Version 1 recorded
+/// neither the offset nor the fold, so consistently choose the earlier one.
+fn legacy_wall_offset(wall: i64, offset_at: impl Fn(i64) -> i64) -> Option<i64> {
+    let nearby = [
+        offset_at(wall.saturating_sub(86400)),
+        offset_at(wall),
+        offset_at(wall.saturating_add(86400)),
+    ];
+    nearby
+        .into_iter()
+        .filter(|&offset| {
+            wall.checked_sub(offset)
+                .is_some_and(|candidate| offset_at(candidate) == offset)
         })
-        .map_err(e)?;
-    let (Some(low), Some(high)) = (low, high) else {
-        return Ok(0);
-    };
-    let mut shifts = Vec::new();
-    let mut hour = low - low.rem_euclid(3600);
-    while hour <= high {
-        // A wall clock written as UTC: its offset is that of the true time.
-        let offset = crate::localtime::offset_at(hour - crate::localtime::offset_at(hour));
-        if offset != 0 {
-            shifts.push((hour, offset));
-        }
-        hour += 3600;
-    }
-    if shifts.is_empty() {
-        return Ok(0);
-    }
+        .max()
+}
+
+/// Version 1 stored HAProxy's %t with the local clock interpreted as UTC.
+fn local_stamps_to_utc(conn: &Connection) -> Result<i64, String> {
     conn.execute_batch(
-        "CREATE TEMP TABLE request_shift (hour INTEGER PRIMARY KEY, offset INTEGER);",
+        "CREATE TEMP TABLE request_shift (wall INTEGER PRIMARY KEY, offset INTEGER)",
     )
     .map_err(e)?;
-    for (h, o) in &shifts {
-        conn.execute("INSERT INTO request_shift VALUES (?1, ?2)", params![h, o])
+    let mut shifts = 0;
+    let mut gaps = 0;
+    {
+        let mut read = conn
+            .prepare("SELECT DISTINCT ts FROM requests")
             .map_err(e)?;
+        let mut write = conn
+            .prepare("INSERT INTO request_shift VALUES (?1, ?2)")
+            .map_err(e)?;
+        let mut rows = read.query([]).map_err(e)?;
+        while let Some(row) = rows.next().map_err(e)? {
+            let wall = row.get(0).map_err(e)?;
+            match legacy_wall_offset(wall, crate::localtime::offset_at) {
+                Some(0) => {}
+                Some(offset) => {
+                    write.execute(params![wall, offset]).map_err(e)?;
+                    shifts += 1;
+                }
+                None => gaps += 1,
+            }
+        }
+    }
+    if gaps != 0 {
+        eprintln!("[WARNING] guardd: kept {gaps} legacy timestamps without a matching local time");
+    }
+    if shifts == 0 {
+        conn.execute_batch("DROP TABLE request_shift").map_err(e)?;
+        return Ok(0);
     }
     for name in ["ix_requests_ts", "ix_requests_client", "ix_requests_status"] {
         conn.execute_batch(&format!("DROP INDEX IF EXISTS {name};"))
@@ -1325,8 +1361,8 @@ fn local_stamps_to_utc(conn: &Connection) -> Result<i64, String> {
     }
     let moved = conn
         .execute(
-            "UPDATE requests SET ts = ts - (SELECT offset FROM request_shift WHERE hour = requests.ts - requests.ts % 3600) \
-             WHERE ts - ts % 3600 IN (SELECT hour FROM request_shift)",
+            "UPDATE requests SET ts = ts - (SELECT offset FROM request_shift WHERE wall = requests.ts) \
+             WHERE ts IN (SELECT wall FROM request_shift)",
             [],
         )
         .map_err(e)?;
@@ -2153,5 +2189,20 @@ mod tests {
         });
         writer.join().unwrap();
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn legacy_wall_times_on_both_sides_of_clock_changes() {
+        let transition = 1_800_000_000;
+        // A 30-minute shift deliberately falls inside a wall-clock hour.
+        let spring = |utc| if utc < transition { 3600 } else { 5400 };
+        assert_eq!(legacy_wall_offset(transition + 3599, spring), Some(3600));
+        assert_eq!(legacy_wall_offset(transition + 3600, spring), None);
+        assert_eq!(legacy_wall_offset(transition + 5400, spring), Some(5400));
+
+        let autumn = |utc| if utc < transition { 5400 } else { 3600 };
+        assert_eq!(legacy_wall_offset(transition + 3599, autumn), Some(5400));
+        assert_eq!(legacy_wall_offset(transition + 3600, autumn), Some(5400));
+        assert_eq!(legacy_wall_offset(transition + 5400, autumn), Some(3600));
     }
 }

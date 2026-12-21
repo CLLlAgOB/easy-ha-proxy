@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
 // ISO is datetime.isoformat() for an aware datetime in t's zone.
@@ -88,10 +90,10 @@ func Str(v any) string {
 		}
 		return "False"
 	case float64:
-		if x == math.Trunc(x) && math.Abs(x) < 1e16 {
-			return strconv.FormatInt(int64(x), 10) + ".0"
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return strconv.FormatFloat(x, 'g', -1, 64)
 		}
-		return strconv.FormatFloat(x, 'g', -1, 64)
+		return pyyaml.FloatRepr(x)
 	case int:
 		return strconv.Itoa(x)
 	case int64:

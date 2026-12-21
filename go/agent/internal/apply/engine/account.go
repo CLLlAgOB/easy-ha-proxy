@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
+	"golang.org/x/sys/unix"
 )
 
 // Outcome is a resource whose change is known only once it ran: a command
@@ -185,14 +187,22 @@ func (t *Tree) Apply(sys *System, _ Change) error {
 		return err
 	}
 	if t.create {
-		if err := os.MkdirAll(sys.Path(t.Path), 0o755); err != nil {
+		dir, err := hostfile.OpenDirectory(sys.Path(t.Path), 0o755)
+		if err != nil {
 			return err
 		}
-		t.fix = []string{sys.Path(t.Path)}
+		defer dir.Close()
+		return dir.Chown(uid, gid)
 	}
 	for _, path := range t.fix {
-		if err := os.Lchown(path, uid, gid); err != nil {
+		parent, err := hostfile.OpenDirectory(filepath.Dir(path), 0)
+		if err != nil {
 			return err
+		}
+		err = unix.Fchownat(int(parent.Fd()), filepath.Base(path), uid, gid, unix.AT_SYMLINK_NOFOLLOW)
+		parent.Close()
+		if err != nil {
+			return &os.PathError{Op: "chown", Path: path, Err: err}
 		}
 	}
 	return nil

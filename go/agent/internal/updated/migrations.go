@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/alerts"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypkg"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
@@ -76,12 +75,34 @@ func (d *Daemon) migrationToolDigest() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// Status polls can reuse the digest of an unchanged file. Apply still reads
+// and hashes the agent before accepting a reviewed migration.
+func (d *Daemon) migrationStatusDigest() (string, error) {
+	d.migrationDigestMu.Lock()
+	defer d.migrationDigestMu.Unlock()
+	current, err := os.Stat(agentBinary)
+	if err != nil {
+		return "", err
+	}
+	if previous := d.migrationDigestFile; previous != nil && os.SameFile(previous, current) &&
+		previous.Size() == current.Size() && previous.ModTime().Equal(current.ModTime()) {
+		return d.migrationDigest, nil
+	}
+	digest, err := d.migrationToolDigest()
+	if err != nil {
+		return "", err
+	}
+	d.migrationDigestFile = current
+	d.migrationDigest = digest
+	return digest, nil
+}
+
 func (d *Daemon) migrationOffer(plan map[string]any) map[string]any {
 	platform := migrationPlatform()
 	result := func(state, reason string) map[string]any {
 		return map[string]any{"target_branch": platform.Target, "state": state, "reason": reason}
 	}
-	if _, err := d.migrationToolDigest(); err != nil {
+	if !isRegular(agentBinary) {
 		return result("blocked", "Update host services before preparing a HAProxy migration")
 	}
 	if plan == nil || planIsExpired(plan) {
@@ -133,7 +154,11 @@ func (d *Daemon) migrationReview(requireFresh bool) (map[string]any, error) {
 	fresh := !planIsExpired(plan) && !pyx.Truthy(plan["consumed_by"]) && op != nil && op["kind"] == "migration" &&
 		op["phase"] == "prepared" && op["id"] == plan["transaction_id"] && migrationFingerprint(op) == plan["fingerprint"]
 	if fresh {
-		digest, err := d.migrationToolDigest()
+		getDigest := d.migrationStatusDigest
+		if requireFresh {
+			getDigest = d.migrationToolDigest
+		}
+		digest, err := getDigest()
 		if err != nil {
 			return nil, err
 		}
@@ -1452,5 +1477,3 @@ func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, po
 	}
 	return result, err
 }
-
-var _ = alerts.Observation{}

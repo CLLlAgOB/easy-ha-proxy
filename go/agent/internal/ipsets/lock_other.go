@@ -6,9 +6,9 @@ import "sync"
 
 var inProcessMu sync.Mutex
 
-func lockSets() func() {
+func Lock() (func(), error) {
 	inProcessMu.Lock()
 	return func() {
 		inProcessMu.Unlock()
-	}
+	}, nil
 }

@@ -44,7 +44,7 @@ func (r *certdResponse) text200() string {
 func certdBaseURL(path string) string { return "http://localhost/api/v1" + path }
 
 func (clients Clients) certdDisplayURL(path string) string {
-	return "http+unix://" + strings.ReplaceAll(pyQuotePlus(clients.certdSocket), "%2F", "%2F") + "/api/v1" + path
+	return "http+unix://" + pyQuotePlus(clients.certdSocket) + "/api/v1" + path
 }
 
 func pyQuotePlus(s string) string {

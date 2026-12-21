@@ -282,7 +282,11 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	// are writable by the unprivileged panel container, so reading them raw
 	// would let it inject host-owned keys (native delivery, sockets) or a
 	// symlink to a root secret into a migration applied as root.
-	if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
+	var preview map[string]*pyyaml.Map
+	if args.PlanOnly {
+		preview = make(map[string]*pyyaml.Map)
+	}
+	if _, err := syncRuntimeHAProxyConfig(ctx.Stdout, directory, "", preview); err != nil {
 		return err
 	}
 	pickSource := func(name string) string {
@@ -294,6 +298,10 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	for _, name := range sourceOrder {
 		p := pickSource(name)
 		sourcePaths[name] = p
+		if m := preview[name]; m != nil {
+			current[name] = m
+			continue
+		}
 		m, err := LoadYAMLMapping(p)
 		if err != nil {
 			return err
@@ -348,6 +356,11 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	migratedText := map[string]string{}
 	if !args.PromoteProduction {
 		for _, name := range []string{"vars.yml", "websites.yml", "tcp.yml", "authelia.yml"} {
+			if preview[name] != nil {
+				// The draft for this file came from the runtime, so the
+				// managed file's text cannot represent the preview.
+				continue
+			}
 			raw, err := os.ReadFile(sourcePaths[name])
 			if err != nil {
 				return err

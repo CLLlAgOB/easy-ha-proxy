@@ -776,7 +776,7 @@ impl LogCursor {
 
     fn read_from(&mut self, file: &File, size: u64, max_bytes: usize) -> Vec<String> {
         let remaining = size.saturating_sub(self.offset);
-        self.lag_bytes = remaining.saturating_sub(max_bytes as u64);
+        self.lag_bytes = remaining;
         let mut reader: &File = file;
         if let Err(e) = reader.seek(SeekFrom::Start(self.offset)) {
             self.last_error = Some(e.to_string());
@@ -801,6 +801,7 @@ impl LogCursor {
                 self.skipping_line = false;
             } else {
                 self.offset += content.len() as u64;
+                self.lag_bytes = size.saturating_sub(self.offset);
                 return Vec::new();
             }
         }
@@ -811,10 +812,12 @@ impl LogCursor {
                 self.offset += content.len() as u64;
                 self.skipping_line = true;
             }
+            self.lag_bytes = size.saturating_sub(self.offset);
             return Vec::new();
         };
         let consumed = last_nl + 1;
         self.offset += consumed as u64;
+        self.lag_bytes = size.saturating_sub(self.offset);
 
         let mut lines = Vec::new();
         for raw in content[..consumed].split(|&b| b == b'\n') {

@@ -104,5 +104,15 @@ func (d *Daemon) withGlobalAllowlist(edit func([]string) ([]string, allowlist.Re
 	if err := f.Truncate(int64(len(text))); err != nil {
 		return allowlist.Reply{}, err
 	}
-	return result, f.Sync()
+	if err := f.Sync(); err != nil {
+		return allowlist.Reply{}, err
+	}
+	current, err = os.Lstat(path)
+	if err != nil {
+		return allowlist.Reply{}, err
+	}
+	if !os.SameFile(info, current) {
+		return allowlist.Reply{}, errors.New("global allow list was replaced during the edit; retry")
+	}
+	return result, nil
 }

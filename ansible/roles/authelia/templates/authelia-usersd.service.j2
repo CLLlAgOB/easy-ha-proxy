@@ -19,7 +19,7 @@ Environment="AUTHELIA_DOCKER_COMPOSE_FILE={{ authelia_docker_compose_file }}"
 Environment="AUTHELIA_CONTAINER_NAME={{ authelia_container_name }}"
 Environment="AUTHELIA_CONFIG_PATH={{ authelia_config_path }}"
 
-# Some hardening, but without NoNewPrivileges (root+docker)
+# The daemon runs as root and uses the Docker socket to manage Authelia.
 PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths={{ authelia_root_dir | default('/opt/authelia') }}

@@ -140,14 +140,6 @@ func (a *App) serverTime() *pyyaml.Map {
 func (c *Ctx) requestObj() jinja.Obj {
 	args := pyyaml.NewMap()
 	q := c.R.URL.Query()
-	for _, kv := range strings.Split(c.R.URL.RawQuery, "&") {
-		k, _, _ := strings.Cut(kv, "=")
-		if k == "" {
-			continue
-		}
-		key := q.Get(k)
-		_ = key
-	}
 	for k, vals := range q {
 		if len(vals) > 0 {
 			args.Set(k, vals[0])

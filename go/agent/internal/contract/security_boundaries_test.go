@@ -3,6 +3,8 @@ package contract
 import (
 	"strings"
 	"testing"
+
+	"easy-ha-proxy/panel/shared/jinja"
 )
 
 // Regression tests for the non-network security boundaries: the remote
@@ -63,4 +65,26 @@ func TestHAProxyStatsBackendStaysReadOnly(t *testing.T) {
 	if strings.Contains(haproxyTemplate, "stats admin") {
 		t.Error("haproxy.cfg.j2 still enables stats admin on be_stats")
 	}
+}
+
+func TestHAProxyAdminHostRequiresAuthentication(t *testing.T) {
+	dir := "ansible/roles/haproxy/templates/"
+	env := jinja.NewEnvironment(func(name string) (string, error) {
+		return read(t, dir+name), nil
+	})
+	env.Autoescape = false
+	env.TrimBlocks = true
+	env.LstripBlocks = true
+	env.Filters["regex_replace"] = jinja.RegexReplaceFilter
+	env.Filters["combine"] = jinja.CombineFilter
+
+	vars := errExcludeVars(nil)
+	vars["authelia_enabled"] = false
+	vars["admin_password"] = false
+	vars["metrics_export_enabled"] = true
+	config, err := env.Render("haproxy.cfg.j2", vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, config, "http-request deny status 403 if host_admin !admin_control_plane_probe !admin_metrics_scrape", "rendered frontend")
 }

@@ -2,6 +2,7 @@ package fullbackup
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,9 @@ import (
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // BackupError is an expected backup or restore failure.
@@ -74,7 +78,14 @@ type runResult struct {
 // runCommand runs argv; the tests replace it. Without capture the command
 // writes to this process's output, as the Python helper's did.
 var runCommand = func(argv []string, o runOptions) (runResult, error) {
-	cmd := exec.Command(argv[0], argv[1:]...)
+	timeout := 5 * time.Minute
+	switch argv[0] {
+	case "tar", "chown", "rsync", "openssl", "easy-ha-proxy", "/usr/local/sbin/easy-ha-proxy":
+		timeout = 2 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := pyx.GroupCommandContext(ctx, argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
 	if o.capture {
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -89,6 +100,10 @@ var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	}
 	err := cmd.Run()
 	result := runResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	if ctx.Err() == context.DeadlineExceeded {
+		result.Code = 124
+		return result, fmt.Errorf("%s timed out after %s: %w", argv[0], timeout, ctx.Err())
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {

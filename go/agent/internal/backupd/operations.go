@@ -526,10 +526,6 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 	}()
 	fail := func(err error) { d.finishFailed(jobID, err, returncode, safeOut, safeErr) }
 	d.sleep(2 * time.Second)
-	if _, err := d.updateJob(jobID, map[string]any{"status": "running", "started_at": utcNow()}); err != nil {
-		fail(err)
-		return
-	}
 	_, info, _, err := d.resolveUploadSource(uploadID)
 	if err != nil {
 		fail(err)
@@ -626,7 +622,7 @@ func (d *Daemon) startBackup(req map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	job, err := d.newJob("backup", nil)
+	job, err := d.newJob("backup", nil, nil)
 	if err != nil {
 		d.releaseOperation(lock)
 		return nil, err
@@ -652,7 +648,7 @@ func (d *Daemon) startInspect(req map[string]any) (map[string]any, error) {
 		d.releaseOperation(lock)
 		return nil, err
 	}
-	job, err := d.newJob("inspect", uploadID)
+	job, err := d.newJob("inspect", uploadID, nil)
 	if err != nil {
 		d.releaseOperation(lock)
 		return nil, err
@@ -733,14 +729,13 @@ func (d *Daemon) startRestore(req map[string]any) (map[string]any, error) {
 	if werr != nil {
 		return abort(werr)
 	}
-	job, err := d.newJob("restore", uploadID)
+	job, err := d.newJob("restore", uploadID, map[string]any{
+		"manifest": manifest, "scope": scope, "status": "running", "started_at": utcNow(),
+	})
 	if err != nil {
 		return abort(err)
 	}
 	jobID := job["id"].(string)
-	if _, err := d.updateJob(jobID, map[string]any{"manifest": manifest, "scope": scope}); err != nil {
-		return abort(err)
-	}
 	go d.restoreWorker(jobID, uploadID, pyStr(output["sha256"]), manifest, passphrase, restoreSSH, scope, lock)
 	return map[string]any{"ok": true, "job_id": jobID}, nil
 }

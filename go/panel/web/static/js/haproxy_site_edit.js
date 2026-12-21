@@ -12,7 +12,6 @@
 
 (function () {
   try {
-    console.log("[haproxy_site_edit] script loaded");
 
     // -------- The delete block --------
     var btnShow = document.getElementById("btn-show-delete");
@@ -1210,15 +1209,7 @@ delete site.geo_countries;
               try {
                 data = JSON.parse(raw);
               } catch (e) {
-                appendLog("Raw service response (not JSON):");
-                appendLog(raw);
-                setStatus(
-                  "Certificate service response is not JSON (" +
-                  resp.status +
-                  "): " +
-                  raw.slice(0, 200)
-                );
-                console.error("Issue-cert raw response:", raw);
+                setStatus(`Certificate service response is not JSON (HTTP ${resp.status})`);
                 setDot("#aa0000", false);
                 return;
               }

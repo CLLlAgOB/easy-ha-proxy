@@ -1,6 +1,10 @@
 package fullbackup
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -20,6 +24,7 @@ type quiesce struct {
 	enabled, stopContainers bool
 	configurationOnly       bool
 	units, containers       []string
+	authelia                []string
 	// released were unpaused early; exit still waits for their health.
 	released []string
 }
@@ -51,10 +56,16 @@ func (q *quiesce) enter() (err error) {
 		}
 		for _, unit := range units {
 			r, err := run([]string{"systemctl", "is-active", "--quiet", unit}, runOptions{})
-			if err != nil || r.Code != 0 {
+			if err != nil {
+				return err
+			}
+			if r.Code != 0 {
 				continue
 			}
 			if _, err := run([]string{"systemctl", "stop", unit}, runOptions{check: true}); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					q.units = append(q.units, unit)
+				}
 				return err
 			}
 			if !contains(q.units, unit) {
@@ -69,9 +80,34 @@ func (q *quiesce) enter() (err error) {
 		} else {
 			_, _ = run([]string{"docker", "exec", "authelia-redis", "redis-cli", "SAVE"}, runOptions{})
 		}
+		// The Compose service can use a custom container name. Discover it
+		// from the active stack instead of assuming config still matches it.
+		q.authelia = nil
+		if isFile(filepath.Join(authStackPath, "docker-compose.yml")) {
+			listed, err := run([]string{"docker", "ps", "--all", "--filter",
+				"label=com.docker.compose.project.working_dir=" + authStackPath,
+				"--format", "{{.Names}} {{.Image}}"}, runOptions{capture: true, check: true})
+			if err != nil {
+				return fmt.Errorf("list Authelia stack containers: %w", err)
+			}
+			for _, line := range strings.Split(listed.Stdout, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && strings.HasPrefix(fields[1], "authelia/authelia:") && !contains(containers, fields[0]) {
+					q.authelia = append(q.authelia, fields[0])
+				}
+			}
+		}
+		containers = append(append([]string(nil), containers...), q.authelia...)
 		for _, container := range containers {
-			state := strings.Fields(commandOutput("docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}}", container))
+			result, err := run([]string{"docker", "inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{.State.Paused}}", container}, runOptions{capture: true})
+			if err != nil {
+				return err
+			}
+			state := strings.Fields(result.Stdout)
 			if len(state) == 0 || (state[0] != "true" && !(q.stopContainers && len(state) > 1 && state[1] == "true")) {
+				continue
+			}
+			if !q.stopContainers && len(state) > 2 && state[2] == "true" {
 				continue
 			}
 			verb := "pause"
@@ -79,6 +115,9 @@ func (q *quiesce) enter() (err error) {
 				verb = "stop"
 			}
 			if _, err := run([]string{"docker", verb, container}, runOptions{check: true}); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					q.containers = append(q.containers, container)
+				}
 				return err
 			}
 			if !contains(q.containers, container) {
@@ -100,7 +139,7 @@ func (q *quiesce) releaseContainers(names ...string) {
 	}
 	var kept, release []string
 	for _, container := range q.containers {
-		if contains(names, container) {
+		if contains(names, container) || contains(names, "authelia") && contains(q.authelia, container) {
 			release = append(release, container)
 		} else {
 			kept = append(kept, container)
@@ -108,9 +147,12 @@ func (q *quiesce) releaseContainers(names ...string) {
 	}
 	q.containers = kept
 	for i := len(release) - 1; i >= 0; i-- {
-		_, _ = run([]string{"docker", "unpause", release[i]}, runOptions{})
+		if _, err := run([]string{"docker", "unpause", release[i]}, runOptions{check: true}); err != nil {
+			q.containers = append(q.containers, release[i])
+		} else {
+			q.released = append(q.released, release[i])
+		}
 	}
-	q.released = append(q.released, release...)
 }
 
 // resumeUnits restarts the stopped units before their state is inspected:

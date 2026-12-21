@@ -6,7 +6,6 @@
 
 (function () {
   try {
-    console.log("[haproxy_tcp] script loaded");
 
     var editForm = document.getElementById("tcp-edit-form");
     if (!editForm) {

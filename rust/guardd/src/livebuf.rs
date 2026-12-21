@@ -21,6 +21,12 @@ pub const LIVE_MAX_PATHS: usize = 50;
 pub const LIVE_MAX_NOT_FOUND: usize = 30;
 pub const LIVE_MAX_AGENTS: usize = 30;
 pub const LIVE_MAX_SLOW: usize = 50;
+const MAX_TRACKED_ADDRESSES: usize = 4_096;
+const MAX_TRACKED_SITES: usize = 512;
+const MAX_TRACKED_PATHS: usize = 4_096;
+const MAX_TRACKED_AGENTS: usize = 512;
+const MAX_VALUES_PER_GROUP: usize = 16;
+const MAX_SITE_ADDRESS_SAMPLE: usize = 512;
 pub const LIVE_CACHE_SECONDS: f64 = 2.0;
 pub const LIVE_WANTED_SECONDS: f64 = 120.0;
 pub const LIVE_FAST_TICK_SECONDS: f64 = 2.0;
@@ -512,10 +518,13 @@ impl Tally {
 
     fn bump(&mut self, value: &str, previous_total: i64) {
         match self {
-            Tally::Many(items) => match items.iter_mut().find(|(h, _)| h == value) {
-                Some(it) => it.1 += 1,
-                None => items.push((value.to_string(), 1)),
-            },
+            Tally::Many(items) => {
+                if let Some(it) = items.iter_mut().find(|(h, _)| h == value) {
+                    it.1 += 1;
+                } else if items.len() < MAX_VALUES_PER_GROUP {
+                    items.push((value.to_string(), 1));
+                }
+            }
             Tally::One(known) => {
                 if known.is_empty() {
                     *self = Tally::One(value.to_string());
@@ -544,16 +553,31 @@ struct AddressEntry<'a> {
     answered: i64,
 }
 
-struct SiteEntry {
+struct SiteEntry<'a> {
     first: usize,
     requests: i64,
     errors: i64,
     server_errors: i64,
     refused: i64,
-    addresses: HashSet<String>,
+    addresses: HashSet<&'a str>,
     backend: String,
     server_ms: Vec<i64>,
     spark: Vec<i64>,
+}
+
+fn tracked_entry<K: Eq + std::hash::Hash, V>(
+    map: &mut HashMap<K, V>,
+    key: K,
+    capacity: usize,
+    create: impl FnOnce() -> V,
+) -> Option<&mut V> {
+    use std::collections::hash_map::Entry;
+    let has_room = map.len() < capacity;
+    match map.entry(key) {
+        Entry::Occupied(value) => Some(value.into_mut()),
+        Entry::Vacant(entry) if has_room => Some(entry.insert(create())),
+        Entry::Vacant(_) => None,
+    }
 }
 
 /// Totals, addresses, sites, a timeline and the latest requests.
@@ -586,6 +610,7 @@ pub fn live_aggregate(
         (0i64, 0i64, 0i64, 0i64);
     let mut bytes_total: u64 = 0;
     let filtering = !filters.is_empty();
+    let mut aggregation_limited = false;
 
     for &r in records {
         if r.ts < since || (filtering && !filters.matches(r)) {
@@ -634,7 +659,7 @@ pub fn live_aggregate(
             }
         };
         match addresses.get_mut(r.ip.as_str()) {
-            None => {
+            None if address_order.len() < MAX_TRACKED_ADDRESSES => {
                 address_order.push(r.ip.as_str());
                 addresses.insert(
                     r.ip.as_str(),
@@ -653,6 +678,7 @@ pub fn live_aggregate(
                     },
                 );
             }
+            None => aggregation_limited = true,
             Some(entry) => {
                 if answered_ms >= 0 {
                     entry.server_ms += answered_ms;
@@ -683,19 +709,41 @@ pub fn live_aggregate(
             }
         }
         let order = sites.len();
-        let site = sites.entry(r.host.as_str()).or_insert_with(|| SiteEntry {
-            first: order,
-            requests: 0,
-            errors: 0,
-            server_errors: 0,
-            refused: 0,
-            addresses: HashSet::new(),
-            backend: String::new(),
-            server_ms: Vec::new(),
-            spark: vec![0; buckets],
-        });
+        if let Some(site) = tracked_entry(&mut sites, r.host.as_str(), MAX_TRACKED_SITES, || {
+            SiteEntry {
+                first: order,
+                requests: 0,
+                errors: 0,
+                server_errors: 0,
+                refused: 0,
+                addresses: HashSet::new(),
+                backend: String::new(),
+                server_ms: Vec::new(),
+                spark: vec![0; buckets],
+            }
+        }) {
+            if answered_ms >= 0 {
+                // Across all sites these vectors have at most one sample
+                // per buffered record, independent of host cardinality.
+                site.server_ms.push(answered_ms);
+            }
+            site.spark[slot] += 1;
+            site.requests += 1;
+            site.errors += i64::from(error);
+            site.server_errors += i64::from(server_error);
+            site.refused += i64::from(refused);
+            if site.addresses.len() < MAX_SITE_ADDRESS_SAMPLE {
+                site.addresses.insert(r.ip.as_str());
+            } else if !site.addresses.contains(r.ip.as_str()) {
+                aggregation_limited = true;
+            }
+            if site.backend.is_empty() && !r.backend.ends_with("/<NOSRV>") {
+                site.backend = r.backend_name().to_string();
+            }
+        } else {
+            aggregation_limited = true;
+        }
         if answered_ms >= 0 {
-            site.server_ms.push(answered_ms);
             let seq = total as usize;
             if slow.len() < LIVE_MAX_SLOW {
                 slow.push(Reverse((answered_ms, seq)));
@@ -711,41 +759,43 @@ pub fn live_aggregate(
                 slow_records.insert(seq, r);
             }
         }
-        site.spark[slot] += 1;
         let key = (r.host.as_str(), r.path.as_str());
-        let counted = paths.entry(key).or_insert_with(|| {
+        if let Some(counted) = tracked_entry(&mut paths, key, MAX_TRACKED_PATHS, || {
             path_order.push(key);
             [0; 5]
-        });
-        counted[0] += 1;
-        if refused {
-            counted[4] += 1;
-        } else if status == 404 {
-            counted[2] += 1;
-            counted[1] += 1;
-        } else if server_error {
-            counted[3] += 1;
-        } else if error {
-            counted[1] += 1;
+        }) {
+            counted[0] += 1;
+            if refused {
+                counted[4] += 1;
+            } else if status == 404 {
+                counted[2] += 1;
+                counted[1] += 1;
+            } else if server_error {
+                counted[3] += 1;
+            } else if error {
+                counted[1] += 1;
+            }
+        } else {
+            aggregation_limited = true;
         }
         if !r.user_agent.is_empty() {
-            let client = agents.entry(r.user_agent.as_str()).or_insert_with(|| {
-                agent_order.push(r.user_agent.as_str());
-                (0, 0, HashSet::new())
-            });
-            client.0 += 1;
-            client.1 += i64::from(refused);
-            if client.2.len() < 1000 {
-                client.2.insert(r.ip.as_str());
+            if let Some(client) = tracked_entry(
+                &mut agents,
+                r.user_agent.as_str(),
+                MAX_TRACKED_AGENTS,
+                || {
+                    agent_order.push(r.user_agent.as_str());
+                    (0, 0, HashSet::new())
+                },
+            ) {
+                client.0 += 1;
+                client.1 += i64::from(refused);
+                if client.2.len() < MAX_SITE_ADDRESS_SAMPLE {
+                    client.2.insert(r.ip.as_str());
+                }
+            } else {
+                aggregation_limited = true;
             }
-        }
-        site.requests += 1;
-        site.errors += i64::from(error);
-        site.server_errors += i64::from(server_error);
-        site.refused += i64::from(refused);
-        site.addresses.insert(r.ip.clone());
-        if site.backend.is_empty() && !r.backend.ends_with("/<NOSRV>") {
-            site.backend = r.backend_name().to_string();
         }
         if events.len() == LIVE_MAX_EVENTS {
             events.pop_front();
@@ -786,7 +836,7 @@ pub fn live_aggregate(
         .chain(blocked.iter())
         .map(|ip| address_row(ip, &addresses[ip]))
         .collect();
-    let mut site_list: Vec<(&str, SiteEntry)> = sites.into_iter().collect();
+    let mut site_list: Vec<(&str, SiteEntry<'_>)> = sites.into_iter().collect();
     site_list.sort_by_key(|(_, v)| v.first);
     site_list.sort_by_key(|(_, v)| Reverse(v.requests));
     let site_rows: Vec<Value> = site_list
@@ -834,6 +884,7 @@ pub fn live_aggregate(
         "window": window,
         "covered_seconds": covered,
         "truncated": covered < window,
+        "aggregation_limited": aggregation_limited,
         "bucket_seconds": bucket,
         "totals": {
             "requests": total, "errors": errors_total, "server_errors": server_total,
@@ -1251,7 +1302,11 @@ impl LiveBuffer {
             if *hour >= since {
                 let t = totals.entry(*status).or_default();
                 for (ip, n) in counter {
-                    *t.entry(ip.as_str()).or_insert(0) += n;
+                    if let Some(count) =
+                        tracked_entry(t, ip.as_str(), LIVE_HOURLY_MAX_ADDRESSES, || 0)
+                    {
+                        *count += n;
+                    }
                 }
             }
         }

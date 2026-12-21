@@ -280,10 +280,15 @@
     byId("rq-axis-start").textContent = formatTime(data.start);
     byId("rq-axis-end").textContent = formatTime(end);
     const partial = byId("rq-summary-partial");
-    partial.hidden = Boolean(data.complete);
-    partial.textContent = data.complete
-      ? ""
-      : `${t("The overview covers the newest of these requests, back to")} ${formatTime(data.reached_to)}.`;
+    const notices = [];
+    if (!data.complete) {
+      notices.push(t("The overview covers the newest requests, back to {time}.", { time: formatTime(data.reached_to) }));
+    }
+    if (data.aggregation_limited) {
+      notices.push(t("Some groups were omitted because the traffic contained too many distinct values."));
+    }
+    partial.hidden = notices.length === 0;
+    partial.textContent = notices.join(" ");
     fillTop("rq-top-clients", (data.clients || []).map((row) =>
       topRow(filterButton("client", row.client), row.count)));
     fillTop("rq-top-paths", (data.paths || []).map((row) => {
@@ -519,20 +524,19 @@
     if (!append && payload.total !== undefined) {
       const total = Number(payload.total || 0).toLocaleString(document.documentElement.lang || undefined);
       found.textContent = payload.total_exact === false
-        ? `${t("Found, at least")}: ${total}`
-        : `${t("Found")}: ${total}`;
+        ? t("Found at least {count}", { count: total })
+        : t("Found: {count}", { count: total });
     }
     const stopped = byId("rq-stopped");
     stopped.hidden = !payload.timed_out;
     stopped.textContent = payload.timed_out
-      ? `${t("The search stopped after a few seconds; it reached back to")} ${formatTime(payload.searched_to)}. ` +
+      ? t("The search stopped after a few seconds and reached back to {time}.", { time: formatTime(payload.searched_to) }) + " " +
         t("Show more carries on further back; a shorter period or a narrower filter answers sooner.")
       : "";
     const memory = byId("rq-memory");
     memory.hidden = payload.source !== "memory";
     memory.textContent = payload.source === "memory"
-      ? `${t("Recording is off, so these are the requests guardd keeps in memory, back to")} ` +
-        `${formatTime(payload.reaches_back_to)}.`
+      ? t("Recording is off. These are the requests guardd keeps in memory, back to {time}.", { time: formatTime(payload.reaches_back_to) })
       : "";
   }
 

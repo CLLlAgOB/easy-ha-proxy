@@ -1769,7 +1769,10 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	fi, _ := in.Stat()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
 	if err != nil {
 		return err
@@ -1815,7 +1818,7 @@ func (a *GeoIPArgs) update(lockHeld bool) error {
 	if err := verifyTransactionAccess(a.TransactionState, a.TransactionID); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(a.Directory, 0o777); err != nil {
+	if err := os.MkdirAll(a.Directory, 0o755); err != nil {
 		return err
 	}
 	dir := resolveDir(a.Directory)

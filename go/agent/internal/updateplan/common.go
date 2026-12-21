@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -98,6 +99,9 @@ func (SubprocessRunner) Run(argv []string, timeout time.Duration) CommandResult 
 	defer cancel()
 	cmd := pyx.GroupCommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C", "GIT_TERMINAL_PROMPT=0", "DEBIAN_FRONTEND=noninteractive")
+	if filepath.Base(argv[0]) == "git" {
+		cmd.Env = append(cmd.Env, "GIT_ALLOW_PROTOCOL=https:http:ssh:git:file")
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

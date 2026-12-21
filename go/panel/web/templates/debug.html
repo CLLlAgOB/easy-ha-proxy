@@ -72,10 +72,6 @@
       if (el) el.textContent = 'Loading…';
     });
 
-    // simple escaping for RAW (for later, should it be needed)
-    const esc = (s) => String(s)
-      .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-
     try {
       const r = await fetch('{{ url_for("routes.api_tables_raw") }}');
       const j = await r.json();

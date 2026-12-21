@@ -73,6 +73,13 @@ func createPrivate(p string) (*os.File, error) {
 }
 
 func decryptBackup(source, destination, password string, allowLegacy bool) error {
+	return decryptBackupFormat(source, destination, password, allowLegacy, nil)
+}
+
+func decryptBackupFormat(source, destination, password string, allowLegacy bool, legacy *bool) error {
+	if legacy != nil {
+		*legacy = false
+	}
 	in, err := os.OpenFile(source, os.O_RDONLY|noFollow, 0)
 	if err != nil {
 		return err
@@ -114,6 +121,9 @@ func decryptBackup(source, destination, password string, allowLegacy bool) error
 			return backupErrorf("This legacy v1 backup has no authentication. If you trust its source, retry from the command line with --allow-legacy-v1.")
 		}
 		fmt.Fprintln(term.stderr, "Warning: this legacy backup format does not authenticate its contents.")
+		if legacy != nil {
+			*legacy = true
+		}
 		if _, err := io.Copy(raw, io.MultiReader(bytes.NewReader(header), in)); err != nil {
 			return err
 		}

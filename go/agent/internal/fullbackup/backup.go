@@ -458,7 +458,8 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 		}
 	}
 	bundle := filepath.Join(work, "bundle.tar.gz")
-	if err := decryptBackup(archive, bundle, password, allowLegacy); err != nil {
+	var legacy bool
+	if err := decryptBackupFormat(archive, bundle, password, allowLegacy, &legacy); err != nil {
 		return nil, err
 	}
 	if err := extractBundle(bundle, work); err != nil {
@@ -491,7 +492,7 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 	} else if sum != strings.ToLower(manifest["payload_sha256"].(string)) {
 		return nil, backupErrorf("Core payload checksum verification failed.")
 	}
-	expanded, err := validatePayload(payload, false)
+	expanded, err := validateArchivePayload(payload, false, legacy)
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +516,7 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 		} else if sum != strings.ToLower(manifest["ssh_payload_sha256"].(string)) {
 			return nil, backupErrorf("SSH payload checksum verification failed.")
 		}
-		sshExpanded, err := validatePayload(sshPath, true)
+		sshExpanded, err := validateArchivePayload(sshPath, true, legacy)
 		if err != nil {
 			return nil, err
 		}

@@ -31,8 +31,9 @@ func envBounded(name string, def, lo, hi int64) int64 {
 }
 
 var (
-	autheliaUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9._@-]+$`)
-	autheliaIPCIDRRe   = regexp.MustCompile(`^[0-9a-fA-F:./]+$`)
+	autheliaUsernameRe    = regexp.MustCompile(`^[a-zA-Z0-9._@-]+$`)
+	autheliaNewUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,63}$`)
+	autheliaIPCIDRRe      = regexp.MustCompile(`^[0-9a-fA-F:./]+$`)
 )
 
 // jsonLineCall is the shared body of _call_authelia_usersd and _call_authelia_bansd:
@@ -658,6 +659,8 @@ func (a *App) registerAutheliaUsers() {
 		switch {
 		case username == "":
 			return fail("Enter the username")
+		case !autheliaNewUsernameRe.MatchString(username):
+			return fail("Invalid characters in username")
 		case displayname == "":
 			return fail("Enter the user display name")
 		case email == "":
@@ -710,6 +713,9 @@ func (a *App) registerAutheliaUsers() {
 			}
 			if password != confirm {
 				required = append(required, "Password and confirmation do not match")
+			}
+			if disabled && strings.EqualFold(username, strings.TrimFunc(c.User(), pycompat.IsSpace)) {
+				required = append(required, "The currently authenticated user cannot be disabled")
 			}
 			renderErr := func(errV any) error {
 				_, all, _ := a.Deps.GetAutheliaUsers()

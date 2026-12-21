@@ -31,16 +31,6 @@ type PackageRecord struct {
 	SHA256  string `json:"SHA256"`
 }
 
-// FileBackup tracks a managed host file backed up before mutation.
-type FileBackup struct {
-	Exists bool   `json:"exists"`
-	File   string `json:"file,omitempty"`
-	Digest string `json:"digest,omitempty"`
-	Mode   uint32 `json:"mode,omitempty"`
-	UID    int    `json:"uid,omitempty"`
-	GID    int    `json:"gid,omitempty"`
-}
-
 // Engine executes HAProxy provider migrations, in-branch patches, rollbacks and recovery.
 type Engine struct {
 	Paths     Paths

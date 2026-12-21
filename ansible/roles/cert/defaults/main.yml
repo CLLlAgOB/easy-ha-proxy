@@ -7,11 +7,7 @@ certbot_email: admin@example.com
 # - alt_names: SAN aliases (www and the like)
 # - key_types: which keys to issue: [ecdsa] or [ecdsa, rsa]
 # - cert_path: where fullchain+privkey are joined for HAProxy (with two keys, -ecdsa/-rsa are added)
-sites:
-  - domain: site.com
-    alt_names: [www.site.com]
-    key_types: [rsa]               # can be [ecdsa, rsa]
-    cert_path: "/etc/haproxy/certs/site.com.pem"
+sites: []
 
 # Global key defaults (used when a site has no key_types)
 cert_key_type: ecdsa                 # rsa | ecdsa (ecdsa by default)

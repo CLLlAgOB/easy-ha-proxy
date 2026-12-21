@@ -414,12 +414,6 @@ func (b *Boundary) CSRFTokenForSessionUser(sessionID, username string) string {
 	return maskTokenBytes(b.rawCSRFSecret(sessionID, username))
 }
 
-// CSRFTokenForSession issues a freshly XOR-masked CSRF token for an empty user
-// (retained for compatibility with callers without a username).
-func (b *Boundary) CSRFTokenForSession(sessionID string) string {
-	return b.CSRFTokenForSessionUser(sessionID, "")
-}
-
 func (b *Boundary) signSessionForUser(sessionID, username string) string {
 	mac := hmac.New(sha256.New, []byte(b.SecretKey))
 	mac.Write([]byte("sid:"))
@@ -466,11 +460,6 @@ func (b *Boundary) MakeSessionCookieForUser(sessionID, username string) *http.Co
 		Secure:   b.SessionSecure,
 		SameSite: http.SameSiteStrictMode,
 	}
-}
-
-// MakeSessionCookie builds a signed session cookie for an empty username.
-func (b *Boundary) MakeSessionCookie(sessionID string) *http.Cookie {
-	return b.MakeSessionCookieForUser(sessionID, "")
 }
 
 func (b *Boundary) verifyCSRF(r *http.Request, sessionID, username string) (bool, error) {

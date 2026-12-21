@@ -122,27 +122,28 @@ write_source_revision_marker() {
 }
 
 build_source_archive() {
-  local root="$1"
-  local destination="$2"
-  write_source_revision_marker "${root}"
-  tar -C "${root}" -czf "${destination}" \
-    --exclude='.git' \
-    --exclude='__pycache__' \
-    --exclude='*.pyc' \
-    --exclude='ansible/backups' \
-    --exclude='ansible/cache' \
-    --exclude='ansible/group_vars' \
-    --exclude='ansible/inventory.ini' \
-    --exclude='ansible/vars.yml' \
-    --exclude='ansible/websites.yml' \
-    --exclude='ansible/tcp.yml' \
-    --exclude='ansible/authelia_users_initial.yml' \
-    --exclude='ansible/roles/cert/files/*.pem' \
-    --exclude='ansible/roles/haproxy-admin.zip' \
-    ansible installer install.sh install-local.sh install-remote.sh \
-    easy-ha-proxy-helper.sh .easy-ha-proxy-source-revision
-  # The marker is generated only for packaging; never leave it in the repo.
-  rm -f "${root}/.easy-ha-proxy-source-revision"
+  (
+    root="$1"
+    destination="$2"
+    trap 'rm -f -- "${root}/.easy-ha-proxy-source-revision"' EXIT
+    write_source_revision_marker "${root}" || exit
+    tar -C "${root}" -czf "${destination}" \
+      --exclude='.git' \
+      --exclude='__pycache__' \
+      --exclude='*.pyc' \
+      --exclude='ansible/backups' \
+      --exclude='ansible/cache' \
+      --exclude='ansible/group_vars' \
+      --exclude='ansible/inventory.ini' \
+      --exclude='ansible/vars.yml' \
+      --exclude='ansible/websites.yml' \
+      --exclude='ansible/tcp.yml' \
+      --exclude='ansible/authelia_users_initial.yml' \
+      --exclude='ansible/roles/cert/files/*.pem' \
+      --exclude='ansible/roles/haproxy-admin.zip' \
+      ansible installer install.sh install-local.sh install-remote.sh \
+      easy-ha-proxy-helper.sh .easy-ha-proxy-source-revision
+  )
 }
 
 installer_fingerprint() {
@@ -181,14 +182,14 @@ unquote() {
 inventory_value_from_line() {
   local line="$1"
   local wanted="$2"
-  local field key value
-  local -a fields=()
-
-  read -r -a fields <<<"${line}"
-  for field in "${fields[@]:1}"; do
-    [[ "${field}" == *=* ]] || continue
-    key="${field%%=*}"
-    value="${field#*=}"
+  local key value
+  local assignment="^([^[:space:]=]+)=('[^']*'|\"[^\"]*\"|[^[:space:]'\"]*)([[:space:]]+|$)"
+  line="${line#*[[:space:]]}"
+  line="$(trim "${line}")"
+  while [[ "${line}" =~ ${assignment} ]]; do
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    line="${line:${#BASH_REMATCH[0]}}"
     if [[ "${key}" == "${wanted}" ]]; then
       unquote "${value}"
       return
@@ -1336,19 +1337,31 @@ if [[ -n "${snapshot_path}" && "${fetch_snapshot}" == true ]]; then
   [[ ! -e "${live_dir}" ]] ||
     die "Refusing to overwrite existing extracted snapshot: ${live_dir}"
   mkdir -m 0700 -- "${live_dir}"
-  # GNU tar passes only regular file contents to this fixed command. Create
-  # their parent directories locally, keeping archive metadata in the bundle.
-  SNAPSHOT_DEST="${live_dir}" tar -xzf "${local_snapshot_dir}/live-config.tar.gz" --to-command='
-    set -eC
-    umask 077
-    member=${TAR_FILENAME#./}
-    case "/${member}/" in
-      //*|*/../*|*/./*|*//*) exit 1 ;;
-    esac
-    path=${SNAPSHOT_DEST}/${member}
-    mkdir -p -- "$(dirname -- "${path}")"
-    cat >"${path}"
-  ' || die 'Cannot extract regular files from the downloaded snapshot.'
+  # Only materialize regular files. Links and filesystem metadata remain
+  # available inside the downloaded archive.
+  command -v python3 >/dev/null || die 'Python 3 is required to extract the downloaded legacy snapshot.'
+  python3 - "${local_snapshot_dir}/live-config.tar.gz" "${live_dir}" <<'PY' || die 'Cannot extract regular files from the downloaded snapshot.'
+import os
+from pathlib import Path
+import shutil
+import sys
+import tarfile
+
+os.umask(0o077)
+destination = Path(sys.argv[2])
+with tarfile.open(sys.argv[1], "r|gz") as archive:
+    for member in archive:
+        if not member.isreg():
+            continue
+        name = member.name[2:] if member.name.startswith("./") else member.name
+        parts = name.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise ValueError(f"Invalid snapshot member: {member.name!r}")
+        path = destination.joinpath(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with archive.extractfile(member) as source, path.open("xb") as target:
+            shutil.copyfileobj(source, target)
+PY
   printf '[%s] Snapshot verified and extracted: %s\n' \
     "${product}" "${live_dir}"
 elif [[ -n "${snapshot_path}" ]]; then

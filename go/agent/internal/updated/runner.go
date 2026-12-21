@@ -105,7 +105,7 @@ func (d *Daemon) runTransientCommand(jobID string, argv []string, timeout int, l
 		props := d.systemctlProperties(unit, []string{"LoadState", "ActiveState", "SubState", "ExecMainStatus"})
 		active := props["ActiveState"]
 		if props["LoadState"] == "not-found" {
-			return 0, d.readFileTail(outputPath), nil
+			return 1, d.readFileTail(outputPath), uErr("invalid", "the privileged update job disappeared before reporting an exit status")
 		}
 		if active == "failed" {
 			code, err := strconv.Atoi(props["ExecMainStatus"])

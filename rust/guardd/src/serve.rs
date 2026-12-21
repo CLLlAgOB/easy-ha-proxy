@@ -288,6 +288,17 @@ fn idle_marker(socket: &str) -> std::path::PathBuf {
 }
 
 pub fn run(paths: Paths) -> ExitCode {
+    #[cfg(unix)]
+    let _socket_lock = match guardd_core::api::lock_socket(&paths.socket) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!(
+                "[ERROR] easy-ha-proxy-guardd: cannot claim {}: {err}",
+                paths.socket
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     install_signal_handlers();
     let _ = std::fs::remove_file(idle_marker(&paths.socket));
     let shipped = load_shipped_signatures(&paths.signatures);

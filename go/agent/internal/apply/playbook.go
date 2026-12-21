@@ -103,7 +103,10 @@ func readEntries(sourceDir string) ([]entry, error) {
 		}
 		pre, _ := play.Value("pre_tasks").([]any)
 		for _, t := range pre {
-			task := t.(*pyyaml.Map)
+			task, ok := t.(*pyyaml.Map)
+			if !ok {
+				return nil, fmt.Errorf("play %d: pre_tasks entries must be mappings", i+1)
+			}
 			role, _ := task.Value("ansible.builtin.import_role").(*pyyaml.Map)
 			if role != nil && role.Value("name") == "haproxy" {
 				out = append(out, entry{play: i, label: "pre_tasks: " + jinja.Str(task.Value("name")),
@@ -112,17 +115,26 @@ func readEntries(sourceDir string) ([]entry, error) {
 		}
 		roles, _ := play.Value("roles").([]any)
 		for _, r := range roles {
-			m := r.(*pyyaml.Map)
-			role := jinja.Str(m.Value("role"))
-			stage := ""
-			if s, ok := m.Get("task_stage"); ok {
-				stage = jinja.Str(s)
+			var role, stage string
+			var tags []string
+			switch m := r.(type) {
+			case string:
+				role = m
+			case *pyyaml.Map:
+				role, _ = m.Value("role").(string)
+				if s, ok := m.Get("task_stage"); ok {
+					stage = jinja.Str(s)
+				}
+				tags = tagList(m.Value("tags"))
+			}
+			if role == "" {
+				return nil, fmt.Errorf("play %d: role entry has no name", i+1)
 			}
 			label := role
 			if stage != "" {
 				label += " (" + stage + ")"
 			}
-			out = append(out, entry{play: i, label: label, taskStage: stage, parts: partsFor(role, stage), tags: tagList(m.Value("tags"))})
+			out = append(out, entry{play: i, label: label, taskStage: stage, parts: partsFor(role, stage), tags: tags})
 		}
 	}
 	return out, nil
@@ -246,11 +258,11 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 	if selected([]string{"addsite"}, only, skip) {
 		setFacts["cert_issue_mode"] = "new"
 	}
-	ctx := stages.Context{SourceDir: *source, ConfigDir: *config, Facts: hostFacts, Sys: r.Sys, Extra: extra,
+	ctx := stages.Context{SourceDir: *source, ConfigDir: *config, CheckMode: *check, Facts: hostFacts, Sys: r.Sys, Extra: extra,
 		SetFacts: setFacts, Handed: map[string]any{}, HostTimezone: facts.Timezone(facts.Exec, ""), Shared: map[string]any{}}
 
 	// The pre-task that refuses a missing or unsafe proxy secret (tagged always).
-	set, err := vars.Load(vars.Options{SourceDir: *source, ConfigDir: *config, Extra: extra, Facts: hostFacts, HostTimezone: ctx.HostTimezone})
+	set, err := vars.Load(vars.Options{SourceDir: *source, ConfigDir: *config, CheckMode: *check, Extra: extra, Facts: hostFacts, HostTimezone: ctx.HostTimezone})
 	if err != nil {
 		fmt.Fprintf(stderr, "vars: %v\n", err)
 		return 1

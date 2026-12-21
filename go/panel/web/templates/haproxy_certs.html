@@ -711,11 +711,12 @@
       This ZIP contains private server keys and the internal CA private key. Store it encrypted and restrict access.
     </p>
 
-    <p  class="u-mt-2">
-      <a class="btn" href="{{ url_for('routes.haproxy_certs_backup') }}">
+    <form class="u-mt-2" method="post" action="{{ url_for('routes.haproxy_certs_backup') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn" type="submit">
         Download backup (.zip)
-      </a>
-    </p>
+      </button>
+    </form>
 
     <form id="certs-restore-form" action="{{ url_for('routes.haproxy_certs_restore') }}" method="post"
       enctype="multipart/form-data"

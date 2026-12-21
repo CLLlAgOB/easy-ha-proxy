@@ -183,9 +183,9 @@ func probeImage(image string, runner Runner) M {
 		return M{"image": "<invalid>", "state": "unknown", "reason": "invalid-image-reference"}
 	}
 	if strings.Contains(image, "@sha256:") {
-		var digest any
-		if d := digestRe.FindString(strings.ToLower(image)); d != "" {
-			digest = d
+		name, digest, _ := strings.Cut(image, "@")
+		if name == "" || digestRe.FindString(digest) != digest {
+			return M{"image": "<invalid>", "state": "unknown", "reason": "invalid-image-reference"}
 		}
 		return M{"image": image, "state": "current", "reason": "digest-pinned", "current_digest": digest, "available_digest": digest}
 	}

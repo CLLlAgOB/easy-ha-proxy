@@ -306,28 +306,6 @@ func (c *Catalog) ServeMessagesJS(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// ServeSetLanguage handles POST /language.
-func (c *Catalog) ServeSetLanguage(sessionSecure bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		lang := c.NormalizeLanguage(r.FormValue("language"))
-		if lang == "" {
-			http.Error(w, c.TranslateRequest(r, "Unsupported interface language"), http.StatusBadRequest)
-			return
-		}
-		target := SafeLocalRedirect(r.FormValue("next"), "/")
-		http.SetCookie(w, &http.Cookie{
-			Name:     LanguageCookie,
-			Value:    lang,
-			Path:     "/",
-			MaxAge:   365 * 24 * 60 * 60,
-			Secure:   sessionSecure,
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-		})
-		http.Redirect(w, r, target, http.StatusSeeOther)
-	}
-}
-
 // SafeLocalRedirect validates that target is a safe relative path on this host.
 func SafeLocalRedirect(raw, fallback string) string {
 	if raw == "" || strings.Contains(raw, `\`) {

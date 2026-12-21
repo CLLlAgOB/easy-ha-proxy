@@ -50,7 +50,7 @@ authelia_regulation_ban_time: "1h"
 # --- Authelia: notifier ---
 # filesystem or smtp
 authelia_notifier_type: "smtp"
-mail_subject: "[{{ root_domain }}] Security notification"
+mail_subject: "[Easy HA Proxy] Security notification"
 authelia_notification_language: "en"  # en or ru
 
 # Filesystem notifier settings.

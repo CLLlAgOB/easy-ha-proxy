@@ -307,11 +307,27 @@ func extractBundle(bundle, destination string) error {
 }
 
 func validatePayload(p string, ssh bool) (int64, error) {
+	return validateArchivePayload(p, ssh, false)
+}
+
+func validateArchivePayload(p string, ssh, legacy bool) (int64, error) {
+	policy := preservePayloadPaths(coreMemberPolicy)
+	name, maxMembers, maxBytes := "core payload", limit.coreMembers, limit.coreBytes
 	if ssh {
-		_, expanded, err := validateArchiveMembers(p, "SSH payload", limit.sshMembers, limit.sshBytes, preservePayloadPaths(sshMemberPolicy))
-		return expanded, err
+		policy = preservePayloadPaths(sshMemberPolicy)
+		name, maxMembers, maxBytes = "SSH payload", limit.sshMembers, limit.sshBytes
 	}
-	_, expanded, err := validateArchiveMembers(p, "core payload", limit.coreMembers, limit.coreBytes, preservePayloadPaths(coreMemberPolicy))
+	_, expanded, err := validateArchiveMembers(p, name, maxMembers, maxBytes,
+		func(h *tar.Header, name string, pax map[string]string) error {
+			if legacy {
+				for key := range pax {
+					if strings.HasPrefix(key, "SCHILY.acl.") || strings.HasPrefix(key, "SCHILY.xattr.system.posix_acl_") {
+						return backupErrorf("An unauthenticated legacy backup cannot restore filesystem ACLs: %s", name)
+					}
+				}
+			}
+			return policy(h, name, pax)
+		})
 	return expanded, err
 }
 

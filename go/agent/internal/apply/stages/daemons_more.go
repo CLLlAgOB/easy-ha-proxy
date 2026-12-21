@@ -79,9 +79,16 @@ func dnsPlugins(b *Builder) []engine.Step {
 	after := &engine.Command{Argv: []string{"certbot", "plugins", "--non-interactive"}, Probe: true, IgnoreErrors: true}
 	any := func(*engine.Run) bool { return len(plugins) > 0 }
 	missing := func(out string) []string {
+		available := map[string]bool{}
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "*" {
+				available[fields[1]] = true
+			}
+		}
 		var m []string
 		for _, p := range plugins {
-			if !strings.Contains(out, "dns-"+p) {
+			if !available["dns-"+p] {
 				m = append(m, p)
 			}
 		}

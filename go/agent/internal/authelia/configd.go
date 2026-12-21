@@ -480,7 +480,17 @@ func deepUpdate(dst, src *pyyaml.Map) {
 }
 
 var sensitiveKeys = map[string]bool{"secret": true, "password": true, "token": true, "api_key": true, "private_key": true,
+	"dsn": true, "connection_string": true,
 	"encryption_key": true, "jwt_secret": true, "client_secret": true, "hmac_secret": true, "issuer_private_key": true}
+
+func maskedConfigValue(value any) any {
+	if text, ok := value.(string); ok {
+		if _, rest, hasScheme := strings.Cut(text, "://"); hasScheme && strings.Contains(rest, "@") {
+			return "*****"
+		}
+	}
+	return value
+}
 
 func maskSensitiveFields(node any, jwks bool) {
 	switch x := node.(type) {
@@ -492,11 +502,13 @@ func maskSensitiveFields(node any, jwks bool) {
 				x.Set(k, "*****")
 			} else {
 				maskSensitiveFields(v, name == "jwks")
+				x.Set(k, maskedConfigValue(v))
 			}
 		}
 	case []any:
-		for _, v := range x {
+		for i, v := range x {
 			maskSensitiveFields(v, jwks)
+			x[i] = maskedConfigValue(v)
 		}
 	}
 }
@@ -1000,12 +1012,10 @@ func (c *Configd) handleRulesSet(req *pyyaml.Map) map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "error": "Could not read configuration.yml: " + errText(err)}
 	}
-	if raw, present := req.Get("expected_revision"); present {
-		s, ok := raw.(string)
-		if !ok || !isHex64(s) || !hmac.Equal([]byte(s), []byte(rulesRevision(oldRules))) {
-			return map[string]any{"ok": false, "conflict": true,
-				"error": "Access rules changed since this page was loaded. Reload before editing."}
-		}
+	revision, ok := req.Value("expected_revision").(string)
+	if !ok || !isHex64(revision) || !hmac.Equal([]byte(revision), []byte(rulesRevision(oldRules))) {
+		return map[string]any{"ok": false, "conflict": true,
+			"error": "Access rules changed since this page was loaded. Reload before editing."}
 	}
 	ac, ok := root.Value("access_control").(*pyyaml.Map)
 	if !ok {

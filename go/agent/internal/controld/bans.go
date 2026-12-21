@@ -166,6 +166,12 @@ func (d *Daemon) updateIpset(set string, toAdd, toDel map[string]bool, timeouts 
 	if len(lines) == 0 {
 		return true
 	}
+	unlock, err := ipsets.Lock()
+	if err != nil {
+		log.Printf("Failed to lock ipsets for %s: %s", set, pyErr(err))
+		return false
+	}
+	defer unlock()
 	if _, err := runCmd([]string{"ipset", "-exist", "restore"}, strPtr(strings.Join(lines, "\n")+"\n"), ipsetTimeout*time.Second); err != nil {
 		log.Printf("Failed to update ipset %s (+%d, -%d): %s", set, len(toAdd), len(toDel), pyErr(err))
 		return false
@@ -269,6 +275,11 @@ func (d *Daemon) authIpsetListing() (map[string]bool, bool, bool) {
 }
 
 func (d *Daemon) ensureAuthIpset() error {
+	unlock, err := ipsets.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	members, timeouts, ok := d.authIpsetListing()
 	set := d.Opts.AuthIpset
 	if !ok {

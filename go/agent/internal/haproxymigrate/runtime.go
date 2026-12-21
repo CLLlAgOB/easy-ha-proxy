@@ -396,11 +396,14 @@ func ParsePeerLayout(text string) (PeerLayout, error) {
 
 // AddSeed inserts a temporary migration peer right after the local peer line.
 func AddSeed(text string, layout PeerLayout, name string, port int) (string, error) {
-	marker := fmt.Sprintf("    peer %s 127.0.0.1:%d", layout.Local, layout.Port)
 	lines := strings.SplitAfter(text, "\n")
 	var matches []int
 	for i, line := range lines {
-		if strings.TrimRight(line, "\r\n") == marker {
+		peer := peerLineRe.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
+		if peer == nil || peer[1] != layout.Local {
+			continue
+		}
+		if peerPort, err := strconv.Atoi(peer[3]); err == nil && peerPort == layout.Port {
 			matches = append(matches, i)
 		}
 	}
@@ -408,7 +411,11 @@ func AddSeed(text string, layout PeerLayout, name string, port int) (string, err
 		return "", migErr("Local peer declaration changed")
 	}
 	idx := matches[0]
-	insert := fmt.Sprintf("    peer %s 127.0.0.1:%d\n", name, port)
+	newline := "\n"
+	if strings.HasSuffix(lines[idx], "\r\n") {
+		newline = "\r\n"
+	}
+	insert := fmt.Sprintf("    peer %s 127.0.0.1:%d%s", name, port, newline)
 	out := make([]string, 0, len(lines)+1)
 	out = append(out, lines[:idx+1]...)
 	out = append(out, insert)

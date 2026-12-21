@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // PreparationError is an expected error while converting a legacy snapshot.
@@ -27,13 +29,16 @@ func prepErrorf(format string, args ...any) error {
 }
 
 func loadLegacyYAML(path string) (*pyyaml.Map, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := hostfile.ReadRegular(path, 8<<20)
 	if err != nil {
 		return nil, prepErrorf("Cannot read YAML %s: %v", path, err)
 	}
-	v, err := pyyaml.Load(raw)
+	v, aliased, err := pyyaml.LoadAliases(raw)
 	if err != nil {
 		return nil, prepErrorf("Cannot read YAML %s: %v", path, err)
+	}
+	if aliased {
+		return nil, prepErrorf("YAML aliases are unsupported in %s", path)
 	}
 	if v == nil {
 		return pyyaml.NewMap(), nil
@@ -84,7 +89,7 @@ func setIfPresent(target *pyyaml.Map, key string, value any) {
 }
 
 func readEnvFile(path string) (map[string]string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := hostfile.ReadRegular(path, 1<<20)
 	if err != nil {
 		return nil, prepErrorf("Cannot read environment file %s: %v", path, err)
 	}
@@ -98,7 +103,7 @@ func readEnvFile(path string) (map[string]string, error) {
 		if !ok {
 			continue
 		}
-		values[strings.TrimSpace(k)] = v
+		values[strings.TrimSpace(k)] = authelia.DecodeEnvValue(v)
 	}
 	return values, nil
 }
@@ -118,6 +123,58 @@ func tokenURLSafe(nBytes int) string {
 	buf := make([]byte, nBytes)
 	_, _ = rand.Read(buf)
 	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+// Only known portable settings are carried from the panel's old vars.yml.
+// The snapshot cannot supply host paths, sockets, binaries or image sources.
+func legacyPortableVars(source *pyyaml.Map) *pyyaml.Map {
+	out := pyyaml.NewMap()
+	source.Each(func(k, v any) {
+		key, ok := k.(string)
+		if !ok {
+			return
+		}
+		switch key {
+		case "root_domain", "admin_domain", "aut_domain", "authelia_enabled",
+			"admin_password", "admin_dyn_enabled", "admin_dyn_hostname", "zero_trust",
+			"certbot_email", "mail_notify_enabled", "mail_notify_only_for", "mail_notify_to",
+			"mail_notify_from", "mail_smtp_host", "mail_smtp_port", "mail_smtp_user",
+			"mail_smtp_auth", "mail_smtp_ssl_mode", "mail_smtp_tls_skip_verify":
+			out.Set(key, v)
+		default:
+			if RuntimeHAProxyVarKeys[key] {
+				out.Set(key, v)
+			}
+		}
+	})
+	return out
+}
+
+func validateLegacyData(value any, path string) error {
+	switch v := value.(type) {
+	case string:
+		if strings.Contains(v, "{{") || strings.Contains(v, "{%") || strings.Contains(v, "{#") {
+			return prepErrorf("Template syntax is unsupported in snapshot data: %s", path)
+		}
+	case *pyyaml.Map:
+		var err error
+		v.Each(func(key, item any) {
+			if err == nil {
+				err = validateLegacyData(key, path)
+			}
+			if err == nil {
+				err = validateLegacyData(item, path)
+			}
+		})
+		return err
+	case []any:
+		for _, item := range v {
+			if err := validateLegacyData(item, path); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // BuildLegacyAuthelia translates a live Authelia configuration.yml into the
@@ -242,17 +299,25 @@ func PrepareLegacyConfig(liveDir, controllerDir, outputDir string, stdout io.Wri
 		return prepErrorf("Output directory already exists: %s", outputDir)
 	}
 
-	liveVars, err := loadLegacyYAML(reqPaths["live_vars"])
+	runtimeDir := filepath.Dir(reqPaths["live_vars"])
+	liveVars, liveSites, liveTCP, found, err := loadRuntimeHAProxyDocuments(runtimeDir)
 	if err != nil {
 		return err
 	}
-	liveSites, err := loadLegacyYAML(reqPaths["live_sites"])
-	if err != nil {
-		return err
+	if !found {
+		return prepErrorf("Missing legacy HAProxy runtime configuration")
 	}
-	liveTCP, err := loadLegacyYAML(reqPaths["live_tcp"])
-	if err != nil {
-		return err
+	liveVars = legacyPortableVars(liveVars)
+	root, _ := liveVars.Value("root_domain").(string)
+	if ValidateDomain(root) == "" {
+		for _, key := range []string{"admin_domain", "aut_domain"} {
+			raw, _ := liveVars.Value(key).(string)
+			if prefix, ok := strings.CutSuffix(raw, "{{ root_domain }}"); ok {
+				if value := prefix + root; ValidateDomain(value) == "" {
+					liveVars.Set(key, value)
+				}
+			}
+		}
 	}
 	liveAuthelia, err := loadLegacyYAML(reqPaths["live_authelia"])
 	if err != nil {
@@ -261,6 +326,15 @@ func PrepareLegacyConfig(liveDir, controllerDir, outputDir string, stdout io.Wri
 	liveUsers, err := loadLegacyYAML(reqPaths["live_users"])
 	if err != nil {
 		return err
+	}
+	for _, file := range []struct {
+		name string
+		data *pyyaml.Map
+	}{{"vars.yml", liveVars}, {"websites.yml", liveSites}, {"tcp.yml", liveTCP},
+		{"configuration.yml", liveAuthelia}, {"users_database.yml", liveUsers}} {
+		if err := validateLegacyData(file.data, file.name); err != nil {
+			return err
+		}
 	}
 	fallbackAuthelia, err := loadLegacyYAML(reqPaths["controller_authelia"])
 	if err != nil {
@@ -307,8 +381,14 @@ func PrepareLegacyConfig(liveDir, controllerDir, outputDir string, stdout io.Wri
 	if autheliaDomain == "" {
 		autheliaDomain = strVal(autheliaData.Value("aut_domain"))
 	}
-	if rootDomain == "" || adminDomain == "" || autheliaDomain == "" {
-		return prepErrorf("Cannot determine root/admin/Authelia domains.")
+	if ValidateDomain(rootDomain) != "" || ValidateDomain(adminDomain) != "" || ValidateDomain(autheliaDomain) != "" {
+		return prepErrorf("Cannot determine valid root/admin/Authelia domains.")
+	}
+	if !truthy(autheliaData.Value("admin_authelia_enabled")) {
+		password, _ := liveVars.Value("admin_password").(string)
+		if password == "" || password == "changeme" || strings.ContainsAny(password, " \t\r\n") {
+			return prepErrorf("Legacy migration requires an explicit admin_password hash when Authelia is disabled.")
+		}
 	}
 
 	metadata := pyyaml.NewMap()

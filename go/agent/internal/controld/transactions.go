@@ -1,9 +1,12 @@
 package controld
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"net"
@@ -183,7 +186,7 @@ func (d *Daemon) haproxyWriteConfigFromB64(value string) error {
 		if err := os.Chown(tmpPath, int(st.Uid), int(st.Gid)); err != nil {
 			return err
 		}
-		if err := unix.Chmod(tmpPath, st.Mode&0o7777); err != nil {
+		if err := unix.Chmod(tmpPath, st.Mode&0o640); err != nil {
 			return &os.PathError{Op: "chmod", Path: tmpPath, Err: err}
 		}
 	} else if err == unix.ENOENT {
@@ -451,22 +454,75 @@ func (d *Daemon) pruneConfigBackups(dir *os.File) {
 	}
 }
 
+func (d *Daemon) controlPlaneCertificates(domain string) ([][]byte, error) {
+	entries, err := os.ReadDir(d.Opts.CertsHAPDir)
+	if err != nil {
+		return nil, err
+	}
+	var certificates [][]byte
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".pem") {
+			continue
+		}
+		raw, err := hostfile.ReadRegular(filepath.Join(d.Opts.CertsHAPDir, entry.Name()), 1<<20)
+		if err != nil {
+			continue
+		}
+		for len(raw) != 0 {
+			var block *pem.Block
+			block, raw = pem.Decode(raw)
+			if block == nil {
+				break
+			}
+			if block.Type != "CERTIFICATE" {
+				continue
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err == nil && cert.VerifyHostname(domain) == nil {
+				certificates = append(certificates, cert.Raw)
+			}
+			break // only the leaf in a HAProxy PEM is served
+		}
+	}
+	if len(certificates) == 0 {
+		return nil, fmt.Errorf("no installed HAProxy certificate matches %s", domain)
+	}
+	return certificates, nil
+}
+
 func (d *Daemon) probeControlPlaneService(check cpCheck) map[string]any {
-	service, domain, path := pyx.Str(check["service"]), pyx.Str(check["domain"]), pyx.Str(check["path"])
+	domain, path := pyx.Str(check["domain"]), pyx.Str(check["path"])
 	result := map[string]any{"service": check["service"], "domain": check["domain"], "path": check["path"],
 		"ok": false, "status": nil, "failure": ""}
-	_ = service
 	timeout := time.Duration(d.Opts.ControlPlaneCheckTimeout * float64(time.Second))
 	fail := func(msg string) map[string]any {
 		result["failure"] = msg
 		return result
+	}
+	certificates, err := d.controlPlaneCertificates(domain)
+	if err != nil {
+		return fail(err.Error())
 	}
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:443", timeout)
 	if err != nil {
 		return fail(pyNetErr(err))
 	}
 	defer conn.Close()
-	tc := tls.Client(conn, &tls.Config{ServerName: domain, InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	// Both public and private CAs are supported. Verify the served leaf
+	// against this gateway's installed certificates for the probe hostname.
+	tc := tls.Client(conn, &tls.Config{
+		ServerName: domain, NextProtos: []string{"http/1.1"}, InsecureSkipVerify: true,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) != 0 {
+				for _, expected := range certificates {
+					if bytes.Equal(state.PeerCertificates[0].Raw, expected) {
+						return nil
+					}
+				}
+			}
+			return fmt.Errorf("the control-plane listener did not present an installed certificate for %s", domain)
+		},
+	})
 	_ = tc.SetDeadline(time.Now().Add(timeout))
 	if err := tc.Handshake(); err != nil {
 		return fail(pyNetErr(err))

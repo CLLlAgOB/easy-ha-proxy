@@ -46,7 +46,6 @@ type Deps struct {
 	backupUploadLimit       int64
 	haproxy.Paths
 	SOCKET, WhitelistFile, WhitelistGlobalFile, AdminAllowlistFile, LogFile, BanTable, ControlSocket string
-	LogLimit                                                                                         int
 	haproxyControlSocket                                                                             string
 	haproxyControlTimeout, haproxyGuardedTimeout, haproxyConfirmTimeout                              int
 	configTemplates                                                                                  haproxy.TemplateCache
@@ -122,7 +121,6 @@ func newDeps(cfg *config.Config) *Deps {
 		AdminAllowlistFile:    envStrip("ADMIN_ALLOWLIST_FILE", adminAllowlistFile),
 		LogFile:               envStrip("LOG_FILE", configured(cfg.HAProxyLog, "/var/log/haproxy.log")),
 		BanTable:              envOr("HAPADM_BAN_TABLE", configured(cfg.BanTable, "tbl_ban")),
-		LogLimit:              envInt("HAPADM_LOG_LIMIT", 30),
 		ControlSocket:         envStrip("HAPROXY_CONTROL_SOCKET", controld),
 		haproxyControlSocket:  envOrFirst([]string{"HAPROXY_CONTROL_SOCKET", "HAPROXY_RELOAD_SOCKET"}, controld),
 		haproxyControlTimeout: envInt("HAPROXY_CONTROL_TIMEOUT", 10),

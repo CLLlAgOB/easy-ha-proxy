@@ -125,7 +125,7 @@ func Routes() []Route {
 		{Endpoint: "routes.haproxy_certs_page", Path: "/haproxy/certs", Methods: []string{"GET", "POST"}, StrictSlashes: true},
 		{Endpoint: "routes.acme_email_save", Path: "/haproxy/certs/api/acme-email", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "routes.acme_email_view", Path: "/haproxy/certs/api/acme-email", Methods: []string{"GET"}, StrictSlashes: true},
-		{Endpoint: "routes.haproxy_certs_backup", Path: "/haproxy/certs/backup", Methods: []string{"GET"}, StrictSlashes: true},
+		{Endpoint: "routes.haproxy_certs_backup", Path: "/haproxy/certs/backup", Methods: []string{"POST"}, StrictSlashes: true},
 		{Endpoint: "routes.haproxy_ca_download", Path: "/haproxy/certs/ca/<ca_id>/download", Methods: []string{"GET"}, StrictSlashes: true},
 		{Endpoint: "routes.cert_delivery_page", Path: "/haproxy/certs/delivery", Methods: []string{"GET"}, StrictSlashes: true},
 		{Endpoint: "routes.dns_providers_page", Path: "/haproxy/certs/dns-providers", Methods: []string{"GET"}, StrictSlashes: true},

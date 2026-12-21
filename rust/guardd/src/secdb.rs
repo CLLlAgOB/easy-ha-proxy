@@ -12,7 +12,7 @@ use crate::scoring::{enforceable, StoredEvent, Verdict};
 use crate::watchers::{Episode, RATE_WARNING};
 use regex::Regex;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -369,6 +369,20 @@ impl SecurityDatabase {
             .map_err(e)?;
         match current {
             None => {
+                // An older database can have tables but no version row.
+                // CREATE TABLE IF NOT EXISTS does not add their new columns.
+                add_column(
+                    &tx,
+                    "security_events",
+                    "handled",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )?;
+                add_column(
+                    &tx,
+                    "ip_state",
+                    "authenticated_at",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )?;
                 ex(
                     &tx,
                     "INSERT INTO schema_version (version) VALUES (?1)",
@@ -651,7 +665,15 @@ impl SecurityDatabase {
     }
 
     fn rows(&self, sql: &str, args: &[SqlValue], names: &[&str]) -> DbResult<Vec<Value>> {
-        let conn = self.lock();
+        Self::read_rows(&self.lock(), sql, args, names)
+    }
+
+    fn read_rows(
+        conn: &Connection,
+        sql: &str,
+        args: &[SqlValue],
+        names: &[&str],
+    ) -> DbResult<Vec<Value>> {
         let mut stmt = conn.prepare_cached(sql).map_err(e)?;
         let mapped = stmt
             .query_map(params_from_iter(args.iter()), |r| row_object(r, names))
@@ -1552,19 +1574,35 @@ impl SecurityDatabase {
     // -- reporting --------------------------------------------------------------
 
     pub fn quality(&self, since: i64, now: i64) -> DbResult<Value> {
-        let bans = self.rows(
+        // The report walks many bans. Keep the ingestion writer available
+        // throughout these reads. In-memory test databases have one connection.
+        let reader;
+        let memory;
+        let conn = if self.path == Path::new(":memory:") {
+            memory = self.lock();
+            &*memory
+        } else {
+            reader = Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(e)?;
+            &reader
+        };
+        let bans = Self::read_rows(
+            conn,
             "SELECT ip, ts, until, strike, score, reason FROM ban_decisions \
              WHERE action = 'applied' AND source = 'adaptive' AND ts >= ?1 ORDER BY ts",
             &[SqlValue::Integer(since)],
             &["ip", "ts", "until", "strike", "score", "reason"],
         )?;
-        let first = self
-            .lock()
+        let first = conn
             .query_row("SELECT MIN(ts) FROM ban_decisions", [], |r| {
                 r.get::<_, Option<i64>>(0)
             })
             .map_err(e)?;
-        let operator_lifts = self.rows(
+        let operator_lifts = Self::read_rows(
+            conn,
             "SELECT ip, ts FROM ban_decisions WHERE action = 'lifted' AND source = 'operator' AND ts >= ?1",
             &[SqlValue::Integer(since)],
             &["ip", "ts"],
@@ -1577,22 +1615,22 @@ impl SecurityDatabase {
                 .or_default()
                 .push(row["ts"].as_i64().unwrap_or(0));
         }
-        let auth_at_by_ip: HashMap<String, i64> = self
-            .rows(
-                "SELECT ip, MAX(at) AS authenticated_at FROM ( \
+        let auth_at_by_ip: HashMap<String, i64> = Self::read_rows(
+            conn,
+            "SELECT ip, MAX(at) AS authenticated_at FROM ( \
                  SELECT ip, authenticated_at AS at FROM ip_state WHERE authenticated_at > 0 \
                  UNION ALL SELECT ip, at FROM sign_ins) GROUP BY ip",
-                &[],
-                &["ip", "authenticated_at"],
-            )?
-            .into_iter()
-            .map(|r| {
-                (
-                    r["ip"].as_str().unwrap_or("").to_string(),
-                    r["authenticated_at"].as_i64().unwrap_or(0),
-                )
-            })
-            .collect();
+            &[],
+            &["ip", "authenticated_at"],
+        )?
+        .into_iter()
+        .map(|r| {
+            (
+                r["ip"].as_str().unwrap_or("").to_string(),
+                r["authenticated_at"].as_i64().unwrap_or(0),
+            )
+        })
+        .collect();
         let quiet = [
             EVENT_BAN_APPLIED,
             EVENT_BAN_LIFTED,
@@ -1601,39 +1639,37 @@ impl SecurityDatabase {
         ];
         let mut at_once = 0i64;
         let mut single = 0i64;
-        {
-            let conn = self.lock();
-            for ban in &bans {
-                let ip = ban["ip"].as_str().unwrap_or("");
-                let ts = ban["ts"].as_i64().unwrap_or(0);
-                let (first_ts, findings): (Option<i64>, i64) = qr(&conn,
-                        "SELECT MIN(ts), COUNT(*) FROM security_events \
-                         WHERE ip = ?1 AND ts BETWEEN ?2 AND ?3 AND event_type NOT IN (?4,?5,?6,?7)",
-                        params![ip, ts - 86400, ts + 5, quiet[0], quiet[1], quiet[2], quiet[3]],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .map_err(e)?;
-                if let Some(f) = first_ts {
-                    at_once += i64::from(ts - f <= QUALITY_AT_ONCE_SECONDS);
-                    single += i64::from(findings == 1);
-                }
-            }
-        }
         let mut ended = 0i64;
         let mut came_back = 0i64;
-        let mut seen: HashSet<String> = HashSet::new();
-        {
-            let conn = self.lock();
-            for ban in &bans {
-                let ip = ban["ip"].as_str().unwrap_or("").to_string();
-                let until = ban["until"].as_i64().unwrap_or(0);
-                if seen.contains(&ip) || !(0 < until && until < now) {
-                    continue;
-                }
-                seen.insert(ip.clone());
+        let mut seen = HashSet::new();
+        for ban in &bans {
+            let ip = ban["ip"].as_str().unwrap_or("");
+            let ts = ban["ts"].as_i64().unwrap_or(0);
+            let (first_ts, findings): (Option<i64>, i64) = qr(
+                conn,
+                "SELECT MIN(ts), COUNT(*) FROM security_events \
+                 WHERE ip = ?1 AND ts BETWEEN ?2 AND ?3 AND event_type NOT IN (?4,?5,?6,?7)",
+                params![
+                    ip,
+                    ts - 86400,
+                    ts + 5,
+                    quiet[0],
+                    quiet[1],
+                    quiet[2],
+                    quiet[3]
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(e)?;
+            if let Some(f) = first_ts {
+                at_once += i64::from(ts - f <= QUALITY_AT_ONCE_SECONDS);
+                single += i64::from(findings == 1);
+            }
+            let until = ban["until"].as_i64().unwrap_or(0);
+            if 0 < until && until < now && seen.insert(ip) {
                 ended += 1;
                 let again: Option<i64> = qr(
-                    &conn,
+                    conn,
                     "SELECT 1 FROM security_events WHERE ip = ?1 AND ts > ?2 \
                          AND event_type NOT IN (?3,?4,?5,?6) LIMIT 1",
                     params![ip, until, quiet[0], quiet[1], quiet[2], quiet[3]],
@@ -1650,12 +1686,15 @@ impl SecurityDatabase {
                 .iter()
                 .map(|s| SqlValue::Text((*s).into())),
         );
-        let unbanned = self.scalar_i64(
+        let unbanned: i64 = qr(
+            conn,
             "SELECT COUNT(DISTINCT e.ip) FROM security_events e \
              WHERE e.ts >= ? AND e.handled = 0 AND e.event_type IN (?,?,?) \
              AND NOT EXISTS (SELECT 1 FROM ban_decisions d WHERE d.ip = e.ip AND d.action = 'applied')",
-            &sig_args,
-        );
+            params_from_iter(sig_args.iter()),
+            |r| r.get(0),
+        )
+        .map_err(e)?;
         let addresses: HashSet<String> = bans
             .iter()
             .map(|b| b["ip"].as_str().unwrap_or("").to_string())

@@ -100,7 +100,7 @@ type procResult struct {
 func execRaw(argv []string, input *string, timeout time.Duration) (procResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := pyx.GroupCommandContext(ctx, argv[0], argv[1:]...)
 	if input != nil {
 		cmd.Stdin = strings.NewReader(*input)
 	}

@@ -114,14 +114,15 @@ fi
 if [[ "${skip_bootstrap_dependencies}" != "true" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   log "Installing bootstrap dependencies"
-  apt-get update
+  apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
   # On a fresh image this upgrades git and libraries. needrestart would then
   # restart the services using them, systemd-resolved among them, and the
   # clone below would fail with "Could not resolve host" while the resolver
   # starts again. Services left on the old libraries are restarted from the
   # OS security page or by the next reboot.
   NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l \
-    apt-get install -y --no-install-recommends ca-certificates curl git openssl
+    apt-get install -y --no-install-recommends ca-certificates curl git openssl \
+      -o DPkg::Lock::Timeout=60 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 fi
 
 # Any resolver restart (needrestart above, cloud-init, a DHCP renewal) leaves

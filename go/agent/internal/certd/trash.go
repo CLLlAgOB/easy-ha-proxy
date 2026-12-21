@@ -22,8 +22,6 @@ import (
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
-const syscallNoFollow = syscall.O_NOFOLLOW
-
 func randHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)

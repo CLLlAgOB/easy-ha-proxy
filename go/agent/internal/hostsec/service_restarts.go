@@ -154,22 +154,25 @@ var queryNativeExclusions = func(units []string) map[string]bool {
 			valid = append(valid, u)
 		}
 	}
-	if len(valid) == 0 || !isRegularFile(needrestartConfPath) || !isRegularFile(perlBin) {
+	if len(valid) == 0 {
 		return map[string]bool{}
+	}
+	if !isRegularFile(needrestartConfPath) || !isRegularFile(perlBin) {
+		return nil
 	}
 	argv := append([]string{perlBin, "-e", nrNativeCheck, needrestartConfPath}, valid...)
 	code, out, err := runCommand(argv, cmdOpts{timeout: 30 * time.Second})
 	if err != nil || code != 0 {
-		return map[string]bool{}
+		return nil
 	}
 	answers := strings.Fields(out)
 	if len(answers) != len(valid) {
-		return map[string]bool{}
+		return nil
 	}
 	blocked := map[string]bool{}
 	for i, ans := range answers {
 		if ans != "blocked" && ans != "allowed" {
-			return map[string]bool{}
+			return nil
 		}
 		if ans == "blocked" {
 			blocked[valid[i]] = true
@@ -195,6 +198,9 @@ func checkedRestart() (map[string]any, error) {
 		}
 	}
 	native := queryNativeExclusions(autos)
+	if native == nil {
+		return nil, secErr("Unable to verify needrestart service exclusions")
+	}
 	details := make([]map[string]any, 0, len(svcs))
 	for _, s := range svcs {
 		details = append(details, map[string]any{"service": s, "kind": classifyService(s, native)})

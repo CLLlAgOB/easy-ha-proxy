@@ -1388,6 +1388,46 @@ fn peer_allowed(uid: libc::uid_t, panel_uid: Option<libc::uid_t>, daemon_uid: li
 }
 
 #[cfg(unix)]
+pub fn lock_socket(socket_path: &str) -> io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::path::Path;
+
+    let path = Path::new(socket_path);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(format!("{socket_path}.lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err(io::Error::other("API lock path is not a regular file"));
+    }
+    lock.try_lock()?;
+    if std::fs::symlink_metadata(path).is_ok_and(|info| info.file_type().is_socket()) {
+        match UnixStream::connect(path) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "API socket is already serving",
+                ))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(lock)
+}
+
+#[cfg(unix)]
 pub fn serve(socket_path: &str, shared: Arc<Shared>) -> Result<(), String> {
     let listener = bind_socket(socket_path).map_err(|e| format!("bind {socket_path}: {e}"))?;
     #[cfg(target_os = "linux")]

@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const rootUsage = `usage: easy-ha-proxy [-h] {install,plan,update,set-channels,status,reboot,language,backup-full,restore-full,configure,migrate-domain,promote-production} ...
+const rootUsage = `usage: easy-ha-proxy [-h] {install,plan,update,set-channels,status,reboot,language,backup-full,restore-full,apply-restored,configure,migrate-domain,promote-production} ...
 
 Install and update easy-ha-proxy on one Debian/Ubuntu server.
 
@@ -521,10 +521,12 @@ func dispatchConfigure(ctx *Context, args []string) (bool, error) {
 	for i := 0; i < len(args); i++ {
 		switch flagKey(args[i]) {
 		case "-h", "--help":
-			fmt.Fprintln(ctx.Stdout, "usage: easy-ha-proxy configure [--apply] [--certificate-source {letsencrypt,internal}] [--image-channel {latest,alpha}]")
+			fmt.Fprintln(ctx.Stdout, "usage: easy-ha-proxy configure [--apply] [--mail] [--certificate-source {letsencrypt,internal}] [--image-channel {latest,alpha}]")
 			return true, nil
 		case "--apply":
 			a.Apply = true
+		case "--mail":
+			a.Mail = true
 		case "--certificate-source":
 			v, err := nextFlagValue(args, &i, "--certificate-source")
 			if err != nil {

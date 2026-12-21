@@ -51,6 +51,7 @@ type Engine struct {
 	nowFn        func() int64
 	lastPrune    int64
 	lookupHook   LookupIPFunc
+	delivering   map[[2]string]int
 }
 
 // NewEngine constructs an AlertEngine with explicit options, store, and optional custom channels.
@@ -76,6 +77,7 @@ func NewEngine(opts DaemonOptions, cfg Config, store *Store, channels []Channel)
 		retryDelay:  MailRetryRecheckSec * time.Second,
 		retryCtx:    retryCtx,
 		retryCancel: retryCancel,
+		delivering:  make(map[[2]string]int),
 	}
 }
 
@@ -243,6 +245,7 @@ func (e *Engine) apply(
 	var state string
 
 	e.mu.Lock()
+	key := [2]string{rule.Name, subject}
 	now = e.now()
 	settings := e.config.SettingsFor(rule)
 	delay := settings.TriggerDelay
@@ -285,7 +288,7 @@ func (e *Engine) apply(
 			transition = TransitionFired
 		} else if state == StateFiring && hasRow && SeverityRank(severity) > SeverityRank(row.Severity) {
 			transition = TransitionEscalated
-		} else if state == StateFiring && now-lastNotified >= int64(settings.RepeatAfter) {
+		} else if state == StateFiring && e.delivering[key] == 0 && now-lastNotified >= int64(settings.RepeatAfter) {
 			transition = TransitionRepeated
 		}
 	}
@@ -320,18 +323,26 @@ func (e *Engine) apply(
 		return result
 	}
 	pending = e.prepareNotifyLocked(store, rule, subject, transition, severity, summary, detail, now)
+	delivering := pending != nil && store.err == nil
+	if delivering {
+		e.delivering[key]++
+	}
 	e.mu.Unlock()
 
 	notified := false
-	if pending != nil && store.err == nil {
+	if delivering {
 		// Perform channel I/O outside e.mu so slow SMTP/webhook calls never stall other producers.
 		delivered, errs := e.Deliver(ctx, pending.mailSubject, pending.body, recipient)
 		notified = len(delivered) > 0
 		e.mu.Lock()
+		e.delivering[key]--
+		if e.delivering[key] == 0 {
+			delete(e.delivering, key)
+		}
 		store.SetDelivery(pending.eventID, strings.Join(delivered, ","), strings.Join(errs, "; "))
 		if notified {
-			if cur, ok := store.GetState(rule.Name, subject); ok {
-				cur.LastNotifiedTS = now
+			if cur, ok := store.GetState(rule.Name, subject); ok && cur.SinceTS == since && cur.State == state {
+				cur.LastNotifiedTS = max(cur.LastNotifiedTS, now)
 				cur.NotifyCount++
 				store.PutState(cur)
 			}

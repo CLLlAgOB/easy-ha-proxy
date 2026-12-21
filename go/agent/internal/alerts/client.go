@@ -139,7 +139,7 @@ func (c *Client) Observe(ctx context.Context, obs Observation) bool {
 	c.mu.Lock()
 	previous, ok := c.recent[key]
 	c.mu.Unlock()
-	if ok && previous.hash == hash && started.Sub(previous.at) < resendUnchanged {
+	if obs.Active != nil && !obs.Retired && ok && previous.hash == hash && started.Sub(previous.at) < resendUnchanged {
 		return true
 	}
 	req, err := http.NewRequestWithContext(

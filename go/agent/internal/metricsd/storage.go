@@ -459,7 +459,7 @@ type Database struct {
 
 // OpenDatabase is MetricsDatabase(path).
 func OpenDatabase(path string) (*Database, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, err
 	}
 	_, statErr := os.Stat(path)

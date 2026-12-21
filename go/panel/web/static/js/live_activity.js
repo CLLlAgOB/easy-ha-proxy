@@ -185,25 +185,29 @@
     setText("la-connections", number(data.current_connections));
     tone("la-card-blocked", Number(totals.blocked || 0), 100);
     tone("la-card-limited", Number(totals.connection_limited_now || 0), 1);
-    setText("la-updated", `${t("Updated at")} ${clock(data.now)}`);
+    setText("la-updated", t("Updated at {time}", { time: clock(data.now) }));
 
     const note = byId("la-note");
     // Reading the log is capped so that watching it can never compete with
     // HAProxy; under a flood the page falls behind instead, and says so.
     const said = core.summaryNote(data);
     if (said.kind === "behind") {
-      note.textContent = `${t("Heavy traffic: the data is behind the log by")} ${duration(said.seconds)}. ` +
+      note.textContent = t("Heavy traffic: the data is behind the log by {duration}.", { duration: duration(said.seconds) }) + " " +
         t("Reading is capped so that watching cannot slow the gateway down.");
       note.classList.add("la-warn");
     } else if (said.kind === "partial") {
-      note.textContent = `${t("Only the last")} ${duration(said.seconds)} ${t("of the window are in memory")}`;
+      note.textContent = t("Only the last {duration} of the window are in memory.", { duration: duration(said.seconds) });
       note.classList.add("la-warn");
     } else {
-      note.textContent = `${t("Time window")}: ${duration(said.seconds)} · ${t("one bar per")} ${duration(said.bucket)}`;
+      note.textContent = t("Time window: {window} · one bar per {bucket}", { window: duration(said.seconds), bucket: duration(said.bucket) });
       note.classList.remove("la-warn");
     }
     if (!state.admin) {
       note.textContent += ` · ${t("The admin panel's own requests are not counted")}`;
+    }
+    if (data.aggregation_limited) {
+      note.textContent += ` · ${t("Some groups were omitted because the traffic contained too many distinct values.")}`;
+      note.classList.add("la-warn");
     }
 
     const reasons = byId("la-reasons");

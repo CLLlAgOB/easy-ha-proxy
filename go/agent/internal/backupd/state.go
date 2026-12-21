@@ -33,6 +33,7 @@ type Daemon struct {
 
 	stateMu       sync.Mutex // STATE_LOCK
 	scheduleMu    sync.Mutex
+	scheduleEdit  sync.Mutex
 	destinationMu sync.Mutex
 	scheduledMu   sync.Mutex
 	longRequests  chan struct{}
@@ -444,12 +445,15 @@ func (d *Daemon) statePath(jobID string) (string, error) {
 	return filepath.Join(d.Opts.JobsDir(), id+".json"), nil
 }
 
-func (d *Daemon) newJob(operation string, uploadID any) (map[string]any, error) {
+func (d *Daemon) newJob(operation string, uploadID any, fields map[string]any) (map[string]any, error) {
 	jobID := uuidHex()
 	state := map[string]any{
 		"id": jobID, "operation": operation, "status": "queued",
 		"created_at": utcNow(), "started_at": nil, "completed_at": nil,
 		"upload_id": uploadID, "manifest": nil, "output": nil, "error": nil,
+	}
+	for key, value := range fields {
+		state[key] = value
 	}
 	d.stateMu.Lock()
 	defer d.stateMu.Unlock()
@@ -677,6 +681,17 @@ var (
 // cleanupStaleWorkerArtifacts removes root-owned scratch data left by an
 // interrupted daemon process.
 func (d *Daemon) cleanupStaleWorkerArtifacts() {
+	jsonTemp := regexp.MustCompile(`^\.[0-9a-f]{32}\.json\.[0-9]+\.[0-9a-f]{12}\.tmp$`)
+	leftover, _ := filepath.Glob(filepath.Join(d.Opts.JobsDir(), ".*.json.*.tmp"))
+	for _, path := range leftover {
+		if !jsonTemp.MatchString(filepath.Base(path)) {
+			continue
+		}
+		if info, err := lstatInfo(path); err == nil && info.Mode.IsRegular() && info.UID == d.rootUID &&
+			info.Nlink == 1 && time.Since(time.Unix(0, info.MtimeNs)) > time.Hour {
+			_ = os.Remove(path)
+		}
+	}
 	for _, parent := range []string{d.Opts.JobsDir(), filepath.Dir(d.Opts.SocketPath)} {
 		matches, _ := filepath.Glob(filepath.Join(parent, ".job-*.*"))
 		for _, path := range matches {

@@ -27,7 +27,6 @@ var countryCode = regexp.MustCompile(`^[A-Z]{2}$`)
 
 func geoip(b *Builder) []engine.Step {
 	dbOn := b.Bool("{{ geoip_database_enabled | default(true) | bool }}")
-	filterOn := b.Bool("{{ enable_geoip | default(false) | bool }}")
 	db := func(*engine.Run) bool { return dbOn }
 	syncManaged := b.Bool("{{ haproxy_admin_sync_managed_config | default(false) | bool }}")
 	defaultCountries, _ := b.Set.Template("{{ geoip_country_codes | default([]) }}")
@@ -43,8 +42,6 @@ func geoip(b *Builder) []engine.Step {
 		Probe: true, IgnoreErrors: true}
 
 	return []engine.Step{
-		assertStep("Validate local GeoIP database settings", func(*engine.Run) bool { return !filterOn || dbOn },
-			"HAProxy GeoIP access filtering requires the local GeoIP database. Set geoip_database_enabled=true or disable enable_geoip."),
 		{Name: "Install local GeoIP database dependencies", When: db, Tags: restoreNetwork,
 			Resource: &engine.Packages{Names: []string{"ca-certificates"}}},
 		{Name: "Ensure the GeoIP directory exists", Resource: b.Dir("/etc/haproxy/geoip", "root", "haproxy", "0755")},
@@ -99,6 +96,8 @@ func geoip(b *Builder) []engine.Step {
 			selectionOn = on.(bool)
 			return nil, nil
 		}},
+		assertStep("Validate local GeoIP database settings", func(*engine.Run) bool { return !selectionOn || dbOn },
+			"HAProxy GeoIP access filtering requires the local GeoIP database. Set geoip_database_enabled=true or disable enable_geoip."),
 		assertStep("Validate the effective runtime GeoIP settings", func(*engine.Run) bool {
 			for _, c := range countries {
 				if !countryCode.MatchString(c) {
@@ -139,7 +138,7 @@ func geoip(b *Builder) []engine.Step {
 		{Name: "Enable or disable the local GeoIP update timer", Tags: restoreNetwork,
 			Resource: Unit("easy-ha-proxy-geoip-update.timer", engine.Bool(dbOn), map[bool]string{true: "started", false: "stopped"}[dbOn])},
 		{Name: "Report a deferred UI-only GeoIP database update",
-			When: func(r *engine.Run) bool { return dbOn && !filterOn && updateFailed(r) },
+			When: func(r *engine.Run) bool { return dbOn && !selectionOn && updateFailed(r) },
 			Build: func(*engine.Run) (engine.Resource, error) {
 				return &engine.Func{Desc: "report", CheckFn: func(*engine.System) (engine.Change, error) {
 					return engine.Change{Summary: "The local GeoIP database could not be downloaded. HAProxy country filtering is " +
@@ -148,7 +147,7 @@ func geoip(b *Builder) []engine.Step {
 				}}, nil
 			}},
 		{Name: "Stop when an enabled GeoIP access filter has no valid local database",
-			When: func(r *engine.Run) bool { return dbOn && filterOn && updateFailed(r) },
+			When: func(r *engine.Run) bool { return dbOn && selectionOn && updateFailed(r) },
 			Build: func(*engine.Run) (engine.Resource, error) {
 				return nil, fmt.Errorf("The local GeoIP release could not be prepared, so enabling the HAProxy country filter "+
 					"would be unsafe. The previous release was preserved and the update timer remains enabled. Details: %s",

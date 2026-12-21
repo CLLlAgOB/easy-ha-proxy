@@ -65,10 +65,13 @@
     ul.innerHTML = '<li class="muted">Loading…</li>';
     try {
       const resp = await fetch('/api/backends', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       render((data && data.items) ? data.items : []);
     } catch (e) {
       ul.innerHTML = '<li class="muted">Loading error</li>';
+      const meta = document.getElementById('sites-meta');
+      if (meta) meta.textContent = '';
     }
   }
 

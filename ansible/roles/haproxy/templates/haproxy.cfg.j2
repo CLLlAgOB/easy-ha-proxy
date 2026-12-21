@@ -950,6 +950,9 @@ frontend fe_https
     http-request auth realm "HAProxy Stats" if host_admin path_stats !AuthOK
     http-request auth realm "ADMIN UI"     if host_admin !path_stats !AuthOK !admin_control_plane_probe{% if metrics_export_enabled | default(false) %} !admin_metrics_scrape{% endif %}
 
+{% elif not admin_authelia_enabled %}
+    http-request deny status 403 if host_admin !admin_control_plane_probe{% if metrics_export_enabled | default(false) %} !admin_metrics_scrape{% endif %}
+
 {% endif %}
 {% endif %}
 

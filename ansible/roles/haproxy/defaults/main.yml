@@ -27,7 +27,7 @@ haproxy_nbthread_max: 2
 ######## 2. The /stats admin page ###############################################
 admin_domain: null                          # for example: ha.example.com
 admin_allowed_ips: []                       # a list of IPs; empty => open to everyone
-admin_password: "changeme"                  # a bcrypt/sha-256 hash or plain text
+admin_password: false                       # Set an explicit password hash for Basic authentication
 admin_ips_file: "/etc/haproxy/admin.allow"  # addresses allowed in
 admin_dyn_state: "/var/lib/haproxy/admin-dyn-ip.state" # kept for use with dynamic DNS
 admin_dyn_timer_interval: "5min"      # how often to check the DNS

@@ -216,9 +216,9 @@ func TestPrepareLegacyConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile(filepath.Join(live, "opt/haproxy-admin/config/vars.yml"), "root_domain: example.test\nadmin_domain: ha.example.test\naut_domain: aut.example.test\n")
+	writeFile(filepath.Join(live, "opt/haproxy-admin/config/vars.yml"), "root_domain: example.test\nadmin_domain: ha.example.test\naut_domain: aut.example.test\nhaproxy_socket: /run/legacy/example.sock\n")
 	writeFile(filepath.Join(live, "opt/haproxy-admin/config/websites.yml"), "sites:\n  - name: app\n    domain: app.example.test\n")
-	writeFile(filepath.Join(live, "opt/haproxy-admin/config/tcp.yml"), "tcp_proxies:\n  - name: ssh\n")
+	writeFile(filepath.Join(live, "opt/haproxy-admin/config/tcp.yml"), "tcp_proxies:\n  - name: ssh\n    bind_port: 2222\n    backend_host: 192.0.2.10\n    backend_port: 22\n")
 	writeFile(filepath.Join(live, "opt/authelia/configuration.yml"), `
 session:
   secret: sess-sec
@@ -241,7 +241,7 @@ access_control:
       policy: one_factor
 `)
 	writeFile(filepath.Join(live, "opt/authelia/users_database.yml"), "users:\n  admin:\n    displayname: Admin\n    password: hash\n")
-	writeFile(filepath.Join(live, "opt/authelia/.env"), "MAIL_SMTP_PASSWORD=mail-pass\n")
+	writeFile(filepath.Join(live, "opt/authelia/.env"), "MAIL_SMTP_PASSWORD=\"mail$$pass\"\n")
 	writeFile(filepath.Join(controller, "ansible/authelia.yml"), "authelia_enabled: true\n")
 
 	var out bytes.Buffer
@@ -262,8 +262,15 @@ access_control:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if secs.Value("authelia_session_secret") != "sess-sec" || secs.Value("mail_smtp_pass") != "mail-pass" || strVal(secs.Value("haproxy_admin_proxy_secret")) == "" {
-		t.Fatalf("unexpected secrets: %v", mapToGoMap(secs))
+	if secs.Value("authelia_session_secret") != "sess-sec" || secs.Value("mail_smtp_pass") != "mail$pass" || strVal(secs.Value("haproxy_admin_proxy_secret")) == "" {
+		t.Fatal("snapshot secrets were not decoded and migrated correctly")
+	}
+	vars, err := LoadYAMLMapping(filepath.Join(output, "vars.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := vars.Get("haproxy_socket"); exists {
+		t.Fatal("carried a host-owned setting over from the panel snapshot")
 	}
 	users, err := LoadYAMLMapping(filepath.Join(output, "authelia_users_initial.yml"))
 	if err != nil {

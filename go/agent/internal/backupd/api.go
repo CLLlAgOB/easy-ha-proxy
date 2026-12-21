@@ -90,9 +90,6 @@ func (d *Daemon) keepLocalValue(value any, def int64) (int64, error) {
 	}
 	var number int64
 	if n, ok := strictInt(value); ok {
-		if _, isBool := value.(bool); isBool {
-			return 0, bErr("invalid", "the number of backups kept on this server must be a whole number")
-		}
 		number = n
 	} else if s, isStr := value.(string); isStr && isDigits(strings.TrimSpace(s)) {
 		number, _ = strconv.ParseInt(strings.TrimSpace(s), 10, 64)
@@ -154,7 +151,6 @@ func (d *Daemon) loadSchedule() map[string]any {
 		"last_run":          getOr(record, "last_run", ""),
 		"last_result":       getOr(record, "last_result", ""),
 		"time":              t,
-		"next_run":          timerNextRun(),
 		"keep_local":        keep,
 	}
 }
@@ -182,6 +178,7 @@ func (d *Daemon) scheduleTimerMetadata() map[string]any {
 
 func (d *Daemon) scheduleStatus() map[string]any {
 	schedule := d.loadSchedule()
+	schedule["next_run"] = timerNextRun()
 	for k, v := range d.scheduleTimerMetadata() {
 		schedule[k] = v
 	}
@@ -189,8 +186,15 @@ func (d *Daemon) scheduleStatus() map[string]any {
 }
 
 func (d *Daemon) saveSchedule(req map[string]any) (map[string]any, error) {
+	d.scheduleEdit.Lock()
+	defer d.scheduleEdit.Unlock()
 	d.scheduleMu.Lock()
-	defer d.scheduleMu.Unlock()
+	recordLocked := true
+	defer func() {
+		if recordLocked {
+			d.scheduleMu.Unlock()
+		}
+	}()
 	current := d.loadSchedule()
 	names, present := req["destinations"]
 	var list []any
@@ -273,12 +277,16 @@ func (d *Daemon) saveSchedule(req map[string]any) (map[string]any, error) {
 		}
 		return nil, err
 	}
+	d.scheduleMu.Unlock()
+	recordLocked = false
 	if wantedTime != currentTime {
 		if err := d.writeTimerTime(wantedTime); err != nil {
 			return nil, err
 		}
 	}
-	return map[string]any{"ok": true, "schedule": d.loadSchedule()}, nil
+	schedule := d.loadSchedule()
+	schedule["next_run"] = timerNextRun()
+	return map[string]any{"ok": true, "schedule": schedule}, nil
 }
 
 func (d *Daemon) setSchedulePassphrase(raw []byte) error {
@@ -341,11 +349,11 @@ func (d *Daemon) runScheduledBackup(req map[string]any) (map[string]any, error) 
 	if passphraseErr != nil {
 		return nil, passphraseErr
 	}
-	passphrase, err := requirePassphrase(strings.TrimSpace(string(raw)))
+	passphrase, err := requirePassphrase(string(raw))
 	if err != nil {
 		return nil, err
 	}
-	job, err := d.newJob("scheduled_backup", nil)
+	job, err := d.newJob("scheduled_backup", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -389,15 +397,11 @@ func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[
 	}
 	backupJobID := started["job_id"].(string)
 	deadline := time.Now().Add(time.Duration(d.Opts.ScheduledTimeoutSeconds) * time.Second)
-	state := map[string]any{}
+	var state map[string]any
 	for {
-		if job, err := d.loadJob(backupJobID, false); err == nil {
-			state = job
-		} else {
-			var be *Error
-			if !errors.As(err, &be) {
-				return nil, err
-			}
+		state, err = d.loadJob(backupJobID, false)
+		if err != nil {
+			return nil, err
 		}
 		if terminalStatus(state["status"]) {
 			break

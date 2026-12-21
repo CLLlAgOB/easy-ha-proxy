@@ -315,7 +315,13 @@ func (s *Set) Get(name string) (any, error) {
 	if !ok {
 		return nil, &UndefinedError{Name: name}
 	}
-	if name == "authelia_access_control_rules" {
+	// Mail settings written by the panel and Authelia rules are data.
+	// The role's SMTP aliases still resolve these values, but their contents
+	// must never be treated as another template.
+	switch name {
+	case "authelia_access_control_rules", "mail_subject", "mail_smtp_host",
+		"mail_smtp_user", "mail_smtp_pass", "mail_notify_from", "mail_notify_to",
+		"mail_notify_only_for", "mail_smtp_timeout":
 		if fact, ok := raw.(rawFact); ok {
 			return fact.value, nil
 		}

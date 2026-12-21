@@ -7,7 +7,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -400,5 +399,3 @@ func maskBits(b [4]byte) int {
 	}
 	return -1
 }
-
-var _ = sort.Strings

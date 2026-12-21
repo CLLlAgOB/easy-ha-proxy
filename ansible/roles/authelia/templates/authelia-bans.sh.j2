@@ -2,11 +2,13 @@
 set -euo pipefail
 
 # The Authelia container's name (by default the one in docker-compose: container_name: authelia)
-CONTAINER="${AUTHELIA_CONTAINER:-{{ authelia_container_name | default('authelia') }}}"
+DEFAULT_CONTAINER={{ authelia_container_name | default('authelia') | quote }}
+CONTAINER="${AUTHELIA_CONTAINER:-$DEFAULT_CONTAINER}"
 
 # Path to configuration.yml inside the container (if it must be given explicitly).
 # Authelia looks for its configuration in /config by default, so it can stay empty.
-CONFIG_PATH="${AUTHELIA_CONFIG_PATH:-{{ authelia_cli_config_path | default('') }}}"
+DEFAULT_CONFIG_PATH={{ authelia_cli_config_path | default('') | quote }}
+CONFIG_PATH="${AUTHELIA_CONFIG_PATH:-$DEFAULT_CONFIG_PATH}"
 
 CONFIG_ARGS=()
 if [[ -n "$CONFIG_PATH" ]]; then
@@ -25,7 +27,7 @@ Usage:
   $0 revoke-ip IP         # unban an IP (IPv4/IPv6/CIDR)
 
 Environment variables:
-  AUTHELIA_CONTAINER    - the container's name (default '{{ authelia_container_name | default("authelia") }}')
+  AUTHELIA_CONTAINER    - the container's name (default '$DEFAULT_CONTAINER')
   AUTHELIA_CONFIG_PATH  - path to configuration.yml inside the container
 EOF
   exit 1

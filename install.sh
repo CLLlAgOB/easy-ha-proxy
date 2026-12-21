@@ -8,6 +8,7 @@ raw_base="${EASY_HA_PROXY_RAW_BASE:-https://raw.githubusercontent.com/CLLlAgOB/e
 temporary_components=()
 temporary_dirs=()
 component=""
+bootstrap_source_dir=""
 inventory_candidates=()
 input_fd=0
 language_from_env="${EASY_HA_PROXY_LANGUAGE:-}"
@@ -76,20 +77,50 @@ cleanup() {
 }
 trap cleanup EXIT
 
-component_path() {
-  local name="$1"
+select_bootstrap_source() {
   local source_path="${BASH_SOURCE[0]}"
-  local source_dir=""
-  local temporary=""
-  local safe_name=""
+  local source_dir="" name revision
+  local github_raw='^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/([A-Za-z0-9_./-]+)$'
 
+  bootstrap_source_dir=""
   source_path="$(readlink -f "${source_path}" 2>/dev/null || printf '%s' "${source_path}")"
   if [[ -f "${source_path}" ]]; then
     source_dir="$(cd -- "$(dirname -- "${source_path}")" && pwd)"
-    if [[ -r "${source_dir}/${name}" ]]; then
-      component="${source_dir}/${name}"
+    for name in "$@"; do
+      if [[ ! -r "${source_dir}/${name}" ]]; then
+        source_dir=""
+        break
+      fi
+    done
+    if [[ -n "${source_dir}" ]]; then
+      bootstrap_source_dir="${source_dir}"
       return
     fi
+  fi
+
+  # Resolve a moving GitHub ref once for the whole download. An explicitly
+  # configured mirror remains responsible for serving a versioned snapshot.
+  if [[ "${raw_base}" =~ ${github_raw} ]]; then
+    local repository="${BASH_REMATCH[1]}" ref="${BASH_REMATCH[2]}"
+    if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]]; then
+      return
+    fi
+    command -v curl >/dev/null 2>&1 || die "curl is required to resolve the bootstrap revision."
+    revision="$(curl -fsSL --globoff --proto '=https' --proto-redir '=https' \
+      --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github.sha' \
+      "https://api.github.com/repos/${repository}/commits/${ref}")" ||
+      die "Cannot resolve the bootstrap revision."
+    [[ "${revision}" =~ ^[0-9a-f]{40}$ ]] || die "GitHub returned an invalid bootstrap revision."
+    raw_base="https://raw.githubusercontent.com/${repository}/${revision}"
+  fi
+}
+
+component_path() {
+  local name="$1" temporary="" safe_name=""
+
+  if [[ -n "${bootstrap_source_dir}" ]]; then
+    component="${bootstrap_source_dir}/${name}"
+    return
   fi
 
   command -v curl >/dev/null 2>&1 ||
@@ -286,6 +317,7 @@ run_local_helper() {
   local helper_source=""
   local local_installer=""
   local installer_source=""
+  select_bootstrap_source easy-ha-proxy-helper.sh install-local.sh
   component_path easy-ha-proxy-helper.sh
   helper_source="${component}"
   component_path install-local.sh
@@ -310,6 +342,7 @@ run_remote_helper() {
   local remote_installer=""
   local local_installer=""
   local helper=""
+  select_bootstrap_source install-remote.sh install-local.sh easy-ha-proxy-helper.sh
   component_path install-remote.sh
   remote_installer="${component}"
   component_path install-local.sh

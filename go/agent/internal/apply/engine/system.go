@@ -2,12 +2,18 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // System is the host a run works on. Tests point Root at a temporary
@@ -72,13 +78,28 @@ func execCommand(name string, args ...string) (string, int, error) {
 }
 
 func execCommandEnv(env []string, name string, args ...string) (string, int, error) {
-	cmd := exec.Command(name, args...)
+	timeout := 15 * time.Minute
+	if name == "apt-get" || name == "dpkg" || name == "env" && slices.Contains(args, "apt-get") {
+		timeout = 2 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := pyx.GroupCommandContext(ctx, name, args...)
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
 	err := cmd.Run()
+	if err != nil && stderr.Len() > 0 {
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.Write(stderr.Bytes())
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return out.String(), 124, fmt.Errorf("%s timed out after %s: %w", name, timeout, ctx.Err())
+	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		return out.String(), exit.ExitCode(), nil

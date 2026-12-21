@@ -20,6 +20,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // ResolveUID looks up a local username (pure-Go /etc/passwd) and returns its
@@ -89,6 +91,14 @@ func ListenUnix(socketPath, userName, groupName string, mode os.FileMode) (net.L
 	dir := filepath.Dir(socketPath)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
+	}
+	info, err := pyx.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode.IsDir() || info.Mode.Perm()&0o022 != 0 ||
+		info.UID >= 0 && info.UID != os.Geteuid() {
+		return nil, fmt.Errorf("unsafe Unix socket directory: %s", dir)
 	}
 	var rnd [4]byte
 	_, _ = rand.Read(rnd[:])

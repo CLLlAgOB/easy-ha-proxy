@@ -42,7 +42,8 @@ func (a *AptCache) Check(sys *System) (Change, error) {
 }
 
 func (a *AptCache) Apply(sys *System, _ Change) error {
-	out, code, err := sys.Exec("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update", "-q")
+	out, code, err := sys.Exec("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update", "-q",
+		"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
 	if err != nil {
 		return err
 	}
@@ -118,16 +119,38 @@ func (a *AptInstall) Apply(sys *System, _ Change) error {
 	if len(a.missing) == 0 {
 		return nil
 	}
+	env := []string{"DEBIAN_FRONTEND=noninteractive"}
 	if a.PolicyRcD != 0 {
 		policy := sys.Path("/usr/sbin/policy-rc.d")
-		if _, err := os.Lstat(policy); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(policy, []byte(fmt.Sprintf("#!/bin/sh\nexit %d\n", a.PolicyRcD)), 0o755); err != nil {
+		// If a crash leaves the file, only a package install that explicitly
+		// sets this environment variable can use it to suppress starts.
+		const policyEnv = "EHP_APT_SUPPRESS_SERVICE_START=1"
+		script := fmt.Sprintf("#!/bin/sh\n[ \"${EHP_APT_SUPPRESS_SERVICE_START:-}\" = 1 ] || exit 0\nexit %d\n", a.PolicyRcD)
+		f, err := os.OpenFile(policy, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+		switch {
+		case err == nil:
+			defer os.Remove(policy)
+			_, err := f.WriteString(script)
+			closeErr := f.Close()
+			if err != nil {
 				return err
 			}
-			defer os.Remove(policy)
+			if closeErr != nil {
+				return closeErr
+			}
+			env = append(env, policyEnv)
+		case errors.Is(err, os.ErrExist):
+			if raw, err := hostfile.ReadRegular(policy, int64(len(script))); err == nil && string(raw) == script {
+				defer os.Remove(policy)
+				env = append(env, policyEnv)
+			}
+		default:
+			return err
 		}
 	}
-	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q"}, a.missing...)
+	args := append(env, "apt-get", "install", "-y", "-q", "-o", "DPkg::Lock::Timeout=60",
+		"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
+	args = append(args, a.missing...)
 	out, code, err := sys.Exec("env", args...)
 	if err != nil {
 		return err

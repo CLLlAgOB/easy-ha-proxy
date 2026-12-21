@@ -130,11 +130,18 @@ document.addEventListener("DOMContentLoaded", function () {
         headers: { "X-CSRFToken": csrfToken(), Accept: "application/json" },
         body: body
       })
-        .then(function (response) { return response.json(); })
+        .then(async function (response) {
+          const result = await response.json().catch(() => null);
+          if (!response.ok || !result) {
+            const translate = window.t || ((message) => message);
+            throw new Error(result?.error || result?.message || `${translate("Request failed")} (HTTP ${response.status})`);
+          }
+          return result;
+        })
         .then(done)
         .catch(function (err) {
           materialReport.textContent = "";
-          materialReport.appendChild(line(String(err), "error"));
+          materialReport.appendChild(line(err.message, "error"));
         });
     }
 

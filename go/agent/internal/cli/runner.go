@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 	"golang.org/x/sys/unix"
 )
 
@@ -72,24 +73,18 @@ func (e *CommandExitError) Error() string {
 }
 
 func defaultRunSubprocess(name string, args ...string) subprocessResult {
-	return runSubprocessWithTimeout(0, name, args...)
-}
-
-func runSubprocessWithTimeout(timeout time.Duration, name string, args ...string) subprocessResult {
-	var cmd *exec.Cmd
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		var ctx context.Context
-		ctx, cancel = context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		cmd = exec.CommandContext(ctx, name, args...)
-	} else {
-		cmd = exec.Command(name, args...)
-	}
+	const timeout = 15 * time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := pyx.GroupCommandContext(ctx, name, args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return subprocessResult{ExitCode: 124, Stdout: outBuf.String(), Stderr: errBuf.String(),
+			Err: fmt.Errorf("%s timed out after %s: %w", name, timeout, ctx.Err())}
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -106,14 +101,36 @@ func runSubprocess(name string, args ...string) subprocessResult {
 
 func defaultRunCommand(out io.Writer, command []string, env []string) error {
 	fmt.Fprintf(out, "\n+ %s\n", strings.Join(command, " "))
-	cmd := exec.Command(command[0], command[1:]...)
-	cmd.Stdin = os.Stdin
+	var cmd *exec.Cmd
+	var ctx context.Context
+	if len(command) > 1 && command[1] == "full-backup" {
+		// Its interactive passphrase prompt needs the foreground terminal.
+		// The backup's own host commands have independent deadlines.
+		cmd = exec.Command(command[0], command[1:]...)
+		cmd.Stdin = os.Stdin
+	} else {
+		timeout := 15 * time.Minute
+		if len(command) > 1 && command[1] == "apply" {
+			timeout = 4 * time.Hour
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd = pyx.GroupCommandContext(ctx, command[0], command[1:]...)
+	}
+	cmd.Env = env
+	if filepath.Base(command[0]) == "git" {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https:http:ssh:git:file")
+	}
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
-	if env != nil {
-		cmd.Env = env
-	}
 	err := cmd.Run()
+	if ctx != nil && ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("%s timed out: %w", filepath.Base(command[0]), ctx.Err())
+	}
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -492,6 +509,9 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 	if repository == "" {
 		repository = DefaultRepository
 	}
+	if strings.HasPrefix(repository, "-") || strings.ContainsAny(repository, "\x00\r\n") {
+		return false, installerErrorf("Invalid Git repository in the installed configuration.")
+	}
 	home := InstallHome()
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return false, err
@@ -504,8 +524,8 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 	checkout := filepath.Join(stagingRoot, "source")
 	backup := filepath.Join(home, "source.before-update."+time.Now().UTC().Format("20060102T150405Z"))
 
-	fmt.Fprintf(out, "The installed source is a staged bundle; cloning %s (%s) atomically.\n", repository, branch)
-	if err := runCommand(out, []string{"git", "clone", "--depth=1", "--branch", branch, repository, checkout}, nil); err != nil {
+	fmt.Fprintf(out, "The installed source is a staged bundle; cloning branch %s atomically.\n", branch)
+	if err := runCommand(out, []string{"git", "clone", "--depth=1", "--branch", branch, "--", repository, checkout}, nil); err != nil {
 		return false, err
 	}
 	for _, required := range []string{"installer/easy-ha-proxy", "installer/agent-fetch.sh", "ansible/easy-ha-proxy.yml"} {

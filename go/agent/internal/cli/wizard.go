@@ -383,8 +383,7 @@ func HashPasswordArgon2id(password string) (string, error) {
 }
 
 // BuildSiteDefaults builds the default site_defaults mapping for fresh installs.
-func BuildSiteDefaults(geoipEnabled bool) *pyyaml.Map {
-	_ = geoipEnabled
+func BuildSiteDefaults() *pyyaml.Map {
 	m := pyyaml.NewMap()
 	m.Set("balance", "roundrobin")
 	m.Set("sticky", "none")
@@ -426,6 +425,7 @@ func BuildSiteDefaults(geoipEnabled bool) *pyyaml.Map {
 // ConfigureOptions controls interactive configuration wizard execution.
 type ConfigureOptions struct {
 	Overwrite         bool
+	Mail              bool
 	TestMode          *bool
 	CertificateSource string
 	ImageChannel      string
@@ -801,7 +801,15 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 	if defTZ == "" {
 		defTZ = DetectTimezone("", "")
 	}
-	timezone, err := ctx.prompt("Timezone", defTZ, nil)
+	timezone, err := ctx.prompt("Timezone", defTZ, func(value string) string {
+		if !timezoneNameRe.MatchString(value) || value == "Local" {
+			return "Enter a valid IANA timezone."
+		}
+		if _, err := time.LoadLocation(value); err != nil {
+			return "Enter a valid IANA timezone."
+		}
+		return ""
+	})
 	if err != nil {
 		return "", err
 	}
@@ -916,6 +924,8 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 	var smtpPort int64 = 25
 	smtpUser := ""
 	smtpPassword := ""
+	smtpTransport := ""
+	smtpAuthenticate := true
 	mailFrom := certbotEmail
 	mailTo := certbotEmail
 
@@ -934,40 +944,85 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		}
 		smtpUser = strVal(existingVars.Value("mail_smtp_user"))
 		smtpPassword = strVal(existingSecrets.Value("mail_smtp_pass"))
+		smtpTransport = strVal(existingVars.Value("mail_smtp_ssl_mode"))
+		smtpAuthenticate = smtpUser != ""
+		if mode, ok := existingVars.Get("mail_smtp_auth"); ok {
+			smtpAuthenticate = strings.EqualFold(strVal(mode), "on") || mode == true
+		}
 		if mf := strVal(existingVars.Value("mail_notify_from")); mf != "" {
 			mailFrom = mf
 		}
 		if mt := strVal(existingVars.Value("mail_notify_to")); mt != "" {
 			mailTo = mt
 		}
-	} else {
-		smtpEnabled, err = ctx.promptBool("Configure email notifications through the internal relay", false)
+	}
+	changeMail := !hasExisting || opts.Mail
+	if changeMail {
+		smtpEnabled, err = ctx.promptBool("Configure email notifications through the internal relay", smtpEnabled)
 		if err != nil {
 			return "", err
 		}
 		if smtpEnabled {
-			smtpHost, err = ctx.prompt("SMTP server", "", nil)
+			defaultHost, defaultPort := "", "587"
+			if hasExisting {
+				defaultHost, defaultPort = smtpHost, strconv.FormatInt(smtpPort, 10)
+			}
+			smtpHost, err = ctx.prompt("SMTP server", defaultHost, nil)
 			if err != nil {
 				return "", err
 			}
-			portStr, err := ctx.prompt("SMTP port", "587", ValidatePort)
+			portStr, err := ctx.prompt("SMTP port", defaultPort, ValidatePort)
 			if err != nil {
 				return "", err
 			}
 			smtpPort, _ = strconv.ParseInt(portStr, 10, 64)
-			smtpUser, err = ctx.prompt("SMTP username", "", nil)
+			if smtpTransport != "starttls" && smtpTransport != "smtps" && smtpTransport != "plain" {
+				smtpTransport = "starttls"
+				if smtpPort == 465 {
+					smtpTransport = "smtps"
+				}
+			}
+			if hasExisting {
+				smtpTransport, err = ctx.prompt("SMTP transport (starttls, smtps or plain)", smtpTransport, func(value string) string {
+					switch value {
+					case "starttls", "smtps", "plain":
+						return ""
+					default:
+						return "Choose starttls, smtps or plain."
+					}
+				})
+				if err != nil {
+					return "", err
+				}
+				smtpAuthenticate, err = ctx.promptBool("Authenticate to the SMTP server", smtpAuthenticate)
+				if err != nil {
+					return "", err
+				}
+			}
+			if smtpAuthenticate {
+				smtpUser, err = ctx.prompt("SMTP username", smtpUser, nil)
+				if err != nil {
+					return "", err
+				}
+				passwordPrompt := "SMTP password: "
+				if hasExisting && smtpPassword != "" {
+					passwordPrompt = "SMTP password (leave empty to keep it): "
+				}
+				password, err := ctx.readSecret(T(passwordPrompt))
+				if err != nil {
+					return "", err
+				}
+				if password != "" || !hasExisting {
+					smtpPassword = password
+				}
+			} else {
+				smtpUser, smtpPassword = "", ""
+			}
+			mailFrom, err = ctx.prompt("Mail sender", mailFrom, ValidateEmail)
 			if err != nil {
 				return "", err
 			}
-			smtpPassword, err = ctx.readSecret(T("SMTP password: "))
-			if err != nil {
-				return "", err
-			}
-			mailFrom, err = ctx.prompt("Mail sender", certbotEmail, ValidateEmail)
-			if err != nil {
-				return "", err
-			}
-			mailTo, err = ctx.prompt("Notification recipient", certbotEmail, ValidateEmail)
+			mailTo, err = ctx.prompt("Notification recipient", mailTo, ValidateEmail)
 			if err != nil {
 				return "", err
 			}
@@ -982,7 +1037,7 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 			siteDefaults = pyyaml.NewMap()
 		}
 	} else {
-		siteDefaults = BuildSiteDefaults(geoipEnabled)
+		siteDefaults = BuildSiteDefaults()
 		siteDefaults.Set("certificate_source", certSource)
 		siteDefaults.Set("le_managed", certSource == "letsencrypt")
 	}
@@ -1015,14 +1070,6 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		if len(allowedOrDefault) == 0 {
 			allowedOrDefault = []any{"127.0.0.1"}
 		}
-		smtpAuth := "off"
-		if smtpEnabled {
-			smtpAuth = "on"
-		}
-		smtpSSLMode := "starttls"
-		if smtpPort == 465 {
-			smtpSSLMode = "smtps"
-		}
 		variables = pyyaml.NewMap()
 		variables.Set("haproxy_socket", "/run/haproxy/admin.sock")
 		variables.Set("haproxy_socket_group", "hadmin")
@@ -1045,15 +1092,7 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		variables.Set("admin_password", false)
 		variables.Set("certbot_email", certbotEmail)
 		variables.Set("site_defaults", siteDefaults)
-		variables.Set("mail_notify_enabled", smtpEnabled)
 		variables.Set("mail_notify_only_for", []any{})
-		variables.Set("mail_notify_to", mailTo)
-		variables.Set("mail_notify_from", mailFrom)
-		variables.Set("mail_smtp_host", smtpHost)
-		variables.Set("mail_smtp_port", smtpPort)
-		variables.Set("mail_smtp_user", smtpUser)
-		variables.Set("mail_smtp_auth", smtpAuth)
-		variables.Set("mail_smtp_ssl_mode", smtpSSLMode)
 		variables.Set("mail_smtp_tls_trust_file", "/etc/ssl/certs/ca-certificates.crt")
 		variables.Set("haproxy_admin_timezone", timezone)
 		variables.Set("haproxy_admin_default_language", lang)
@@ -1089,17 +1128,8 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 			}
 		}
 	} else {
-		notifierType := "filesystem"
-		if smtpEnabled {
-			notifierType = "smtp"
-		}
-		smtpSSLAut := "smtp"
-		if smtpPort == 465 {
-			smtpSSLAut = "submissions"
-		}
 		authelia = pyyaml.NewMap()
 		authelia.Set("authelia_enabled", true)
-		authelia.Set("mail_relay_server", smtpEnabled)
 		authelia.Set("admin_authelia_enabled", true)
 		authelia.Set("aut_domain", autheliaDomain)
 		authelia.Set("aut_geoip_enabled", false)
@@ -1121,11 +1151,9 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		authelia.Set("authelia_regulation_max_retries", int64(5))
 		authelia.Set("authelia_regulation_find_time", "2m")
 		authelia.Set("authelia_regulation_ban_time", "1h")
-		authelia.Set("authelia_notifier_type", notifierType)
 		authelia.Set("mail_subject", fmt.Sprintf("[%s] %s", rootDomain, T("Security notification")))
 		authelia.Set("authelia_notification_language", lang)
 		authelia.Set("authelia_notifier_filesystem_filename", "/config/notification.log")
-		authelia.Set("mail_smtp_ssl_authelia", smtpSSLAut)
 		authelia.Set("mail_smtp_disable_starttls", false)
 		authelia.Set("mail_smtp_disable_require_tls", false)
 		authelia.Set("mail_smtp_tls_skip_verify", false)
@@ -1146,8 +1174,34 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		secretValues.Set("authelia_session_secret", randomHex(64))
 		secretValues.Set("authelia_jwt_secret", randomHex(64))
 		secretValues.Set("authelia_storage_key", randomHex(64))
-		secretValues.Set("mail_smtp_pass", smtpPassword)
 		secretValues.Set("haproxy_admin_proxy_secret", tokenURLSafe(48))
+	}
+	if changeMail {
+		notifier, smtpAuth, autheliaProtocol := "filesystem", "off", "smtp"
+		if smtpEnabled {
+			notifier = "smtp"
+			if smtpAuthenticate {
+				smtpAuth = "on"
+			}
+		}
+		if smtpTransport == "" {
+			smtpTransport = "starttls"
+		}
+		if smtpTransport == "smtps" {
+			autheliaProtocol = "submissions"
+		}
+		variables.Set("mail_notify_enabled", smtpEnabled)
+		variables.Set("mail_notify_to", mailTo)
+		variables.Set("mail_notify_from", mailFrom)
+		variables.Set("mail_smtp_host", smtpHost)
+		variables.Set("mail_smtp_port", smtpPort)
+		variables.Set("mail_smtp_user", smtpUser)
+		variables.Set("mail_smtp_auth", smtpAuth)
+		variables.Set("mail_smtp_ssl_mode", smtpTransport)
+		authelia.Set("mail_relay_server", smtpEnabled)
+		authelia.Set("authelia_notifier_type", notifier)
+		authelia.Set("mail_smtp_ssl_authelia", autheliaProtocol)
+		secretValues.Set("mail_smtp_pass", smtpPassword)
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1618,6 +1672,7 @@ func CommandInstall(ctx *Context, args InstallArgs) error {
 // ConfigureArgs holds arguments for "easy-ha-proxy configure".
 type ConfigureArgs struct {
 	Apply             bool
+	Mail              bool
 	CertificateSource string
 	ImageChannel      string
 }
@@ -1632,6 +1687,7 @@ func CommandConfigure(ctx *Context, args ConfigureArgs) error {
 	}
 	directory, err := ConfigureInteractively(ctx, ConfigureOptions{
 		Overwrite:         true,
+		Mail:              args.Mail,
 		TestMode:          nil,
 		CertificateSource: args.CertificateSource,
 		ImageChannel:      args.ImageChannel,

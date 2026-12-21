@@ -423,6 +423,9 @@ func (deps *Deps) historyRestore(op *Op, id, clientIP string) (*pycompat.Map, er
 		return nil, err
 	}
 	defer release()
+	if pending, msg := deps.ConfigTransactionIsPending(op); pending {
+		return nil, &RestoreError{msg, "transaction_pending"}
+	}
 	original, err := deps.currentSources()
 	if err != nil {
 		return nil, err

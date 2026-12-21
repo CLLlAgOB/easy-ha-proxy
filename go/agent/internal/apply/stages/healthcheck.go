@@ -419,7 +419,6 @@ func healthcheck(b *Builder) []engine.Step {
 	}
 	lines := b.S("{{ status_check_journal_lines | default(40) }}")
 	logLines := b.S("{{ status_check_docker_log_lines | default(80) }}")
-	composeDir := b.S("{{ status_check_docker_logs_compose_dir | default('/opt/authelia') }}")
 	printEach := func(name string, cmds *[]*engine.Command, items func() []string) engine.Step {
 		return engine.Step{Name: name, Build: func(*engine.Run) (engine.Resource, error) {
 			var msgs []string
@@ -452,11 +451,11 @@ func healthcheck(b *Builder) []engine.Step {
 			return loop, nil
 		}},
 		journal,
-		engine.Step{Name: "Status check | docker compose logs (failed containers)", When: failedContainers, Build: func(*engine.Run) (engine.Resource, error) {
-			loop := &engine.Multi{Desc: "docker compose logs"}
+		engine.Step{Name: "Status check | docker logs (failed containers)", When: failedContainers, Build: func(*engine.Run) (engine.Resource, error) {
+			loop := &engine.Multi{Desc: "docker logs"}
 			composeLogs = nil
 			for _, name := range strs("status_check_docker_failed_unique") {
-				cmd := &engine.Command{Argv: []string{"docker", "compose", "logs", "--tail", logLines, name}, Dir: composeDir, Probe: true, IgnoreErrors: true}
+				cmd := &engine.Command{Argv: []string{"docker", "logs", "--tail", logLines, name}, Probe: true, IgnoreErrors: true, MergeStderr: true}
 				composeLogs = append(composeLogs, cmd)
 				loop.Items = append(loop.Items, cmd)
 			}

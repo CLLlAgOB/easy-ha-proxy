@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -387,13 +386,6 @@ func BundleAgent(variables map[string]any, arch string) ([]byte, error) {
 	return agentFromTarball(raw)
 }
 
-// DockerAgent extracts and verifies the agent from an already-loaded local
-// Docker image (used during offline restores). Returns (nil, nil) if Docker or
-// the image is unavailable.
-func DockerAgent(reference, revision string) ([]byte, error) {
-	return dockerAgent(reference, revision, nil)
-}
-
 func dockerAgent(reference, revision string, verify func(string) error) ([]byte, error) {
 	docker, err := lookPath("docker")
 	if err != nil || docker == "" {
@@ -525,18 +517,8 @@ func InstallAgent(binary []byte, destination string) error {
 }
 
 func captureCommand(name string, args ...string) (string, int, error) {
-	cmd := exec.Command(name, args...)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	err := cmd.Run()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return stdout.String(), ee.ExitCode(), nil
-		}
-		return stdout.String(), 1, err
-	}
-	return stdout.String(), 0, nil
+	result := defaultRunSubprocess(name, args...)
+	return result.Stdout, result.ExitCode, result.Err
 }
 
 func strVal(v any) string {

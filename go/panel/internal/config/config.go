@@ -24,53 +24,38 @@ const (
 
 // Config holds the immutable runtime configuration loaded at startup.
 type Config struct {
-	ListenAddr         string
-	ProxySecret        string
-	SecretKey          string
-	SecretFile         string
-	DefaultLanguage    string
-	DebugRoutes        bool
-	StaticDir          string
-	TranslationsDir    string
-	Timezone           string
-	ServerTimezone     string
-	AuditDatabase      string
-	ConfigDir          string
-	ConfigBackupDir    string
-	HAProxySocket      string
-	HAProxyCfg         string
-	HAProxyLog         string
-	WhitelistGlobal    string
-	WhitelistGeo       string
-	GeoIPDBPath        string
-	BanTable           string
-	BackupUploadsDir   string
-	BackupDownloadsDir string
-	ExcludeExact       []string
-	ExcludePrefix      []string
-	MaxBodyBytes       int64
-	MaxUploadBytes     int64
-	SessionSecure      bool
+	ListenAddr      string
+	ProxySecret     string
+	SecretKey       string
+	SecretFile      string
+	DefaultLanguage string
+	StaticDir       string
+	TranslationsDir string
+	AuditDatabase   string
+	HAProxySocket   string
+	HAProxyCfg      string
+	HAProxyLog      string
+	WhitelistGlobal string
+	WhitelistGeo    string
+	GeoIPDBPath     string
+	BanTable        string
+	MaxBodyBytes    int64
+	MaxUploadBytes  int64
+	SessionSecure   bool
 
 	// Host daemon Unix sockets and tokens.
-	HealthdSocket       string
-	HealthdToken        string
-	MetricsdSocket      string
-	AlertdSocket        string
-	AlertdToken         string
-	GuarddSocket        string
-	GuarddToken         string
-	CertdSocket         string
-	ControldSocket      string
-	BackupdSocket       string
-	UpdatedSocket       string
-	AutheliaUsersSocket string
-	AutheliaBansSocket  string
-	AutheliaCfgSocket   string
-
-	// Optional Prometheus scrape endpoint.
-	MetricsExportEnabled bool
-	MetricsExportToken   string
+	HealthdSocket     string
+	HealthdToken      string
+	MetricsdSocket    string
+	AlertdSocket      string
+	AlertdToken       string
+	GuarddSocket      string
+	GuarddToken       string
+	CertdSocket       string
+	ControldSocket    string
+	BackupdSocket     string
+	UpdatedSocket     string
+	AutheliaCfgSocket string
 }
 
 // Load reads Config from process environment variables.
@@ -81,49 +66,35 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		ListenAddr:          envOr("HAPROXY_ADMIN_LISTEN_ADDR", DefaultListenAddr),
-		ProxySecret:         strings.TrimSpace(os.Getenv("HAPROXY_ADMIN_PROXY_SECRET")),
-		SecretFile:          envOr("HAPROXY_ADMIN_SECRET_FILE", DefaultSecretFile),
-		DefaultLanguage:     defaultLang,
-		DebugRoutes:         parseBool(os.Getenv("HAPROXY_ADMIN_DEBUG_ROUTES")),
-		StaticDir:           envOr("HAPROXY_ADMIN_STATIC_DIR", "/app/static"),
-		TranslationsDir:     envOr("HAPROXY_ADMIN_TRANSLATIONS_DIR", "/app/translations"),
-		Timezone:            envOr("TZ", "UTC"),
-		ServerTimezone:      envOr("EHP_SERVER_TIMEZONE", envOr("TZ", "UTC")),
-		AuditDatabase:       envOr("AUDIT_DATABASE", "/var/lib/easy-ha-proxy/audit/audit.db"),
-		ConfigDir:           envOr("HAPROXY_ADMIN_CONFIG_DIR", "/opt/haproxy-admin/config"),
-		ConfigBackupDir:     envOr("HAPROXY_ADMIN_BACKUPS_DIR", "/opt/haproxy-admin/backups"),
-		HAProxySocket:       envOr("SOCKET_PATH", "/run/haproxy/admin.sock"),
-		HAProxyCfg:          envOr("HAPROXY_CFG", "/etc/haproxy/haproxy.cfg"),
-		HAProxyLog:          envOr("LOG_FILE", "/var/log/haproxy.log"),
-		WhitelistGlobal:     envOr("WHITELIST_GLOBAL_FILE", "/etc/haproxy/whitelist.ip"),
-		WhitelistGeo:        envOr("WHITELIST_GEO_FILE", "/etc/haproxy/geoip/whitelist.geo"),
-		GeoIPDBPath:         envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb"),
-		BanTable:            envOr("HAPADM_BAN_TABLE", "tbl_ban"),
-		BackupUploadsDir:    envOr("BACKUPD_UPLOADS_DIR", "/var/lib/easy-ha-proxy/backup-web/uploads"),
-		BackupDownloadsDir:  envOr("BACKUPD_BACKUPS_DIR", "/var/lib/easy-ha-proxy/backup-web/backups"),
-		ExcludeExact:        splitCSV(os.Getenv("UI_EXCLUDE_EXACT")),
-		ExcludePrefix:       splitCSV(os.Getenv("UI_EXCLUDE_PREFIX")),
-		MaxBodyBytes:        DefaultMaxBodyBytes,
-		MaxUploadBytes:      envInt64("EASY_HA_PROXY_BACKUP_MAX_UPLOAD_BYTES", DefaultMaxUploadSize),
-		SessionSecure:       !parseBool(os.Getenv("HAPROXY_ADMIN_INSECURE_COOKIES")),
-		HealthdSocket:       envOr("HEALTHD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-healthd.sock"),
-		HealthdToken:        strings.TrimSpace(os.Getenv("HEALTHD_TOKEN")),
-		MetricsdSocket:      envOr("METRICSD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-metricsd.sock"),
-		AlertdSocket:        envOr("ALERTD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-alertd.sock"),
-		AlertdToken:         strings.TrimSpace(os.Getenv("ALERTD_TOKEN")),
-		GuarddSocket:        envOr("GUARDD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-guardd.sock"),
-		GuarddToken:         strings.TrimSpace(os.Getenv("GUARDD_TOKEN")),
-		CertdSocket:         envOr("CERTD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-certd.sock"),
-		ControldSocket:      envOr("HAPROXY_CONTROL_SOCKET", "/run/easy-ha-proxy/haproxy-controld.sock"),
-		BackupdSocket:       envOrFirst([]string{"EASY_HA_PROXY_BACKUPD_SOCKET", "BACKUPD_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-backupd.sock"),
-		UpdatedSocket:       envOrFirst([]string{"EASY_HA_PROXY_UPDATED_SOCKET", "UPDATED_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-updated.sock"),
-		AutheliaUsersSocket: envOr("AUTHELIA_USERS_SOCKET", "/run/easy-ha-proxy/authelia-usersd.sock"),
-		AutheliaBansSocket:  strings.TrimSpace(os.Getenv("AUTHELIA_BANS_SOCKET")),
-		AutheliaCfgSocket:   envOr("AUTHELIA_CONFIG_SOCKET", "/run/easy-ha-proxy/authelia-configd.sock"),
-
-		MetricsExportEnabled: parseBool(os.Getenv("METRICS_EXPORT_ENABLED")),
-		MetricsExportToken:   strings.TrimSpace(os.Getenv("METRICS_EXPORT_TOKEN")),
+		ListenAddr:        envOr("HAPROXY_ADMIN_LISTEN_ADDR", DefaultListenAddr),
+		ProxySecret:       strings.TrimSpace(os.Getenv("HAPROXY_ADMIN_PROXY_SECRET")),
+		SecretFile:        envOr("HAPROXY_ADMIN_SECRET_FILE", DefaultSecretFile),
+		DefaultLanguage:   defaultLang,
+		StaticDir:         envOr("HAPROXY_ADMIN_STATIC_DIR", "/app/static"),
+		TranslationsDir:   envOr("HAPROXY_ADMIN_TRANSLATIONS_DIR", "/app/translations"),
+		AuditDatabase:     envOr("AUDIT_DATABASE", "/var/lib/easy-ha-proxy/audit/audit.db"),
+		HAProxySocket:     envOr("SOCKET_PATH", "/run/haproxy/admin.sock"),
+		HAProxyCfg:        envOr("HAPROXY_CFG", "/etc/haproxy/haproxy.cfg"),
+		HAProxyLog:        envOr("LOG_FILE", "/var/log/haproxy.log"),
+		WhitelistGlobal:   envOr("WHITELIST_GLOBAL_FILE", "/etc/haproxy/whitelist.ip"),
+		WhitelistGeo:      envOr("WHITELIST_GEO_FILE", "/etc/haproxy/geoip/whitelist.geo"),
+		GeoIPDBPath:       envOr("HAPROXY_ADMIN_GEOIP_DB", "/etc/haproxy/geoip/current/dbip-country-lite.mmdb"),
+		BanTable:          envOr("HAPADM_BAN_TABLE", "tbl_ban"),
+		MaxBodyBytes:      DefaultMaxBodyBytes,
+		MaxUploadBytes:    envInt64("EASY_HA_PROXY_BACKUP_MAX_UPLOAD_BYTES", DefaultMaxUploadSize),
+		SessionSecure:     !parseBool(os.Getenv("HAPROXY_ADMIN_INSECURE_COOKIES")),
+		HealthdSocket:     envOr("HEALTHD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-healthd.sock"),
+		HealthdToken:      strings.TrimSpace(os.Getenv("HEALTHD_TOKEN")),
+		MetricsdSocket:    envOr("METRICSD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-metricsd.sock"),
+		AlertdSocket:      envOr("ALERTD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-alertd.sock"),
+		AlertdToken:       strings.TrimSpace(os.Getenv("ALERTD_TOKEN")),
+		GuarddSocket:      envOr("GUARDD_SOCKET_PATH", "/run/easy-ha-proxy/easy-ha-proxy-guardd.sock"),
+		GuarddToken:       strings.TrimSpace(os.Getenv("GUARDD_TOKEN")),
+		CertdSocket:       envOr("CERTD_SOCKET_PATH", "/run/easy-ha-proxy/haproxy-certd.sock"),
+		ControldSocket:    envOr("HAPROXY_CONTROL_SOCKET", "/run/easy-ha-proxy/haproxy-controld.sock"),
+		BackupdSocket:     envOrFirst([]string{"EASY_HA_PROXY_BACKUPD_SOCKET", "BACKUPD_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-backupd.sock"),
+		UpdatedSocket:     envOrFirst([]string{"EASY_HA_PROXY_UPDATED_SOCKET", "UPDATED_SOCKET_PATH"}, "/run/easy-ha-proxy/easy-ha-proxy-updated.sock"),
+		AutheliaCfgSocket: envOr("AUTHELIA_CONFIG_SOCKET", "/run/easy-ha-proxy/authelia-configd.sock"),
 	}
 
 	secretKey, err := LoadOrCreateSecretKey(
@@ -239,14 +210,4 @@ func parseBool(raw string) bool {
 	default:
 		return false
 	}
-}
-
-func splitCSV(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if s := strings.TrimSpace(part); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
 }

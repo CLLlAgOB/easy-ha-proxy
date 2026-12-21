@@ -56,7 +56,8 @@ func loadYAMLMappingBytes(data []byte, path string) (*pyyaml.Map, error) {
 	return m, nil
 }
 
-func decodeEnvValue(raw string) string {
+// DecodeEnvValue decodes a Docker Compose environment-file value.
+func DecodeEnvValue(raw string) string {
 	value := pyStrip(raw)
 	if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
 		var decoded any
@@ -70,7 +71,7 @@ func decodeEnvValue(raw string) string {
 	if len(value) >= 2 && strings.HasPrefix(value, "'") && strings.HasSuffix(value, "'") {
 		return strings.ReplaceAll(strings.ReplaceAll(value[1:len(value)-1], `\'`, "'"), `\\`, `\`)
 	}
-	return value
+	return strings.ReplaceAll(value, "$$", "$")
 }
 
 func splitLines(text string) []string {
@@ -118,7 +119,7 @@ func parseEnv(text string) *envMap {
 			if _, seen := e.vals[key]; !seen {
 				e.keys = append(e.keys, key)
 			}
-			e.vals[key] = decodeEnvValue(value)
+			e.vals[key] = DecodeEnvValue(value)
 		}
 	}
 	return e
@@ -593,7 +594,7 @@ func validateMailText(value any, label string, maximum int, required bool) (stri
 	if required && text == "" {
 		return "", mailErr("%s is required", label)
 	}
-	if utf8.RuneCountInString(text) > maximum || controlRE.MatchString(text) {
+	if utf8.RuneCountInString(text) > maximum || controlRE.MatchString(text) || unsafeTemplateSyntax(text) {
 		return "", mailErr("%s contains invalid characters or is too long", label)
 	}
 	return text, nil
@@ -736,7 +737,7 @@ func validateMailPayload(value any) (*mailSettings, error) {
 	if !ok {
 		return nil, mailErr("password must be a string")
 	}
-	if utf8.RuneCountInString(password) > 1024 || controlRE.MatchString(password) {
+	if utf8.RuneCountInString(password) > 1024 || controlRE.MatchString(password) || unsafeTemplateSyntax(password) {
 		return nil, mailErr("password contains invalid characters or is too long")
 	}
 	if action == "replace" && password == "" {

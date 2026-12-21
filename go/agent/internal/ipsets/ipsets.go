@@ -79,7 +79,10 @@ func State(run Runner, s Spec) string {
 // Serialized across processes so concurrent apply/controld runs do not race
 // on creation or temporary grow sets.
 func Ensure(run Runner, s Spec) (string, error) {
-	unlock := lockSets()
+	unlock, err := Lock()
+	if err != nil {
+		return "", err
+	}
 	defer unlock()
 	switch State(run, s) {
 	case "create":

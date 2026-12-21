@@ -168,8 +168,11 @@ func (u *Usersd) loadUsersData() (*pyyaml.Map, *pyyaml.Map, error) {
 	if !ok {
 		return nil, nil, valueErr("unexpected YAML structure (root is not a dict)")
 	}
-	if users, ok := data.Value("users").(*pyyaml.Map); ok {
-		return data, users, nil
+	if rawUsers, exists := data.Get("users"); exists {
+		if users, ok := rawUsers.(*pyyaml.Map); ok {
+			return data, users, nil
+		}
+		return nil, nil, valueErr("unexpected YAML structure (users is not a dict)")
 	}
 	return data, data, nil
 }

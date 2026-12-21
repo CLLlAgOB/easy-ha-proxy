@@ -122,6 +122,11 @@ func (d *Daemon) syncExemptOnce() error {
 		lists = append(lists, d.Opts.AdminAllowlistPath)
 	}
 	wanted := allowListEntries(lists...)
+	unlock, err := ipsets.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	have := d.ipsetMembers(d.Opts.ExemptIpset)
 	toAdd, toDel := minus(wanted, have), minus(have, wanted)
 	if len(toAdd) == 0 && len(toDel) == 0 {

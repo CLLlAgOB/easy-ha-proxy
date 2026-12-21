@@ -1095,7 +1095,7 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 		}
 		appliedComponents := components[:applied]
 		result := map[string]any{"components": appliedComponents, "deferred_components": deferred,
-			"reboot_required": exists("/var/run/reboot-required"), "component_seconds": componentSeconds}
+			"reboot_required": exists(d.Opts.RebootRequiredPath), "component_seconds": componentSeconds}
 		if haproxyResult != nil {
 			result["haproxy"] = haproxyResult
 		}

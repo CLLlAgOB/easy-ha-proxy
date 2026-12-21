@@ -237,8 +237,8 @@ const dnsCheck = `set -eo pipefail
 ok=1
 for n in {{ names | map('quote') | join(' ') }}; do
   for r in {{ acme_resolvers | map('quote') | join(' ') }}; do
-    if ! (dig +time=2 +tries=1 +short A "$n" @"$r" | grep -E '^[0-9]+\.' >/dev/null \
-       || dig +time=2 +tries=1 +short AAAA "$n" @"$r" | grep -E '^[0-9a-f:]' >/dev/null); then
+    if ! (dig +time=2 +tries=1 +short A "$n" @"$r" | grep -E '^([0-9]+\.){3}[0-9]+$' >/dev/null \
+       || dig +time=2 +tries=1 +short AAAA "$n" @"$r" | grep -Ei '^[0-9a-f]*:[0-9a-f:.]+$' >/dev/null); then
       ok=0
     fi
   done

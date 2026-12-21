@@ -178,7 +178,11 @@ func haproxyConfig(b *Builder) []engine.Step {
 	}
 
 	caRoot := b.S("{{ haproxy_ca_root_dir | default('/etc/haproxy/certificate-authorities') }}")
-	cfg := b.Template("haproxy.cfg.j2", "/etc/haproxy/haproxy.cfg", "root", "haproxy", "0644", LstripBlocks)
+	configGroup := "haproxy"
+	if b.Bool("{{ haproxy_admin_use_docker | default(false) | bool }}") {
+		configGroup = b.S("{{ app_group }}")
+	}
+	cfg := b.Template("haproxy.cfg.j2", "/etc/haproxy/haproxy.cfg", "root", configGroup, "0640", LstripBlocks)
 	steps := []engine.Step{
 		assertStep("Validate the HAProxy path shield directory", func(*engine.Run) bool {
 			return !shieldEnabled || proxyargs.ShieldDirectory(shieldDir)

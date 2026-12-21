@@ -166,6 +166,10 @@ func runCertd(args []string) {
 	fs.StringVar(&opts.HAProxyCertsDir, "certs-dir", opts.HAProxyCertsDir, "HAProxy PEM directory")
 	_ = fs.Parse(args)
 
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "certd: unexpected arguments")
+		os.Exit(2)
+	}
 	if err := certd.Run(opts); err != nil {
 		log.Fatalf("certd error: %v", err)
 	}

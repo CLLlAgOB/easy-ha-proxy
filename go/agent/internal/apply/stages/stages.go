@@ -16,6 +16,7 @@ import (
 // Context is what a stage is built from.
 type Context struct {
 	SourceDir, ConfigDir string
+	CheckMode            bool
 	Facts                map[string]any
 	Extra                map[string]any
 	Sys                  *engine.System
@@ -140,7 +141,7 @@ func builder(ctx Context, part Part, taskStage string) (*Builder, error) {
 	}
 	set, err := vars.Load(vars.Options{SourceDir: ctx.SourceDir, ConfigDir: ctx.ConfigDir, Play: part.Play, Role: part.Role,
 		Params: map[string]any{"task_stage": taskStage}, Extra: ctx.Extra, Facts: ctx.Facts, SetFacts: ctx.SetFacts,
-		HostTimezone: ctx.HostTimezone})
+		HostTimezone: ctx.HostTimezone, CheckMode: ctx.CheckMode})
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +154,7 @@ func runPart(ctx Context, part Part, taskStage string, run *engine.Run) error {
 	}
 	set, err := vars.Load(vars.Options{SourceDir: ctx.SourceDir, ConfigDir: ctx.ConfigDir, Play: part.Play, Role: part.Role,
 		Params: map[string]any{"task_stage": taskStage}, Extra: ctx.Extra, Facts: ctx.Facts, SetFacts: ctx.SetFacts,
-		HostTimezone: ctx.HostTimezone})
+		HostTimezone: ctx.HostTimezone, CheckMode: run.Mode == engine.Plan})
 	if err != nil {
 		return fmt.Errorf("%s/%s: %w", part.Role, part.Name, err)
 	}

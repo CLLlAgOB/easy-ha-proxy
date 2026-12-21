@@ -1959,12 +1959,14 @@ impl PathCandidates {
             };
             let ips: Option<BTreeSet<u32>> = r[3].as_array().map(|a| {
                 a.iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                    .take(CANDIDATE_MAX_ADDRESSES)
+                    .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
                     .collect()
             });
             let clients: Option<BTreeSet<u32>> = r[4].as_array().map(|a| {
                 a.iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                    .take(CANDIDATE_MAX_ADDRESSES)
+                    .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
                     .collect()
             });
             let (Some(ips), Some(clients)) = (ips, clients) else {
@@ -2100,12 +2102,14 @@ impl UnknownHosts {
             };
             let ips: Option<BTreeSet<u32>> = r[4].as_array().map(|a| {
                 a.iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                    .take(CANDIDATE_MAX_ADDRESSES)
+                    .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
                     .collect()
             });
             let clients: Option<BTreeSet<u32>> = r[5].as_array().map(|a| {
                 a.iter()
-                    .filter_map(|v| v.as_u64().map(|n| n as u32))
+                    .take(CANDIDATE_MAX_ADDRESSES)
+                    .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
                     .collect()
             });
             let (Some(ips), Some(clients)) = (ips, clients) else {

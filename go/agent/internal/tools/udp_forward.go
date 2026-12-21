@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -505,11 +504,6 @@ func healthTargetsJSON(forwards []UDPForward) string {
 	return s
 }
 
-// BuildUDPRuleCommands is build_rule_commands (argument lists without the binary).
-func BuildUDPRuleCommands(forwards []UDPForward, banSet, authSet string) [][]string {
-	return BuildUDPRuleCommandsExempt(forwards, banSet, authSet, "")
-}
-
 // exemptSet is the allow-list set to leave out of the ban rule, or "" when it
 // does not exist (a rule naming a missing set fails the whole restore).
 func (o UDPForwardOptions) exemptSet() string {
@@ -956,4 +950,3 @@ func ApplyUDPForwards(_ context.Context, opts UDPForwardOptions, dryRun, checkOn
 }
 
 var _ = json.Marshal
-var _ = sort.Strings

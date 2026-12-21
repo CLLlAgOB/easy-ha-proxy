@@ -391,7 +391,10 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 	if err != nil {
 		return err
 	}
-	if len(runtimes) > 0 && !allowRuntimeChange {
+	requireLiveRestore := func() error {
+		if len(runtimes) == 0 || allowRuntimeChange {
+			return nil
+		}
 		live, err := guardRun([]string{"/usr/bin/docker", "info", "--format", "{{.LiveRestoreEnabled}}"})
 		if err != nil {
 			return err
@@ -399,6 +402,10 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 		if strings.ToLower(strings.TrimSpace(live)) != "true" {
 			return refusef("Automatic runtime patch updates require Docker live-restore")
 		}
+		return nil
+	}
+	if err := requireLiveRestore(); err != nil {
+		return err
 	}
 	hasChanges := false
 	for _, line := range strings.Split(simulation, "\n") {
@@ -529,6 +536,10 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 			}
 		}
 		if err := checkRuntimeConsent(root, revision, deadline, 0, allowRuntimeChange, nil); err != nil {
+			failure = err
+			return
+		}
+		if err := requireLiveRestore(); err != nil {
 			failure = err
 			return
 		}

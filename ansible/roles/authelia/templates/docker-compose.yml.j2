@@ -78,7 +78,7 @@ services:
 
   {{ authelia_container_name }}:
     image: authelia/authelia:{{ authelia_version | default('4.39.28') }}
-    container_name: authelia
+    container_name: {{ authelia_container_name | to_json }}
     restart: always
     user: "{{ authelia_uid }}:{{ authelia_gid }}"
     # Authelia 4.39 startup checks require a writable root filesystem.

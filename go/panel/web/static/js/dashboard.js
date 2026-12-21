@@ -572,10 +572,13 @@ const Dashboard = (() => {
     setStatusBox(box, 'loading', 'Loading…');
     try {
       const r = await fetch('/api/connections');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       renderConnectionsAggregated('connections', j.list || [], 'conn-meta', j.total);
     } catch (e) {
       console.error(e);
+      const meta = document.getElementById('conn-meta');
+      if (meta) meta.textContent = '';
       setStatusBox(box, 'error', `Error: ${e.message}`);
     }
   }
@@ -586,6 +589,7 @@ const Dashboard = (() => {
     });
     try {
       const r = await fetch('/api/attackers');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       renderAttackers(j.code_400, 'top-400');
       renderAttackers(j.code_451, 'top-451');

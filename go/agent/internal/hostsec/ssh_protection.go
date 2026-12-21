@@ -280,28 +280,31 @@ func sshLookPathIn(name, pathList string) string {
 
 func sshListeningEndpoints() []string {
 	ss := sshLookPathFunc("ss", "/usr/sbin:/usr/bin:/sbin:/bin")
-	if ss == "" {
-		return []string{}
-	}
-	code, output := sshQuickFunc(ss, "-H", "-lntp")
-	if code != 0 {
-		return []string{}
-	}
 	var endpoints []string
-	for _, line := range strings.Split(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 6 && strings.Contains(line, `("sshd",`) {
-			endpoints = append(endpoints, fields[3])
+	if ss != "" {
+		if code, output := sshQuickFunc(ss, "-H", "-lntp"); code == 0 {
+			for _, line := range strings.Split(output, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 6 && strings.Contains(line, `("sshd",`) {
+					endpoints = append(endpoints, fields[3])
+				}
+			}
 		}
 	}
 	code, state := sshQuickFunc(sshSystemctlPath, "is-active", "ssh.socket")
 	if code == 0 && strings.TrimSpace(state) == "active" {
 		code, sockets := sshQuickFunc(sshSystemctlPath, "show", "--property=Listen", "--value", "ssh.socket")
-		if code != 0 {
-			return []string{}
-		}
-		for _, m := range sshStreamSocketRe.FindAllStringSubmatch(sockets, -1) {
-			endpoints = append(endpoints, m[1])
+		if code == 0 {
+			if port := strings.TrimSpace(sockets); sshPortRe.MatchString(port) {
+				endpoints = append(endpoints, "*:"+port)
+			}
+			for _, m := range sshStreamSocketRe.FindAllStringSubmatch(sockets, -1) {
+				endpoint := m[1]
+				if sshPortRe.MatchString(endpoint) {
+					endpoint = "*:" + endpoint
+				}
+				endpoints = append(endpoints, endpoint)
+			}
 		}
 	}
 	seen := map[string]bool{}
