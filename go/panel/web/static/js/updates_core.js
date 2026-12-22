@@ -65,12 +65,14 @@
     verifying: "Verifying the update plan…",
     starting: "Starting…",
     source: "Downloading the new version…",
+    "agent-download": "Downloading the host agent…",
+    "agent-retry": "Retrying the host agent download…",
     prepare: "Preparing…",
     syntax: "Checking the playbook…",
     playbook: "Installing…",
     rechecking: "Checking the result…"
   };
-  const PHASE_SHARE = {starting: 0, source: 0.03, prepare: 0.08, syntax: 0.12, playbook: 0.15};
+  const PHASE_SHARE = {starting: 0, source: 0.03, "agent-download": 0.05, "agent-retry": 0.05, prepare: 0.08, syntax: 0.12, playbook: 0.15};
   // A check whose history is empty is guessed at this long.
   const DEFAULT_CHECK_SECONDS = 45;
 
@@ -440,7 +442,15 @@
       ? job.component_index
       : components.indexOf(String(job.current_component || ""));
     if (index < 0) index = 0;
-    const phase = String(progress.phase || "verifying");
+    let phase = String(progress.phase || "verifying");
+    // The bootstrap uses the same zero-step task marker on all broker
+    // versions, including when the panel and broker are upgraded separately.
+    if (phase === "playbook" && progress.done === 0 && progress.total === 0) {
+      switch (progress.task) {
+        case PHASE_LABELS["agent-download"]: phase = "agent-download"; break;
+        case PHASE_LABELS["agent-retry"]: phase = "agent-retry"; break;
+      }
+    }
     let percent;
     let share = 0;
     if (phase === "verifying") {
@@ -454,7 +464,9 @@
       }
       percent = 3 + 94 * ((index + share) / count);
     }
-    const eta = remainingText(remainingSeconds(job, index, phase, share, history, now), t);
+    const eta = phase === "agent-download" || phase === "agent-retry"
+      ? ""
+      : remainingText(remainingSeconds(job, index, phase, share, history, now), t);
     const id = jobId(job);
     percent = Math.max(highest[id] || 0, Math.round(Math.min(99, Math.max(1, percent))));
     highest[id] = percent;

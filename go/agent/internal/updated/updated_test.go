@@ -157,6 +157,12 @@ func TestProgressAndLog(t *testing.T) {
 	if parseProgress("=== Applying component: x ===\nnothing") != nil {
 		t.Fatal("progress before the heading must not count")
 	}
+	for _, task := range []string{"Downloading the host agent…", "Retrying the host agent download…"} {
+		p := publicProgress(parseProgress("=== Applying component: all ===\nEHP-PROGRESS 0/0 " + task + "\n"))
+		if got, ok := p.(map[string]any); !ok || got["phase"] != "playbook" || got["task"] != task {
+			t.Errorf("bootstrap progress %q was omitted from the response: %v", task, p)
+		}
+	}
 	d := newTestDaemon(t)
 	d.Opts.MaxCaptureBytes = 30
 	got := d.sanitizeLog(strings.Repeat("é", 40))

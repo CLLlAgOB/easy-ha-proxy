@@ -7,11 +7,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -31,7 +36,7 @@ out="" url=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift 2 ;;
-    -*) case "$1" in --proto|--proto-redir|--retry|--connect-timeout|--max-time) shift ;; esac; shift ;;
+    -*) case "$1" in --proto|--proto-redir|--retry|--connect-timeout|--max-time|--max-filesize|--speed-limit|--speed-time|--write-out|--continue-at) shift ;; esac; shift ;;
     *) url="$1"; shift ;;
   esac
 done
@@ -49,6 +54,7 @@ type fetchFixture struct {
 	config      string
 	calls       string
 	destination string
+	env         []string
 }
 
 func newFetchFixture(t *testing.T) *fetchFixture {
@@ -56,7 +62,7 @@ func newFetchFixture(t *testing.T) *fetchFixture {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX host")
 	}
-	for _, tool := range []string{"bash", "tar", "sha256sum"} {
+	for _, tool := range []string{"bash", "tar", "sha256sum", "flock"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip("needs " + tool)
 		}
@@ -116,16 +122,17 @@ type fetchResult struct {
 
 func (f *fetchFixture) fetch() fetchResult {
 	f.t.Helper()
-	script := `source "` + filepath.Join(repoRoot(f.t), "installer", "agent-fetch.sh") + `"; easy_ha_proxy_fetch_agent "$1" "$2"`
+	script := `set -euo pipefail; source "` + filepath.Join(repoRoot(f.t), "installer", "agent-fetch.sh") + `"; easy_ha_proxy_fetch_agent "$1" "$2"`
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", script, "fetch", f.source, f.destination)
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"PATH=" + f.bin + ":/usr/bin:/bin",
 		"RELEASE=" + f.release,
 		"CALLS=" + f.calls,
 		"EASY_HA_PROXY_CONFIG_DIR=" + f.config,
-	}
+		"EASY_HA_PROXY_PROGRESS=1",
+	}, f.env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -205,7 +212,7 @@ func TestTheAgentOfTheSourceRevisionIsDownloadedAndChecked(t *testing.T) {
 		fields := strings.Fields(call)
 		urls = append(urls, fields[len(fields)-1])
 	}
-	want := []string{base + "/" + name, base + "/" + name + ".sha256"}
+	want := []string{base + "/" + name + ".sha256", base + "/" + name}
 	if strings.Join(urls, ",") != strings.Join(want, ",") {
 		t.Fatalf("curl urls %v", urls)
 	}
@@ -220,10 +227,106 @@ func TestABinaryThatDoesNotMatchItsChecksumIsNotInstalled(t *testing.T) {
 		if result.code != 1 {
 			t.Errorf("%s: rc %d, want 1", checksum, result.code)
 		}
-		mustContain(t, result.stderr, "does not match its published SHA-256", checksum)
+		mustContain(t, result.stderr, "published SHA-256", checksum)
 		if _, err := os.Lstat(f.destination); !os.IsNotExist(err) {
 			t.Errorf("%s: the agent was installed", checksum)
 		}
+	}
+}
+
+// Exercise real curl over TLS. The origin closes the first response before
+// Content-Length bytes and can be unavailable until the next update job.
+func TestAgentDownloadResumesAfterAnInterruptedTransfer(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("needs real curl")
+	}
+	for _, tc := range []struct {
+		name        string
+		unavailable int
+		ignoreRange bool
+	}{
+		{name: "same update"},
+		{name: "next update", unavailable: 2},
+		{name: "origin ignores range", ignoreRange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFetchFixture(t)
+			if err := os.Remove(filepath.Join(f.bin, "curl")); err != nil {
+				t.Fatal(err)
+			}
+			binary := bytes.Repeat(fetchAgent, 1024)
+			sum := sha256.Sum256(binary)
+			offset := len(binary) / 3
+			name := "easy-ha-proxy-agent-" + fetchRevision + "-linux-amd64"
+			var mu sync.Mutex
+			var ranges []string
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/" + name + ".sha256":
+					_, _ = w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + name + "\n"))
+				case "/" + name:
+					mu.Lock()
+					defer mu.Unlock()
+					ranges = append(ranges, r.Header.Get("Range"))
+					switch {
+					case len(ranges) == 1:
+						w.Header().Set("Content-Length", strconv.Itoa(len(binary)))
+						_, _ = w.Write(binary[:offset])
+					case len(ranges) <= 1+tc.unavailable:
+						w.WriteHeader(http.StatusServiceUnavailable)
+					default:
+						if tc.ignoreRange {
+							r.Header.Del("Range")
+						}
+						http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(binary))
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			ca := filepath.Join(f.root, "ca.pem")
+			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE", Bytes: server.Certificate().Raw,
+			}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.env = []string{"CURL_CA_BUNDLE=" + ca, "EASY_HA_PROXY_AGENT_RELEASE_URL=" + server.URL}
+			result := f.fetch()
+			mustContain(t, result.stdout, "EHP-PROGRESS 0/0 Downloading the host agent…", "download phase")
+			mustContain(t, result.stdout, "EHP-PROGRESS 0/0 Retrying the host agent download…", "retry phase")
+			if tc.unavailable > 0 {
+				if result.code == 0 {
+					t.Fatal("installed the agent while the origin was unavailable")
+				}
+				if _, err := os.Lstat(f.destination); !os.IsNotExist(err) {
+					t.Fatalf("interrupted agent was published: %v", err)
+				}
+				partial := filepath.Join(filepath.Dir(f.destination), ".agent-download", "partial")
+				if raw, err := os.ReadFile(partial); err != nil || !bytes.Equal(raw, binary[:offset]) {
+					t.Fatalf("partial was not saved: %d bytes, %v", len(raw), err)
+				}
+				result = f.fetch()
+			}
+			if result.code != 0 {
+				t.Fatalf("rc %d: %s", result.code, result.stderr)
+			}
+			if raw, err := os.ReadFile(f.destination); err != nil || !bytes.Equal(raw, binary) {
+				t.Fatalf("verified agent was not installed: %d bytes, %v", len(raw), err)
+			}
+			want := []string{""}
+			for i := 0; i <= tc.unavailable; i++ {
+				want = append(want, "bytes="+strconv.Itoa(offset)+"-")
+			}
+			if tc.ignoreRange {
+				want = append(want, "")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Join(ranges, ",") != strings.Join(want, ",") {
+				t.Fatalf("range requests = %q, want %q", ranges, want)
+			}
+		})
 	}
 }
 
@@ -292,8 +395,8 @@ func TestABuildNotYetPublishedSaysSo(t *testing.T) {
 	if result.code != 1 {
 		t.Fatalf("rc %d, want 1", result.code)
 	}
-	mustContain(t, result.stderr, "could not be downloaded", "fetch stderr")
-	mustContain(t, result.stderr, "CI publishes it", "fetch stderr")
+	mustContain(t, result.stderr, "could not fetch the published SHA-256", "fetch stderr")
+	mustContain(t, result.stderr, "wait for the CI release assets", "fetch stderr")
 	if _, err := os.Lstat(f.destination); !os.IsNotExist(err) {
 		t.Fatal("the agent was installed")
 	}

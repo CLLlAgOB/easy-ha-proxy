@@ -175,14 +175,110 @@ easy_ha_proxy_fetch_signed_agent() (
   fi
 )
 
+# Use the existing task marker so the broker and panel being upgraded can
+# show this step before their new binaries are installed.
+easy_ha_proxy_agent_download_progress() {
+  if [[ "${EASY_HA_PROXY_PROGRESS:-}" == 1 ]]; then
+    printf 'EHP-PROGRESS 0/0 %s\n' "$1"
+  fi
+}
+
+# Use a separate curl process for each attempt. Curl's own --retry can
+# truncate bytes from a failed attempt back to its original offset.
+# Keep one partial per bootstrap directory, tied to the expected digest.
+easy_ha_proxy_download_agent_artifact() (
+  local url="$1" expected="$2" destination="$3" output="$4"
+  local cache partial lock before after code status attempt stalled=0
+  local -a resume
+  cache="$(dirname "${destination}")/.agent-download"
+  mkdir -p -- "$(dirname "${cache}")" || return 1
+  if [[ ! -d "${cache}" ]]; then
+    mkdir -m 0700 -- "${cache}" 2>/dev/null || [[ -d "${cache}" ]] || return 1
+  fi
+  if [[ -L "${cache}" || ! -O "${cache}" || "$(stat -c %a -- "${cache}")" != 700 ]]; then
+    echo "easy-ha-proxy: unsafe agent download cache: ${cache}." >&2
+    return 1
+  fi
+  exec {lock}<"${cache}" || return 1
+  if ! flock -w 10 "${lock}"; then
+    echo 'easy-ha-proxy: another process is downloading the host agent.' >&2
+    return 1
+  fi
+  partial="${cache}/partial"
+  if [[ ! -f "${cache}/sha256" || "$(< "${cache}/sha256")" != "${expected}" ]]; then
+    rm -f -- "${partial}" || return 1
+    printf '%s\n' "${expected}" >"${cache}/sha256" || return 1
+  fi
+
+  for ((attempt = 1; attempt <= 4; attempt++)); do
+    before=0
+    resume=()
+    if [[ -s "${partial}" ]]; then
+      before="$(stat -c %s -- "${partial}")" || return 1
+      if printf '%s  %s\n' "${expected}" "${partial}" | sha256sum --status -c -; then
+        mv -fT -- "${partial}" "${output}" || return 1
+        return 0
+      fi
+      resume=(--continue-at -)
+    fi
+    if (( attempt > 1 || before > 0 )); then
+      easy_ha_proxy_agent_download_progress 'Retrying the host agent download…'
+    else
+      easy_ha_proxy_agent_download_progress 'Downloading the host agent…'
+    fi
+    printf 'easy-ha-proxy: downloading the host agent (attempt %d/4, %d bytes saved).\n' "${attempt}" "${before}" >&2
+    code=0
+    status="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 \
+      --max-time 120 --speed-limit 1024 --speed-time 15 "${resume[@]}" \
+      -o "${partial}" --write-out '%{http_code}' -- "${url}")" || code=$?
+    if [[ "${code}" == 0 ]]; then
+      if printf '%s  %s\n' "${expected}" "${partial}" | sha256sum --status -c -; then
+        mv -fT -- "${partial}" "${output}" || return 1
+        return 0
+      fi
+      rm -f -- "${partial}" || return 1
+      if (( before == 0 )); then
+        echo 'easy-ha-proxy: the download does not match its published SHA-256; it was not installed.' >&2
+        return 1
+      fi
+      echo 'easy-ha-proxy: the resumed file failed verification; starting a fresh download.' >&2
+    elif (( before > 0 )) && [[ "${code}" == 33 || "${status}" == 416 ]]; then
+      rm -f -- "${partial}" || return 1
+      echo 'easy-ha-proxy: the server rejected the saved offset; starting a fresh download.' >&2
+    else
+      case "${code}:${status}" in
+        5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 52:* | 55:* | 56:* | 92:* | 22:408 | 22:429 | 22:5??) ;;
+        *) echo "easy-ha-proxy: agent download failed (curl ${code}, HTTP ${status:-000})." >&2; return 1 ;;
+      esac
+      after=0
+      if [[ -f "${partial}" ]]; then
+        after="$(stat -c %s -- "${partial}")" || return 1
+      fi
+      if (( after > before )); then
+        stalled=0
+      else
+        stalled=$((stalled + 1))
+      fi
+      printf 'easy-ha-proxy: download interrupted (curl %d, HTTP %s, %d bytes saved).\n' "${code}" "${status:-000}" "${after}" >&2
+      if (( stalled >= 2 )); then
+        break
+      fi
+    fi
+    if (( attempt < 4 )); then
+      sleep 1
+    fi
+  done
+  echo 'easy-ha-proxy: the host agent download did not finish. Retry the update to resume from saved bytes.' >&2
+  return 1
+)
+
 # easy_ha_proxy_fetch_agent SOURCE_DIR DESTINATION: install the agent built
 # for SOURCE_DIR's revision. A host that takes the native binaries from a
 # local bundle (native_local_bundle_dir, a host without Internet access) gets
 # it from there. A host that requires signed OCI images verifies an immutable
 # digest before extraction. The HTTPS and GitHub routes check SHA-256.
 easy_ha_proxy_fetch_agent() (
-  local source="$1" destination="$2" revision arch name base work expected actual bundle_dir bundle verify
-  local -a curl_release=(curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --max-time 180)
+  local source="$1" destination="$2" revision arch name base work expected bundle_dir bundle verify
   if ! arch="$(easy_ha_proxy_agent_arch)"; then
     echo "easy-ha-proxy: unsupported architecture $(uname -m); the host agent exists for amd64 and arm64." >&2
     return 1
@@ -205,12 +301,7 @@ easy_ha_proxy_fetch_agent() (
       return 1
     fi
     name="easy-ha-proxy-native-linux-${arch}.tar.gz"
-    "${curl_release[@]}" -o "${work}/bundle" "${base%/}/${name}" || return 1
-    actual="$(sha256sum "${work}/bundle" | awk '{print $1}')"
-    if [[ "${actual}" != "${expected}" ]]; then
-      echo "easy-ha-proxy: ${name} does not match native_release_checksums." >&2
-      return 1
-    fi
+    easy_ha_proxy_download_agent_artifact "${base%/}/${name}" "${expected,,}" "${destination}" "${work}/bundle" || return 1
     easy_ha_proxy_extract_agent "${work}/bundle" "${work}/agent" || return 1
     easy_ha_proxy_install_agent "${work}/agent" "${destination}" || return 1
     echo "Installed the host agent from ${base%/}/${name}." >&2
@@ -233,18 +324,19 @@ easy_ha_proxy_fetch_agent() (
   esac
   base="${easy_ha_proxy_agent_release_url%/}"
   name="easy-ha-proxy-agent-${revision}-linux-${arch}"
-  if ! "${curl_release[@]}" -o "${work}/agent" "${base}/${name}" ||
-    ! "${curl_release[@]}" -o "${work}/agent.sha256" "${base}/${name}.sha256"; then
-    echo "easy-ha-proxy: the host agent built from ${revision:0:12} could not be downloaded from ${base}/${name}." >&2
-    echo "CI publishes it a few minutes after each alpha and main commit; try again then." >&2
+  easy_ha_proxy_agent_download_progress 'Downloading the host agent…'
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 20 \
+    --max-filesize 4096 --retry 1 -o "${work}/agent.sha256" -- "${base}/${name}.sha256"; then
+    echo "easy-ha-proxy: could not fetch the published SHA-256 for the host agent built from ${revision:0:12}." >&2
+    echo 'If this revision was just pushed, wait for the CI release assets before retrying.' >&2
     return 1
   fi
   expected="$(awk '{print $1; exit}' "${work}/agent.sha256")"
-  actual="$(sha256sum "${work}/agent" | awk '{print $1}')"
-  if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
-    echo "easy-ha-proxy: the downloaded host agent does not match its published SHA-256; it was not installed." >&2
+  if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'easy-ha-proxy: the published SHA-256 is invalid; the host agent was not installed.' >&2
     return 1
   fi
+  easy_ha_proxy_download_agent_artifact "${base}/${name}" "${expected}" "${destination}" "${work}/agent" || return 1
   easy_ha_proxy_install_agent "${work}/agent" "${destination}" || return 1
   echo "Fetched the host agent built from ${revision:0:12} (${arch})." >&2
 )

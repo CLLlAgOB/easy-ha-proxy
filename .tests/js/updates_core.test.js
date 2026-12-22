@@ -253,6 +253,18 @@ test("the bar follows the playbook and never runs backwards", () => {
   assert.deepEqual(check, {percent: null, label: "Checking for updates…", step: "", eta: ""});
 });
 
+test("the progress bar explains a retry while downloading the host agent", () => {
+  const job = {id: "a".repeat(32), operation: "apply", components: ["all"]};
+  const options = {highest: {}};
+  const task = (message) => ({...job, progress: {phase: "playbook", done: 0, total: 0, task: message}});
+  const download = core.progressModel(task("Downloading the host agent…"), options);
+  const retry = core.progressModel(task("Retrying the host agent download…"), options);
+  assert.equal(download.step, "Downloading the host agent…");
+  assert.equal(retry.step, "Retrying the host agent download…");
+  assert.equal(retry.percent, download.percent);
+  assert.equal(retry.eta, "");
+});
+
 test("time left comes from the job's own pace, then from earlier installations", () => {
   const now = Date.parse("2026-10-27T10:00:00Z");
   const history = [

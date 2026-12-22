@@ -83,6 +83,8 @@
     "Verifying the update plan…": "Проверка плана обновления…",
     "Starting…": "Запуск…",
     "Downloading the new version…": "Загрузка новой версии…",
+    "Downloading the host agent…": "Загрузка агента…",
+    "Retrying the host agent download…": "Повторная попытка загрузки агента…",
     "Preparing…": "Подготовка…",
     "Checking the playbook…": "Проверка плейбука…",
     "Installing…": "Установка…",
