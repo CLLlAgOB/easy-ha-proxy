@@ -4,22 +4,22 @@
 
 use crate::constants::{
     address_key, default_weight, detection_host, is_served, CANDIDATE_MAX_ADDRESSES,
-    CANDIDATE_MAX_PATHS, CANDIDATE_MAX_PATH_LENGTH, CANDIDATE_MAX_SERVED, CANDIDATE_MIN_ADDRESSES,
-    CATCH_ALL_MAX_HOSTS, CATCH_ALL_MAX_SIZES, CATCH_ALL_MIN_PATHS, ENUMERATION_STATUSES,
-    EVENT_LOW_AND_SLOW, EVENT_MASS_ENUM, EVENT_NOT_FOUND_ENUM, EVENT_QUERY_INJECTION,
-    EVENT_RECURRING, EVENT_SCANNER_DECISIVE, EVENT_SCANNER_MULTI, EVENT_SCANNER_PATH,
-    EVENT_SUBNET_CAMPAIGN, EVENT_WIDE_ENUM, LOW_AND_SLOW_MIN_CATEGORIES, LOW_AND_SLOW_MIN_HITS,
-    LOW_AND_SLOW_WINDOW, MASS_ENUM_MIN, MULTI_CATEGORY_MIN, MULTI_CATEGORY_WINDOW,
-    NOT_FOUND_MIN_DISTINCT, NOT_FOUND_WINDOW, RECURRING_GAP, RECURRING_WINDOW,
-    SUBNET_CAMPAIGN_MIN_IPS, SUBNET_CAMPAIGN_WINDOW, UNKNOWN_HOSTS_MAX, WIDE_ENUM_MIN,
-    WIDE_ENUM_WINDOW,
+    CANDIDATE_MAX_PATHS, CANDIDATE_MAX_PATH_LENGTH, CANDIDATE_MAX_SERVED, CANDIDATE_MAX_STATUSES,
+    CANDIDATE_MIN_ADDRESSES, CATCH_ALL_MAX_HOSTS, CATCH_ALL_MAX_SIZES, CATCH_ALL_MIN_PATHS,
+    ENUMERATION_STATUSES, EVENT_LOW_AND_SLOW, EVENT_MASS_ENUM, EVENT_NOT_FOUND_ENUM,
+    EVENT_QUERY_INJECTION, EVENT_RECURRING, EVENT_SCANNER_DECISIVE, EVENT_SCANNER_MULTI,
+    EVENT_SCANNER_PATH, EVENT_SUBNET_CAMPAIGN, EVENT_WIDE_ENUM, LOW_AND_SLOW_MIN_CATEGORIES,
+    LOW_AND_SLOW_MIN_HITS, LOW_AND_SLOW_WINDOW, MASS_ENUM_MIN, MULTI_CATEGORY_MIN,
+    MULTI_CATEGORY_WINDOW, NOT_FOUND_MIN_DISTINCT, NOT_FOUND_WINDOW, RECURRING_GAP,
+    RECURRING_WINDOW, SUBNET_CAMPAIGN_MIN_IPS, SUBNET_CAMPAIGN_WINDOW, UNKNOWN_HOSTS_MAX,
+    WIDE_ENUM_MIN, WIDE_ENUM_WINDOW,
 };
 use crate::parser::ParsedRequest;
 use crate::scoring::{ExclusionModel, ScoringPolicy};
 use crate::secdb::SecurityDatabase;
 use crate::signatures::{
     classify_raw_path, is_asset, is_proto_ua_mismatch, is_unusual_method_probe, normalize_path,
-    SignatureEngine,
+    SignatureEngine, MAX_HOST_LENGTH,
 };
 use crate::tracking::{hash32, LogCursor};
 use hashlink::LinkedHashMap;
@@ -1950,6 +1950,9 @@ impl PathCandidates {
                 continue;
             };
             let host = hosts.keys().next().cloned().unwrap_or_default();
+            if host.chars().count() > MAX_HOST_LENGTH {
+                continue;
+            }
             let path = value_text(&r[0]);
             if path.chars().count() > CANDIDATE_MAX_PATH_LENGTH {
                 continue;
@@ -1976,6 +1979,7 @@ impl PathCandidates {
                 .as_object()
                 .map(|m| {
                     m.iter()
+                        .take(CANDIDATE_MAX_STATUSES)
                         .map(|(k, v)| (k.clone(), v.as_i64().unwrap_or(0)))
                         .collect()
                 })
@@ -2116,6 +2120,9 @@ impl UnknownHosts {
                 continue;
             };
             let host = value_text(&r[0]);
+            if host.chars().count() > MAX_HOST_LENGTH {
+                continue;
+            }
             self.hosts.insert(
                 host,
                 UnknownHost {
@@ -2146,6 +2153,37 @@ mod tests {
             sigs,
         )
         .expect("parse")
+    }
+
+    #[test]
+    fn restore_caps_host_length_and_statuses() {
+        let long_host = "h".repeat(MAX_HOST_LENGTH + 1);
+        let mut status = serde_json::Map::new();
+        for i in 0..(CANDIDATE_MAX_STATUSES + 10) {
+            status.insert(format!("s{i}"), json!(1));
+        }
+        let rows = json!([
+            ["/x", 1, 2, [1], [1], {"200": 1}, {long_host.clone(): 1}],
+            ["/y", 1, 2, [1, 2], [1], status, {"ok.example": 1}],
+        ]);
+        let mut c = PathCandidates::default();
+        c.restore(&rows);
+        assert_eq!(c.len(), 1, "the over-long host row must be skipped");
+        let snap = c.snapshot(10);
+        let kept = snap.as_array().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept[0][5].as_object().unwrap().len(),
+            CANDIDATE_MAX_STATUSES,
+            "the status map must be capped on restore"
+        );
+
+        let mut u = UnknownHosts::default();
+        u.restore(&json!([
+            [long_host, 1, 2, 3, [1], [1]],
+            ["ok.example", 1, 2, 3, [1], [1]],
+        ]));
+        assert_eq!(u.snapshot().as_array().unwrap().len(), 1);
     }
 
     // Ordinary visitors take no place in the slow-enumeration tracker: only

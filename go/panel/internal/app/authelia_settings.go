@@ -129,7 +129,7 @@ func mailText(v any, label string, maximum int, required bool) (string, error) {
 	if required && t == "" {
 		return "", validation.ValueErr("%s is required", label)
 	}
-	if pycompat.Len(t) > maximum || validation.ControlRe.MatchString(t) {
+	if pycompat.Len(t) > maximum || validation.ControlRe.MatchString(t) || validation.TemplateSyntax(t) {
 		return "", validation.ValueErr("%s contains invalid characters or is too long", label)
 	}
 	return t, nil
@@ -238,7 +238,7 @@ func validateMailSettingsPayload(v any) (*pycompat.Map, error) {
 	if !ok {
 		return nil, &ValueError{Msg: "password must be a string"}
 	}
-	if pycompat.Len(password) > 1024 || validation.ControlRe.MatchString(password) {
+	if pycompat.Len(password) > 1024 || validation.ControlRe.MatchString(password) || validation.TemplateSyntax(password) {
 		return nil, &ValueError{Msg: "password contains invalid characters or is too long"}
 	}
 	if pa == "replace" && password == "" {

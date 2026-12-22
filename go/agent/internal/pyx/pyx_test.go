@@ -18,11 +18,18 @@ func TestDecodeRejectsTrailingClosingTokens(t *testing.T) {
 }
 
 func TestStrOrHandlesNonFiniteAndLargeFloats(t *testing.T) {
-	if got := StrOr(math.Inf(1)); got != "+Inf" {
-		t.Fatalf("StrOr(+Inf) = %q, want +Inf", got)
+	// Python str(): nan / inf / -inf, not Go's NaN / +Inf / -Inf.
+	if got := StrOr(math.Inf(1)); got != "inf" {
+		t.Fatalf("StrOr(+Inf) = %q, want inf", got)
 	}
-	if got := StrOr(math.NaN()); got != "NaN" {
-		t.Fatalf("StrOr(NaN) = %q, want NaN", got)
+	if got := StrOr(math.Inf(-1)); got != "-inf" {
+		t.Fatalf("StrOr(-Inf) = %q, want -inf", got)
+	}
+	if got := StrOr(math.NaN()); got != "nan" {
+		t.Fatalf("StrOr(NaN) = %q, want nan", got)
+	}
+	if got := Str(1234567.89); got != "1234567.89" {
+		t.Fatalf("Str(1234567.89) = %q, want 1234567.89", got)
 	}
 	if got := StrOr(1e20); got == "-9223372036854775808" {
 		t.Fatalf("StrOr(1e20) overflowed int64: %q", got)

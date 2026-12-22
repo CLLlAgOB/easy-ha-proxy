@@ -209,6 +209,31 @@ func TestScheduledBackupReturnsBeforeArchiveAndTracksDelivery(t *testing.T) {
 	}
 }
 
+// The job is born running: a persistent state-write failure between newJob
+// and the worker's first update would otherwise leave it queued forever with
+// no worker to finish it.
+func TestBackupJobIsBornRunning(t *testing.T) {
+	d := newTestDaemon(t)
+	gate := make(chan struct{})
+	wait := d.sleep
+	d.sleep = func(duration time.Duration) {
+		if duration == 2*time.Second {
+			<-gate
+		}
+		wait(duration)
+	}
+	started := mustCall(t, d, map[string]any{
+		"action": "start_backup", "passphrase": "test-passphrase-1", "include_ssh": false, "quiesce": false,
+	})
+	jobID := pyStr(started["job_id"])
+	job := mustCall(t, d, map[string]any{"action": "job_status", "job_id": jobID})["job"].(map[string]any)
+	if job["status"] != "running" || job["started_at"] == nil {
+		t.Fatalf("job before the worker's first write: %v", job)
+	}
+	close(gate)
+	waitJob(t, d, jobID)
+}
+
 func TestBackupInspectRestoreRoundTrip(t *testing.T) {
 	backupInspectRestoreRoundTrip(t, newTestDaemon(t))
 }

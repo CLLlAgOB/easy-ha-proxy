@@ -50,6 +50,14 @@ func TestSharedPathShieldRequiresTheCompatibilityBlock(t *testing.T) {
 	if err := ValidateWithOptions([]byte(base+load), Options{}); err == nil {
 		t.Fatal("accepted a shared path-shield loader outside its compatibility block")
 	}
+	const perThread = "    lua-load-per-thread /etc/haproxy/lua/path-shield.lua\n"
+	const newHAProxy = "    .if version_atleast(2.8.0)\n"
+	if err := ValidateWithOptions([]byte(base+newHAProxy+perThread+end), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWithOptions([]byte(base+perThread), Options{}); err == nil {
+		t.Fatal("accepted a per-thread path-shield loader outside its compatibility block")
+	}
 }
 
 func TestOperatorConfiguredPublicListsAreAllowedWhileSecretsStayBlocked(t *testing.T) {

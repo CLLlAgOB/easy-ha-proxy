@@ -353,13 +353,15 @@ func (d *Daemon) runScheduledBackup(req map[string]any) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	job, err := d.newJob("scheduled_backup", nil, nil)
+	job, err := d.newJob("scheduled_backup", nil, map[string]any{"status": "running", "started_at": utcNow()})
 	if err != nil {
 		return nil, err
 	}
 	jobID := job["id"].(string)
 	queued = true
 	go d.scheduledBackupWorker(jobID, passphrase, schedule)
+	// "queued" is the protocol hint "accepted, poll the job", kept for older
+	// panels that only poll on it; the job itself is born running.
 	return map[string]any{"ok": true, "job_id": jobID, "status": "queued"}, nil
 }
 
@@ -386,9 +388,6 @@ func (d *Daemon) scheduledBackupWorker(jobID, passphrase string, schedule map[st
 }
 
 func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[string]any) (map[string]any, error) {
-	if _, err := d.updateJob(jobID, map[string]any{"status": "running", "started_at": utcNow()}); err != nil {
-		return nil, err
-	}
 	started, err := d.startBackup(map[string]any{
 		"passphrase": passphrase, "include_ssh": schedule["include_ssh"], "quiesce": schedule["quiesce"],
 	})

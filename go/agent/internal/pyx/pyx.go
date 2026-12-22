@@ -90,9 +90,6 @@ func Str(v any) string {
 		}
 		return "False"
 	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return strconv.FormatFloat(x, 'g', -1, 64)
-		}
 		return pyyaml.FloatRepr(x)
 	case int:
 		return strconv.Itoa(x)

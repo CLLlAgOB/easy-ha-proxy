@@ -5,22 +5,22 @@ After=network.target docker.service
 Wants=network.target
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 Type=simple
 User=root
 Group={{ app_group | default('hadmin') }}
 
-Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
-Environment="ALERTD_SOCKET_GROUP={{ alertd_socket_group | default(app_group | default('hadmin')) }}"
-Environment="ALERTD_CONFIG={{ alertd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/alertd.json') }}"
-Environment="ALERTD_DATABASE={{ alertd_database_path | default('/var/lib/easy-ha-proxy/alerts/alerts.db') }}"
-Environment="ALERTD_MAIL_STATE={{ alertd_mail_state | default('/etc/easy-ha-proxy/mail-notify.json') }}"
-Environment="ALERTD_MAIL_LOCK={{ alertd_mail_lock | default('/run/easy-ha-proxy/authelia-mail.lock') }}"
+Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') | systemd_escape }}"
+Environment="ALERTD_SOCKET_GROUP={{ alertd_socket_group | default(app_group | default('hadmin')) | systemd_escape }}"
+Environment="ALERTD_CONFIG={{ alertd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/alertd.json') | systemd_escape }}"
+Environment="ALERTD_DATABASE={{ alertd_database_path | default('/var/lib/easy-ha-proxy/alerts/alerts.db') | systemd_escape }}"
+Environment="ALERTD_MAIL_STATE={{ alertd_mail_state | default('/etc/easy-ha-proxy/mail-notify.json') | systemd_escape }}"
+Environment="ALERTD_MAIL_LOCK={{ alertd_mail_lock | default('/run/easy-ha-proxy/authelia-mail.lock') | systemd_escape }}"
 # Submitting an observation invents an outage and changing the rules silences
 # one, so both are gated by the shared token. Reads stay open to the hadmin
 # group like every other helper socket.
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
-Environment="ALERTD_GATEWAY_NAME={{ alertd_gateway_name | default(admin_domain | default(''), true) }}"
+Environment="ALERTD_GATEWAY_NAME={{ alertd_gateway_name | default(admin_domain | default(''), true) | systemd_escape }}"
 
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} alertd
 

@@ -655,14 +655,14 @@
     const megabytes = Math.round((payload.database_bytes || 0) / 1048576);
     const cap = Math.round((payload.max_bytes || 0) / 1048576);
     const parts = [
-      `${payload.rows || 0} ${t("records")}`,
+      t("Records: {count}", { count: number(payload.rows || 0) }),
       `${megabytes} / ${cap} MiB`,
-      `${payload.retention_days || 0} ${t("days")}`
+      t("Retention (days): {count}", { count: payload.retention_days || 0 })
     ];
     // How far back a search can look: usually the size cap, not the days.
     const reach = core.historyReach(payload, Date.now() / 1000);
     if (reach) {
-      parts.splice(1, 0, `${t("history from")} ${formatTime(reach.oldest)}`);
+      parts.splice(1, 0, t("History from {time}", { time: formatTime(reach.oldest) }));
       if (reach.cappedBySize) parts.push(t("the size cap decides how far back"));
     }
     if (payload.paused) parts.push(t("paused"));

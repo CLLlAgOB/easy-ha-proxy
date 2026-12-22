@@ -4,7 +4,7 @@ After=docker.service
 Requires=docker.service
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 Type=simple
 User=root
 Group={{ authelia_log_reader_group }}
@@ -12,13 +12,13 @@ ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }
 Restart=always
 RestartSec=2
 
-Environment="AUTHELIA_BANS_SOCKET={{ authelia_bans_socket_path }}"
-Environment="AUTHELIA_BANS_SCRIPT={{ authelia_bans_script_path }}"
-Environment="AUTHELIA_BANS_SOCKET_GROUP={{ authelia_bans_socket_group }}"
+Environment="AUTHELIA_BANS_SOCKET={{ authelia_bans_socket_path | systemd_escape }}"
+Environment="AUTHELIA_BANS_SCRIPT={{ authelia_bans_script_path | systemd_escape }}"
+Environment="AUTHELIA_BANS_SOCKET_GROUP={{ authelia_bans_socket_group | systemd_escape }}"
 Environment="AUTHELIA_BANS_LOG_LEVEL=INFO"
-Environment="AUTHELIA_BANS_COMMAND_TIMEOUT={{ authelia_bans_command_timeout | default(5) }}"
-Environment="AUTHELIA_BANS_MAX_REQUEST_BYTES={{ authelia_bans_max_request_bytes | default(65536) }}"
-Environment="AUTHELIA_BANS_MAX_WORKERS={{ authelia_bans_max_workers | default(4) }}"
+Environment="AUTHELIA_BANS_COMMAND_TIMEOUT={{ authelia_bans_command_timeout | default(5) | systemd_escape }}"
+Environment="AUTHELIA_BANS_MAX_REQUEST_BYTES={{ authelia_bans_max_request_bytes | default(65536) | systemd_escape }}"
+Environment="AUTHELIA_BANS_MAX_WORKERS={{ authelia_bans_max_workers | default(4) | systemd_escape }}"
 
 # Some hardening, but the process is root and docker must not be hindered
 NoNewPrivileges=true

@@ -493,17 +493,19 @@ fn server_times(values: &mut [i64]) -> Map<String, Value> {
 }
 
 /// Either one value or several with counts (the Python `str | dict` trick).
+/// The flag on Many records that further distinct values were dropped, so
+/// the summary can report the truncation instead of understating variety.
 #[derive(Debug, Clone)]
 enum Tally {
     One(String),
-    Many(Vec<(String, i64)>),
+    Many(Vec<(String, i64)>, bool),
 }
 
 impl Tally {
     fn most(&self) -> (String, usize) {
         match self {
             Tally::One(v) => (v.clone(), usize::from(!v.is_empty())),
-            Tally::Many(items) => {
+            Tally::Many(items, _) => {
                 let mut best: Option<&(String, i64)> = None;
                 for it in items {
                     if best.is_none_or(|b| it.1 > b.1) {
@@ -515,23 +517,32 @@ impl Tally {
         }
     }
 
+    fn overflowed(&self) -> bool {
+        match self {
+            Tally::One(_) => false,
+            Tally::Many(_, overflowed) => *overflowed,
+        }
+    }
+
     fn bump(&mut self, value: &str, previous_total: i64) {
         match self {
-            Tally::Many(items) => {
+            Tally::Many(items, overflowed) => {
                 if let Some(it) = items.iter_mut().find(|(h, _)| h == value) {
                     it.1 += 1;
                 } else if items.len() < MAX_VALUES_PER_GROUP {
                     items.push((value.to_string(), 1));
+                } else {
+                    *overflowed = true;
                 }
             }
             Tally::One(known) => {
                 if known.is_empty() {
                     *self = Tally::One(value.to_string());
                 } else if known != value {
-                    *self = Tally::Many(vec![
-                        (known.clone(), previous_total),
-                        (value.to_string(), 1),
-                    ]);
+                    *self = Tally::Many(
+                        vec![(known.clone(), previous_total), (value.to_string(), 1)],
+                        false,
+                    );
                 }
             }
         }
@@ -693,7 +704,7 @@ pub fn live_aggregate(
                     if known.is_empty() && !r.host.is_empty() {
                         // Python keeps "" and a later host apart like any two values.
                         entry.hosts =
-                            Tally::Many(vec![(String::new(), before), (r.host.clone(), 1)]);
+                            Tally::Many(vec![(String::new(), before), (r.host.clone(), 1)], false);
                     } else {
                         entry.hosts.bump(&r.host, before);
                     }
@@ -833,7 +844,13 @@ pub fn live_aggregate(
     let rows: Vec<Value> = ranked
         .iter()
         .chain(blocked.iter())
-        .map(|ip| address_row(ip, &addresses[ip]))
+        .map(|ip| {
+            let e = &addresses[ip];
+            if e.hosts.overflowed() || e.reasons.overflowed() {
+                aggregation_limited = true;
+            }
+            address_row(ip, e)
+        })
         .collect();
     let mut site_list: Vec<(&str, SiteEntry<'_>)> = sites.into_iter().collect();
     site_list.sort_by_key(|(_, v)| v.first);
@@ -1375,6 +1392,45 @@ mod tests {
         };
         let out = live_aggregate(&refs, 110.0, 60, &f, None);
         assert_eq!(out["totals"]["requests"], 1);
+    }
+
+    #[test]
+    fn tally_marks_dropped_values() {
+        let mut t = Tally::One("a".into());
+        // One("a") plus 15 bumps fill the 16 slots exactly, without dropping.
+        for i in 0..(MAX_VALUES_PER_GROUP - 1) {
+            t.bump(&format!("v{i}"), 1);
+        }
+        assert!(!t.overflowed());
+        t.bump("extra", 1);
+        assert!(t.overflowed());
+        assert_eq!(t.most().1, MAX_VALUES_PER_GROUP);
+    }
+
+    #[test]
+    fn per_address_tally_overflow_sets_aggregation_limited() {
+        let mut rows = Vec::new();
+        for i in 0..(MAX_VALUES_PER_GROUP + 4) {
+            rows.push(rec(
+                100.0 + i as f64,
+                "1.1.1.1",
+                200,
+                &format!("h{i}.example"),
+                "/",
+            ));
+        }
+        let refs: Vec<&LiveRecord> = rows.iter().collect();
+        let out = live_aggregate(&refs, 200.0, 120, &LiveFilters::default(), None);
+        assert_eq!(out["aggregation_limited"], true);
+        assert_eq!(out["addresses"][0]["hosts"], MAX_VALUES_PER_GROUP);
+
+        let small = [
+            rec(100.0, "1.1.1.1", 200, "a.example", "/"),
+            rec(101.0, "1.1.1.1", 200, "b.example", "/"),
+        ];
+        let refs: Vec<&LiveRecord> = small.iter().collect();
+        let out = live_aggregate(&refs, 110.0, 60, &LiveFilters::default(), None);
+        assert_eq!(out["aggregation_limited"], false);
     }
 
     #[test]

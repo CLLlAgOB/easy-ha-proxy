@@ -4,7 +4,7 @@ After=network.target docker.service
 Wants=docker.service
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 Type=simple
 User=root
 Group={{ authelia_log_reader_group }}
@@ -13,11 +13,11 @@ Restart=always
 RestartSec=2
 
 # The daemon's environment
-Environment="AUTHELIA_USERS_FILE={{ authelia_users_file }}"
-Environment="AUTHELIA_USERS_SOCKET={{ authelia_users_socket }}"
-Environment="AUTHELIA_DOCKER_COMPOSE_FILE={{ authelia_docker_compose_file }}"
-Environment="AUTHELIA_CONTAINER_NAME={{ authelia_container_name }}"
-Environment="AUTHELIA_CONFIG_PATH={{ authelia_config_path }}"
+Environment="AUTHELIA_USERS_FILE={{ authelia_users_file | systemd_escape }}"
+Environment="AUTHELIA_USERS_SOCKET={{ authelia_users_socket | systemd_escape }}"
+Environment="AUTHELIA_DOCKER_COMPOSE_FILE={{ authelia_docker_compose_file | systemd_escape }}"
+Environment="AUTHELIA_CONTAINER_NAME={{ authelia_container_name | systemd_escape }}"
+Environment="AUTHELIA_CONFIG_PATH={{ authelia_config_path | systemd_escape }}"
 
 # The daemon runs as root and uses the Docker socket to manage Authelia.
 PrivateTmp=yes

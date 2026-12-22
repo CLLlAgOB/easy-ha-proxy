@@ -313,7 +313,10 @@ func LoadHAProxyYAML(kind string, raw []byte) (*pyyaml.Map, error) {
 	return doc, ValidateConfigData(kind, doc)
 }
 
-func templateSyntax(s string) bool {
+// TemplateSyntax reports whether s carries a Jinja expression. Values that
+// reach root-run renders must reject it (the agent enforces the same rule on
+// its side of the socket).
+func TemplateSyntax(s string) bool {
 	return strings.Contains(s, "{{") || strings.Contains(s, "{%") || strings.Contains(s, "{#")
 }
 
@@ -334,7 +337,7 @@ func rejectUnsafe(value any, path string, depth int, seen map[any]bool) (int, er
 		if ControlRe.MatchString(x) {
 			return 0, ValueErr("%s: control characters and line breaks are forbidden", path)
 		}
-		if templateSyntax(x) {
+		if TemplateSyntax(x) {
 			return 0, ValueErr("%s: template expressions are forbidden", path)
 		}
 		return 1, nil
@@ -347,7 +350,7 @@ func rejectUnsafe(value any, path string, depth int, seen map[any]bool) (int, er
 		var err error
 		for _, k := range x.Keys() {
 			ks, ok := k.(string)
-			if !ok || ControlRe.MatchString(ks) || templateSyntax(ks) || pycompat.Len(ks) > 128 {
+			if !ok || ControlRe.MatchString(ks) || TemplateSyntax(ks) || pycompat.Len(ks) > 128 {
 				return 0, ValueErr("%s: invalid key", path)
 			}
 			n, e := rejectUnsafe(x.Value(k), path+"."+ks, depth+1, seen)

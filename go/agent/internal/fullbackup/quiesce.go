@@ -92,7 +92,7 @@ func (q *quiesce) enter() (err error) {
 			}
 			for _, line := range strings.Split(listed.Stdout, "\n") {
 				fields := strings.Fields(line)
-				if len(fields) == 2 && strings.HasPrefix(fields[1], "authelia/authelia:") && !contains(containers, fields[0]) {
+				if len(fields) == 2 && autheliaImage(fields[1]) && !contains(containers, fields[0]) {
 					q.authelia = append(q.authelia, fields[0])
 				}
 			}
@@ -126,6 +126,21 @@ func (q *quiesce) enter() (err error) {
 		}
 	}
 	return nil
+}
+
+// autheliaImage reports whether a docker image reference is the Authelia
+// image, whatever registry prefix (a mirror, ghcr.io) and tag or digest it
+// carries, so a custom image does not skip the backup quiesce.
+func autheliaImage(ref string) bool {
+	repo, _, _ := strings.Cut(ref, "@")
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	if host, rest, ok := strings.Cut(repo, "/"); ok &&
+		(strings.ContainsAny(host, ".:") || host == "localhost") {
+		repo = rest
+	}
+	return repo == "authelia/authelia"
 }
 
 // releaseContainers unpauses the named containers before the rest of a

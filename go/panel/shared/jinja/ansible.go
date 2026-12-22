@@ -118,11 +118,52 @@ func AnsibleQuote(_ *Environment, v any, _ []any, _ *Map) (any, error) {
 	return s, nil
 }
 
+// SystemdEscape escapes a value for the inside of a systemd
+// Environment="VAR=value" assignment: backslash and double quote are
+// C-escaped, '%' is doubled so systemd does not expand it as a specifier,
+// and control characters become their C escapes. Without it a value carrying
+// a double quote could end the assignment and inject another environment
+// variable into a root-run daemon.
+func SystemdEscape(_ *Environment, v any, _ []any, _ *Map) (any, error) {
+	if u, ok := v.(Undefined); ok {
+		return nil, &UndefinedError{Name: u.Name}
+	}
+	s := Str(v)
+	if v == nil {
+		s = ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '%':
+			b.WriteString("%%")
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String(), nil
+}
+
 // AddAnsibleFilters registers the Ansible filters this project's templates
 // and role defaults use beyond Jinja's own.
 func AddAnsibleFilters(env *Environment) {
 	env.Filters["bool"] = AnsibleBool
 	env.Filters["quote"] = AnsibleQuote
+	env.Filters["systemd_escape"] = SystemdEscape
 	env.Filters["hash"] = AnsibleHash
 	env.Filters["dirname"] = AnsibleDirname
 	env.Filters["basename"] = AnsibleBasename

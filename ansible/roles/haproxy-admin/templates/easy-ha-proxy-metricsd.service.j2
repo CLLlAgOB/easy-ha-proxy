@@ -5,20 +5,20 @@ After=network.target haproxy.service
 Wants=network.target
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 Type=simple
 User=root
 Group={{ app_group | default('hadmin') }}
 
-Environment="METRICSD_SOCKET_PATH={{ metricsd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-metricsd.sock') }}"
-Environment="METRICSD_SOCKET_GROUP={{ metricsd_socket_group | default(app_group | default('hadmin')) }}"
-Environment="METRICSD_CONFIG={{ metricsd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/metricsd.json') }}"
-Environment="METRICSD_DATABASE={{ metricsd_database_path | default('/var/lib/easy-ha-proxy/metrics/metrics.db') }}"
+Environment="METRICSD_SOCKET_PATH={{ metricsd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-metricsd.sock') | systemd_escape }}"
+Environment="METRICSD_SOCKET_GROUP={{ metricsd_socket_group | default(app_group | default('hadmin')) | systemd_escape }}"
+Environment="METRICSD_CONFIG={{ metricsd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/metricsd.json') | systemd_escape }}"
+Environment="METRICSD_DATABASE={{ metricsd_database_path | default('/var/lib/easy-ha-proxy/metrics/metrics.db') | systemd_escape }}"
 # Read to tell an idle guardd (adaptive protection off) from a stopped one.
-Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') }}"
+Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') | systemd_escape }}"
 # Reporting to the alert engine is optional and best effort; without
 # the token this daemon simply keeps its observations to itself.
-Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
+Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') | systemd_escape }}"
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
 
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} metricsd

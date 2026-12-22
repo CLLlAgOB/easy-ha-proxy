@@ -6,13 +6,16 @@ import (
 	"crypto/sha1"
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
@@ -80,13 +83,62 @@ func (b *Builder) holdAuthelia() engine.Step {
 		path := b.Sys.Path("/var/lib/haproxy/authelia-restarting")
 		// In addition to the application's startup timeout, allow for
 		// dependency health checks and the legacy mail spool migration.
-		expires := strconv.FormatInt(time.Now().Add(time.Duration(wait)*time.Second+3*time.Minute).Unix(), 10)
-		if err := hostfile.WriteAtomic(path, []byte(expires+"\n"), 0644); err != nil {
+		ttl := time.Duration(wait)*time.Second + 3*time.Minute
+		if b.autheliaHold != nil {
+			_ = b.autheliaHold()
+		}
+		if err := writeAutheliaHoldMarker(path, ttl); err != nil {
 			return err
 		}
-		b.autheliaHold = func() error { return os.Remove(path) }
+		stop := refreshAutheliaHold(path, ttl)
+		b.autheliaHold = func() error {
+			stop()
+			err := os.Remove(path)
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
 		return nil
 	})
+}
+
+func writeAutheliaHoldMarker(path string, ttl time.Duration) error {
+	expires := strconv.FormatInt(time.Now().Add(ttl).Unix(), 10)
+	return hostfile.WriteAtomic(path, []byte(expires+"\n"), 0644)
+}
+
+// refreshAutheliaHold keeps the marker alive while the updater works: a slow
+// spool migration, database copy or compose retry can outlast any fixed TTL,
+// and an expired marker releases traffic onto a still-starting Authelia. The
+// refresh stops with the process, so a killed updater still lets the marker
+// expire. The returned stop function ends the refresh; the caller removes the
+// marker afterwards.
+func refreshAutheliaHold(path string, ttl time.Duration) func() {
+	interval := ttl / 3
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if err := writeAutheliaHoldMarker(path, ttl); err != nil {
+					log.Printf("Could not extend the Authelia hold marker: %v", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+	}
 }
 
 // rescueNote is a block with a rescue that cleans up (cleanup may be nil)
@@ -557,9 +609,14 @@ func (b *Builder) waitAuthelia(name string) engine.Step {
 }
 
 // Docker can accept TCP before the new process is ready. HAProxy must also
-// finish its health checks before the installer releases new requests.
+// finish its health checks before the installer releases new requests. When
+// HAProxy itself is not running there is no traffic to gate, so the proxy
+// check is skipped instead of failing the update for an external reason.
 func waitAuthelia(timeout time.Duration, proxy *haproxy.Client) error {
-	const target = "http://127.0.0.1:9091/api/health"
+	return waitAutheliaAt("http://127.0.0.1:9091/api/health", timeout, proxy)
+}
+
+func waitAutheliaAt(target string, timeout time.Duration, proxy *haproxy.Client) error {
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -577,7 +634,11 @@ func waitAuthelia(timeout time.Duration, proxy *haproxy.Client) error {
 					return nil
 				}
 				rows, err := proxy.ShowStat(ctx)
-				if err == nil {
+				if err != nil {
+					if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+						return nil
+					}
+				} else {
 					for _, row := range rows {
 						if row["pxname"] == "authelia_backend" && row["svname"] == "authelia" &&
 							(row["status"] == "UP" || strings.HasPrefix(row["status"], "UP ")) {

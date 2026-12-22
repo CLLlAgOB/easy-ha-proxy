@@ -6,7 +6,7 @@ umask 077
 [ -n "${RENEWED_LINEAGE:-}" ] || exit 0
 [ -n "${RENEWED_DOMAINS:-}" ] || exit 0
 
-STATE_FILE="{{ easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy') }}/mail-notify.json"
+STATE_FILE={{ ((easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy')) ~ '/mail-notify.json') | quote }}
 LOCK_FILE="/run/easy-ha-proxy/authelia-mail.lock"
 # The agent checks the panel's settings and the renewed names before they
 # reach the mail headers; it prints ENABLED, TO, FROM and DOMAINS.

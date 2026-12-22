@@ -234,6 +234,7 @@ pub const CANDIDATE_MAX_ADDRESSES: usize = 64;
 pub const CANDIDATE_MAX_SERVED: usize = 50000;
 pub const CANDIDATE_TTL: i64 = 7 * 86400;
 pub const CANDIDATE_MAX_PATH_LENGTH: usize = 200;
+pub const CANDIDATE_MAX_STATUSES: usize = 64;
 pub const CANDIDATES_KEY: &str = "signature_candidates";
 pub const CANDIDATES_DISMISSED_KEY: &str = "signature_candidates_dismissed";
 pub const CANDIDATES_MAX_DISMISSED: usize = 500;

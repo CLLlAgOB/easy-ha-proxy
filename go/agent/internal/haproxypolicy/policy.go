@@ -569,6 +569,12 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 			if len(parts) != 2 || (parts[1] != "/etc/haproxy/lua/auth-request.lua" && !sharedShield) {
 				return vErr("unapproved HAProxy Lua entry point")
 			}
+		case token == "lua-load-per-thread":
+			// Like the lua-load shield, the per-thread entry point is only
+			// approved inside its version compatibility block.
+			if !conditionalOpen || conditionalBody != "lua-load-per-thread /etc/haproxy/lua/path-shield.lua" {
+				return vErr("unapproved HAProxy Lua entry point")
+			}
 		case token == "lua-prepend-path":
 			// Lua splits package.path on ";", so a prefix check would let
 			// one value carry further directories; only the template's

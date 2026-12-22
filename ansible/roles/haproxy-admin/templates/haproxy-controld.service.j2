@@ -4,14 +4,14 @@ After=network-online.target haproxy.service
 Wants=network-online.target
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
-Environment="HAPROXY_DNS_CREDENTIALS_DIR={{ dns_credentials_dir | default('/etc/easy-ha-proxy/dns-providers') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
+Environment="HAPROXY_DNS_CREDENTIALS_DIR={{ dns_credentials_dir | default('/etc/easy-ha-proxy/dns-providers') | systemd_escape }}"
 Type=simple
 EnvironmentFile={{ haproxy_admin_env_file }}
-Environment="EASY_HA_PROXY_REBOOT_MARKER={{ maintenance_reboot_marker_path | default('/run/easy-ha-proxy/easy-ha-proxy-web-reboot.json') }}"
-Environment="HAPROXY_ADMIN_ALLOWLIST_PATH={{ admin_ips_file | default('/etc/haproxy/admin.allow') }}"
-Environment="HAPROXY_STATS_SOCKET_GROUP={{ haproxy_socket_group | default('hadmin', true) }}"
-Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls') }}"
+Environment="EASY_HA_PROXY_REBOOT_MARKER={{ maintenance_reboot_marker_path | default('/run/easy-ha-proxy/easy-ha-proxy-web-reboot.json') | systemd_escape }}"
+Environment="HAPROXY_ADMIN_ALLOWLIST_PATH={{ admin_ips_file | default('/etc/haproxy/admin.allow') | systemd_escape }}"
+Environment="HAPROXY_STATS_SOCKET_GROUP={{ haproxy_socket_group | default('hadmin', true) | systemd_escape }}"
+Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls') | systemd_escape }}"
 # Can be overridden through .env:
 # SOCKET_PATH=/run/haproxy/admin.sock
 # HAPADM_BAN_TABLE=tbl_ban
@@ -21,7 +21,7 @@ Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls')
 # HAPROXY_SYSTEMCTL_CMD=systemctl reload haproxy
 # Reporting to the alert engine is optional and best effort; without
 # the token this daemon simply keeps its observations to itself.
-Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
+Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') | systemd_escape }}"
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} controld
 Restart=always

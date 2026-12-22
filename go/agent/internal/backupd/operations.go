@@ -260,10 +260,6 @@ func (d *Daemon) backupWorker(jobID, passphrase string, includeSSH, quiesce bool
 	}()
 	fail := func(err error) { d.finishFailed(jobID, err, returncode, safeOut, safeErr) }
 	d.sleep(2 * time.Second)
-	if _, err := d.updateJob(jobID, map[string]any{"status": "running", "started_at": utcNow()}); err != nil {
-		fail(err)
-		return
-	}
 	if err := ensureFreeSpace(d.Opts.BackupsDir(), d.Opts.MinFreeBytes); err != nil {
 		fail(err)
 		return
@@ -359,10 +355,6 @@ func (d *Daemon) inspectWorker(jobID, uploadID, passphrase string, lock *os.File
 		d.releaseOperation(lock)
 	}()
 	fail := func(err error) { d.finishFailed(jobID, err, returncode, safeOut, safeErr) }
-	if _, err := d.updateJob(jobID, map[string]any{"status": "running", "started_at": utcNow()}); err != nil {
-		fail(err)
-		return
-	}
 	_, info, _, err := d.resolveUploadSource(uploadID)
 	if err != nil {
 		fail(err)
@@ -622,7 +614,11 @@ func (d *Daemon) startBackup(req map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	job, err := d.newJob("backup", nil, nil)
+	// The job is born running: a persistent state-write failure between
+	// newJob and the worker's first update would otherwise leave it queued
+	// forever with no worker to finish it (recoverStaleJobs cleans up after
+	// a daemon restart).
+	job, err := d.newJob("backup", nil, map[string]any{"status": "running", "started_at": utcNow()})
 	if err != nil {
 		d.releaseOperation(lock)
 		return nil, err
@@ -648,7 +644,7 @@ func (d *Daemon) startInspect(req map[string]any) (map[string]any, error) {
 		d.releaseOperation(lock)
 		return nil, err
 	}
-	job, err := d.newJob("inspect", uploadID, nil)
+	job, err := d.newJob("inspect", uploadID, map[string]any{"status": "running", "started_at": utcNow()})
 	if err != nil {
 		d.releaseOperation(lock)
 		return nil, err

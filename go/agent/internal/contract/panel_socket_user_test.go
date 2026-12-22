@@ -13,7 +13,7 @@ import (
 // and silently shuts the panel out wherever app_user was changed: guardd did
 // exactly that when it gained the peer check.
 
-const panelSocketUserLine = `Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"`
+const panelSocketUserLine = `Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"`
 
 // panelPeerUnits maps each Go package whose daemon wraps its listener in
 // unixrpc.PanelListener to the unit template it runs in.

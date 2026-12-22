@@ -4,27 +4,27 @@ Description=HAProxy certificate helper (root, Unix socket)
 After=network.target
 
 [Service]
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 Type=simple
 User=root
 Group={{ app_group }}
 # The daemon is self-contained and does not require a working directory.
 # WorkingDirectory=/opt/haproxy-admin
 
-Environment="HAPROXY_CERTD_DRY_RUN={{ haproxy_certd_dry_run | default('0') }}"
-Environment="HAPROXY_CERTD_SOCKET={{ certd_socket_path }}"
-Environment="HAPROXY_CERTD_SOCKET_GROUP={{ app_group }}"
-Environment="HAPROXY_CERTS_DIR={{ haproxy_certs_dir | default('/etc/haproxy/certs') }}"
+Environment="HAPROXY_CERTD_DRY_RUN={{ haproxy_certd_dry_run | default('0') | systemd_escape }}"
+Environment="HAPROXY_CERTD_SOCKET={{ certd_socket_path | systemd_escape }}"
+Environment="HAPROXY_CERTD_SOCKET_GROUP={{ app_group | systemd_escape }}"
+Environment="HAPROXY_CERTS_DIR={{ haproxy_certs_dir | default('/etc/haproxy/certs') | systemd_escape }}"
 # Standby certificates, kept out of the directory above on purpose: one file
 # there that is not a certificate is a fatal HAProxy configuration error.
-Environment="HAPROXY_CERTS_AVAILABLE_DIR={{ haproxy_certs_available_dir | default('/etc/haproxy/certs-available') }}"
-Environment="LETSENCRYPT_ROOT_DIR={{ letsencrypt_root_dir | default('/etc/letsencrypt') }}"
-Environment="HAPROXY_CA_ROOT_DIR={{ haproxy_ca_root_dir | default('/etc/haproxy/certificate-authorities') }}"
-Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls') }}"
-Environment="HAPROXY_DNS_CREDENTIALS_DIR={{ dns_credentials_dir | default('/etc/easy-ha-proxy/dns-providers') }}"
+Environment="HAPROXY_CERTS_AVAILABLE_DIR={{ haproxy_certs_available_dir | default('/etc/haproxy/certs-available') | systemd_escape }}"
+Environment="LETSENCRYPT_ROOT_DIR={{ letsencrypt_root_dir | default('/etc/letsencrypt') | systemd_escape }}"
+Environment="HAPROXY_CA_ROOT_DIR={{ haproxy_ca_root_dir | default('/etc/haproxy/certificate-authorities') | systemd_escape }}"
+Environment="HAPROXY_MTLS_DIR={{ haproxy_mtls_dir | default('/etc/haproxy/mtls') | systemd_escape }}"
+Environment="HAPROXY_DNS_CREDENTIALS_DIR={{ dns_credentials_dir | default('/etc/easy-ha-proxy/dns-providers') | systemd_escape }}"
 # Reporting to the alert engine is optional and best effort; without
 # the token this daemon simply keeps its observations to itself.
-Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
+Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') | systemd_escape }}"
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
 
 ExecStart={{ native_agent_bin | default('/usr/local/sbin/easy-ha-proxy-agent') }} certd

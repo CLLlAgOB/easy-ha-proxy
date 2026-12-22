@@ -8,7 +8,7 @@ Wants=network.target
 # The API accepts connections from root, itself and this account only
 # (SO_PEERCRED): the panel container runs as app_user, like for every other
 # helper socket.
-Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') }}"
+Environment="EASY_HA_PROXY_PANEL_SOCKET_USER={{ app_user | default('haproxyadmin') | systemd_escape }}"
 # guardd says READY once it serves and pings the watchdog while its
 # collector keeps moving: a collector that hangs (a socket that never
 # answers, a stopped process) is restarted, one that died ends the process.
@@ -20,18 +20,18 @@ TimeoutStartSec=300
 User=root
 Group={{ app_group | default('hadmin') }}
 
-Environment="GUARDD_SOCKET_PATH={{ guardd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-guardd.sock') }}"
-Environment="GUARDD_SOCKET_GROUP={{ guardd_socket_group | default(app_group | default('hadmin')) }}"
-Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') }}"
-Environment="GUARDD_DATABASE={{ guardd_database_path | default('/var/lib/easy-ha-proxy/security/security.db') }}"
-Environment="GUARDD_REQUEST_LOG={{ guardd_request_log_path | default('/var/lib/easy-ha-proxy/requests/requests.db') }}"
+Environment="GUARDD_SOCKET_PATH={{ guardd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-guardd.sock') | systemd_escape }}"
+Environment="GUARDD_SOCKET_GROUP={{ guardd_socket_group | default(app_group | default('hadmin')) | systemd_escape }}"
+Environment="GUARDD_CONFIG={{ guardd_config_path | default((app_dir | default('/opt/haproxy-admin')) ~ '/guardd.json') | systemd_escape }}"
+Environment="GUARDD_DATABASE={{ guardd_database_path | default('/var/lib/easy-ha-proxy/security/security.db') | systemd_escape }}"
+Environment="GUARDD_REQUEST_LOG={{ guardd_request_log_path | default('/var/lib/easy-ha-proxy/requests/requests.db') | systemd_escape }}"
 # Only the mode switch is mutating, and only with this shared token. Reads
 # stay open to the hadmin group like every other helper socket. Tokens live
 # in a root-only EnvironmentFile rather than in the world-readable unit file.
 EnvironmentFile=-{{ daemons_env_file | default('/etc/easy-ha-proxy/daemons.env') }}
 # Reporting to the alert engine is optional and best effort; without
 # the token this daemon simply keeps its observations to itself.
-Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') }}"
+Environment="ALERTD_SOCKET_PATH={{ alertd_socket_path | default('/run/easy-ha-proxy/easy-ha-proxy-alertd.sock') | systemd_escape }}"
 
 ExecStart={{ native_guardd_bin | default('/usr/local/sbin/guardd-core') }} serve
 

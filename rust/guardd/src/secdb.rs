@@ -1576,6 +1576,10 @@ impl SecurityDatabase {
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(e)?;
+            // One read transaction for the whole report: autocommit reads
+            // could otherwise see different WAL snapshots mid-report. The
+            // connection is read-only; dropping it rolls the transaction back.
+            reader.execute_batch("BEGIN DEFERRED;").map_err(e)?;
             &reader
         };
         let bans = Self::read_rows(

@@ -140,9 +140,25 @@ func (a *AptInstall) Apply(sys *System, _ Change) error {
 			}
 			env = append(env, policyEnv)
 		case errors.Is(err, os.ErrExist):
-			if raw, err := hostfile.ReadRegular(policy, int64(len(script))); err == nil && string(raw) == script {
+			raw, rerr := hostfile.ReadRegular(policy, int64(len(script)))
+			if rerr != nil {
+				return fmt.Errorf("policy-rc.d already exists and cannot be inspected: %w", rerr)
+			}
+			switch string(raw) {
+			case script:
 				defer os.Remove(policy)
 				env = append(env, policyEnv)
+			case fmt.Sprintf("#!/bin/sh\nexit %d\n", a.PolicyRcD):
+				// A crash of an older agent left the unconditional suppressor
+				// behind; replace it so service starts work again outside this
+				// install instead of being blocked forever.
+				if err := hostfile.WriteAtomic(policy, []byte(script), 0o755); err != nil {
+					return err
+				}
+				defer os.Remove(policy)
+				env = append(env, policyEnv)
+			default:
+				return fmt.Errorf("policy-rc.d already exists with unexpected content; refusing to install packages without service-start suppression (inspect %s)", policy)
 			}
 		default:
 			return err

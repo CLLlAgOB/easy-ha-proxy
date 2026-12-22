@@ -172,7 +172,8 @@
         return;
       }
       let outcome = payload;
-      if (payload.status === "queued") {
+      // Older daemons answer "queued"; current ones born the job running.
+      if (payload.status === "queued" || payload.status === "running") {
         const job = await waitForRun(payload.job_id);
         if (job.status !== "completed") {
           status(reason(job, "It did not run"));
