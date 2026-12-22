@@ -72,6 +72,8 @@ func TestStepsKeepTheOrderThatKeepsTheGatewaySafe(t *testing.T) {
 		{"haproxy/config", "the state dumper and its normalizer exist before the configuration that reads them; state is refreshed before the start",
 			[]string{"server-state | Install the dump script",
 				"server-state | Normalize state before every cold start", "server-state | Enable the refresh timer",
+				"Render HAProxy configuration and locate its path-shield files",
+				"path shield | Install the path normalizer", "path shield | Ensure the empty list files exist",
 				"Copy HAProxy configuration", "server-state | Refresh administrative state without transport overrides",
 				"Ensure HAProxy is enabled and running after configuration"}},
 		{"start", "the panel counts as started when Docker reports it healthy",

@@ -387,7 +387,9 @@ var (
 		"lua-load": true, "lua-load-per-thread": true, "server-state-file": true, "server-state-base": true}
 	policyCompatBlocks = map[string]string{".if version_atleast(3.1)": "tune.lua.bool-sample-conversion normal",
 		".if version_atleast(2.8)":    "tune.stick-counters 4",
-		".if !feature(OPENSSL_AWSLC)": "tune.ssl.default-dh-param 2048"}
+		".if !feature(OPENSSL_AWSLC)": "tune.ssl.default-dh-param 2048",
+		".if version_atleast(2.8.0)":  "lua-load-per-thread /etc/haproxy/lua/path-shield.lua",
+		".if !version_atleast(2.8.0)": "lua-load /etc/haproxy/lua/path-shield.lua"}
 	policyRateCompatBlocks = map[string]*regexp.Regexp{
 		".if version_atleast(2.8)":  regexp.MustCompile(`^(http-request track-sc3 src table tbl_rate_\w+ if host_\w+ .+|acl rate_ban_\w+ src_http_req_rate\(tbl_rate_\w+\) gt [0-9]+)$`),
 		".if !version_atleast(2.8)": regexp.MustCompile(`^(http-request (track-sc2 src table tbl_rate_\w+|deny status 429) if host_\w+ .+|acl rate_ban_\w+ src_http_req_rate\(tbl_rate_\w+\) ge [0-9]+)$`),
@@ -563,7 +565,8 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 			}
 			sawStatsSocket = true
 		case token == "lua-load":
-			if len(parts) != 2 || parts[1] != "/etc/haproxy/lua/auth-request.lua" {
+			sharedShield := conditionalOpen && conditionalBody == "lua-load /etc/haproxy/lua/path-shield.lua"
+			if len(parts) != 2 || (parts[1] != "/etc/haproxy/lua/auth-request.lua" && !sharedShield) {
 				return vErr("unapproved HAProxy Lua entry point")
 			}
 		case token == "lua-prepend-path":

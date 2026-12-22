@@ -39,6 +39,19 @@ func TestTLSPathPolicyRequiresAnAbsoluteFileName(t *testing.T) {
 	}
 }
 
+func TestSharedPathShieldRequiresTheCompatibilityBlock(t *testing.T) {
+	const base = "global\n    user haproxy\n    group haproxy\n    chroot /var/lib/haproxy\n"
+	const load = "    lua-load /etc/haproxy/lua/path-shield.lua\n"
+	const oldHAProxy = "    .if !version_atleast(2.8.0)\n"
+	const end = "    .endif\n"
+	if err := ValidateWithOptions([]byte(base+oldHAProxy+load+end), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWithOptions([]byte(base+load), Options{}); err == nil {
+		t.Fatal("accepted a shared path-shield loader outside its compatibility block")
+	}
+}
+
 func TestOperatorConfiguredPublicListsAreAllowedWhileSecretsStayBlocked(t *testing.T) {
 	opts := Options{
 		AllowedListFiles: []string{

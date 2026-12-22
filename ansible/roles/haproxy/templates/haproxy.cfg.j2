@@ -165,7 +165,14 @@ global
     lua-load /etc/haproxy/lua/auth-request.lua
 {% endif %}
 {% if guardd_shield | default(true) %}
+    # HAProxy 2.6 needs both scripts in the same Lua state when the shield
+    # converter runs before auth-intercept in the same request.
+    .if version_atleast(2.8.0)
     lua-load-per-thread /etc/haproxy/lua/path-shield.lua
+    .endif
+    .if !version_atleast(2.8.0)
+    lua-load /etc/haproxy/lua/path-shield.lua
+    .endif
 {% endif %}
 
 #################################

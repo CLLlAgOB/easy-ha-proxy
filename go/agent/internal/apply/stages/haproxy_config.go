@@ -53,6 +53,26 @@ func generation(raw [][]byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// The rendered template records the files it expects after resolving the
+// managed or runtime source. Provision those files before validating it.
+func renderedShieldDirectory(config string) (string, error) {
+	var dir string
+	for line := range strings.SplitSeq(config, "\n") {
+		marker, ok := strings.CutPrefix(strings.TrimSpace(line), "# guardd-shield segments=")
+		if !ok {
+			continue
+		}
+		segments, otherLists, _ := strings.Cut(marker, " ")
+		candidate, ok := strings.CutSuffix(segments, "/guardd-shield-segments.lst")
+		if dir != "" || !ok || !proxyargs.ShieldDirectory(candidate) ||
+			otherLists != "paths="+candidate+"/guardd-shield-paths.lst exempt="+candidate+"/guardd-shield-exempt.lst" {
+			return "", fmt.Errorf("guardd_shield_dir must be a clean absolute path under /etc/haproxy shared by the path-shield lists")
+		}
+		dir = candidate
+	}
+	return dir, nil
+}
+
 // truthy is a bare when: condition, as Jinja's {% if %} reads it.
 func truthy(expr string) string { return "{{ true if (" + expr + ") else false }}" }
 
@@ -145,8 +165,6 @@ func haproxyConfig(b *Builder) []engine.Step {
 		StatsGroup:       b.S("{{ haproxy_socket_group | default('hadmin', true) }}"),
 		CertsDir:         b.S("{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}"),
 	}
-	shieldDir := b.S("{{ guardd_shield_dir | default((whitelist_global_file | default('/etc/haproxy/whitelist.ip')) | dirname) }}")
-	shieldEnabled := b.Bool(truthy("guardd_shield | default(true)"))
 	compressionTypes := b.S("{{ haproxy_compression_types | default('text/html') }}")
 	secret := b.S("{{ haproxy_admin_proxy_secret }}")
 	notify := []string{validateHaproxy, applyHaproxy}
@@ -184,9 +202,6 @@ func haproxyConfig(b *Builder) []engine.Step {
 	}
 	cfg := b.Template("haproxy.cfg.j2", "/etc/haproxy/haproxy.cfg", "root", configGroup, "0640", LstripBlocks)
 	steps := []engine.Step{
-		assertStep("Validate the HAProxy path shield directory", func(*engine.Run) bool {
-			return !shieldEnabled || proxyargs.ShieldDirectory(shieldDir)
-		}, "guardd_shield_dir must be a clean absolute path under /etc/haproxy."),
 		assertStep("Validate the HAProxy compression types", func(*engine.Run) bool {
 			return proxyargs.CompressionTypes(compressionTypes)
 		}, "haproxy_compression_types must be a space-separated list of MIME types."),
@@ -309,8 +324,25 @@ func haproxyConfig(b *Builder) []engine.Step {
 		engine.Step{Name: "server-state | Seed an empty state file", When: onState,
 			Build: b.CopyContent("1\n", "{{ haproxy_server_state_file }}", "root", "root", "0644", NoForce)},
 	)
-	shieldOn := func(*engine.Run) bool { return shieldEnabled }
+	var renderedConfig *engine.File
+	var shieldDir string
+	shieldOn := func(*engine.Run) bool { return shieldDir != "" }
 	steps = append(steps,
+		fact("Render HAProxy configuration and locate its path-shield files", nil, func() error {
+			res, err := cfg(nil)
+			if err != nil {
+				return err
+			}
+			renderedConfig = res.(*engine.File)
+			shieldDir, err = renderedShieldDirectory(string(renderedConfig.Content))
+			if err != nil {
+				return err
+			}
+			if err := haproxypolicy.ValidateWithOptions(renderedConfig.Content, policyOpts); err != nil {
+				return fmt.Errorf("HAProxy configuration policy: %w", err)
+			}
+			return nil
+		}),
 		engine.Step{Name: "path shield | Ensure the Lua directory exists", When: shieldOn,
 			Resource: b.Dir("/etc/haproxy/lua", "root", "root", "0755")},
 		engine.Step{Name: "path shield | Install the path normalizer", When: shieldOn, Notify: notify,
@@ -318,18 +350,14 @@ func haproxyConfig(b *Builder) []engine.Step {
 	)
 	for _, list := range []string{"guardd-shield-segments.lst", "guardd-shield-paths.lst", "guardd-shield-exempt.lst"} {
 		steps = append(steps, engine.Step{Name: "path shield | Ensure the empty list files exist", When: shieldOn,
-			Build: b.CopyContent("", filepath.Join(shieldDir, list), "root", "root", "0644", NoForce)})
+			Build: func(*engine.Run) (engine.Resource, error) {
+				return &engine.File{Path: filepath.Join(shieldDir, list), Owner: "root", Group: "root",
+					Mode: 0644, OnlyIfMissing: true}, nil
+			}})
 	}
 	return append(steps,
 		engine.Step{Name: "Copy HAProxy configuration", Notify: notify, Build: func(r *engine.Run) (engine.Resource, error) {
-			res, err := cfg(r)
-			if err != nil {
-				return nil, err
-			}
-			f := res.(*engine.File)
-			if err := haproxypolicy.ValidateWithOptions(f.Content, policyOpts); err != nil {
-				return nil, fmt.Errorf("HAProxy configuration policy: %w", err)
-			}
+			f := renderedConfig
 			if applyRestored && b.Shared != nil {
 				raw := managedRaw
 				if active {
