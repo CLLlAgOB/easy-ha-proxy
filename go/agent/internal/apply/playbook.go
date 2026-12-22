@@ -260,6 +260,14 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx := stages.Context{SourceDir: *source, ConfigDir: *config, CheckMode: *check, Facts: hostFacts, Sys: r.Sys, Extra: extra,
 		SetFacts: setFacts, Handed: map[string]any{}, HostTimezone: facts.Timezone(facts.Exec, ""), Shared: map[string]any{}}
+	var proxyConfig, autheliaReconcile bool
+	for _, e := range run {
+		proxyConfig = proxyConfig || contains(e.parts, "haproxy/config")
+		autheliaReconcile = autheliaReconcile || contains(e.parts, "authelia/reconcile")
+	}
+	if proxyConfig && autheliaReconcile {
+		stages.ScheduleAutheliaReconcile(ctx)
+	}
 
 	// The pre-task that refuses a missing or unsafe proxy secret (tagged always).
 	set, err := vars.Load(vars.Options{SourceDir: *source, ConfigDir: *config, CheckMode: *check, Extra: extra, Facts: hostFacts, HostTimezone: ctx.HostTimezone})
@@ -325,6 +333,11 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "== %s\n", e.label)
 		for _, p := range e.parts {
+			if p == "authelia/reconcile" && stages.AutheliaReconcileNeedsProxy(ctx) {
+				if err := stages.FlushHandlers(ctx, r); err != nil {
+					return fail(err)
+				}
+			}
 			if err := stages.RunPart(ctx, p, e.taskStage, r); err != nil {
 				return fail(err)
 			}

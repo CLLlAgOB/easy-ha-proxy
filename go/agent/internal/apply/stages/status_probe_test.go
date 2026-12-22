@@ -12,7 +12,36 @@ import (
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
+	"gopkg.in/yaml.v3"
 )
+
+func TestAuthRequestChecksumMatchesTheBundledLua(t *testing.T) {
+	root := repoRoot(t)
+	defaults, err := os.ReadFile(filepath.Join(root, "ansible", "roles", "healthcheck", "defaults", "main.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Artifacts []struct {
+			Name     string
+			Checksum string `yaml:"expected_checksum"`
+		} `yaml:"status_check_managed_artifacts"`
+	}
+	if err := yaml.Unmarshal(defaults, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	lua, err := os.ReadFile(filepath.Join(root, "ansible", "roles", "authelia", "files", "lua", "auth-request.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(string(lua), "\r\n", "\n")))
+	for _, artifact := range manifest.Artifacts {
+		if artifact.Name == "haproxy-auth-request-lua" && artifact.Checksum == hex.EncodeToString(sum[:]) {
+			return
+		}
+	}
+	t.Fatalf("the health check must pin the bundled auth-request.lua checksum %x", sum)
+}
 
 // The status check's one-pass probe, against stand-ins for systemctl,
 // dpkg-query, apt-cache, docker and snap.

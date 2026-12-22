@@ -64,3 +64,20 @@ func TestEveryPlaybookEntryHasParts(t *testing.T) {
 		t.Errorf("the status check is the second play's: %+v", last)
 	}
 }
+
+func TestLiveAutheliaReconcileFollowsHAProxyConfig(t *testing.T) {
+	entries, err := readEntries(root(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := map[string]int{}
+	for i, entry := range entries {
+		for _, part := range entry.parts {
+			positions[part] = i
+		}
+	}
+	prepare, proxy, reconcile := positions["authelia/install"], positions["haproxy/config"], positions["authelia/reconcile"]
+	if prepare == 0 || proxy <= prepare || reconcile <= proxy {
+		t.Fatalf("want Authelia preparation, HAProxy configuration, and Authelia reconciliation in order, got %d, %d, %d", prepare, proxy, reconcile)
+	}
+}

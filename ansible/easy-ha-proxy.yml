@@ -213,6 +213,14 @@
         - addsite
         - remove_site
 
+    # On a running gateway, activate the proxy's request wait before
+    # replacing the Authelia containers. Fresh installs start them above.
+    - role: authelia
+      task_stage: reconcile
+      tags:
+        - authelia
+        - aut-install
+
     - role: haproxy-admin
       task_stage: config
       tags: ha-adm-cfg

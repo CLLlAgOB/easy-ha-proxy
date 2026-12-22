@@ -1,11 +1,13 @@
 package stages
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha1"
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"encoding/hex"
 	"fmt"
-	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/authelia"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxy"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 )
 
@@ -26,10 +30,63 @@ import (
 func init() {
 	register(Stage{Name: "authelia", Parts: []Part{
 		{Name: "authelia/install", Role: "authelia", File: "install", Build: autheliaInstall},
+		{Name: "authelia/reconcile", Role: "authelia", File: "reconcile", Build: autheliaReconcile},
 		{Name: "authelia/config", Role: "authelia", File: "config", Build: autheliaConfigEntry},
 		{Name: "authelia/daemons", Role: "authelia", File: "daemons", Build: autheliaDaemonsEntry},
 		{Name: "authelia/update", Role: "authelia", File: "update", Build: autheliaUpdate},
 	}})
+}
+
+const autheliaReconcileKey = "deferred Authelia reconciliation"
+
+type deferredAuthelia struct {
+	live, changed bool
+}
+
+// ScheduleAutheliaReconcile is used when the same play prepares Authelia,
+// applies HAProxy, and can then reconcile the running containers.
+func ScheduleAutheliaReconcile(ctx Context) {
+	ctx.Shared[autheliaReconcileKey] = &deferredAuthelia{}
+}
+
+// AutheliaReconcileNeedsProxy checks whether the proxy must be applied
+// before any Authelia reconciliation, including image-only changes later.
+func AutheliaReconcileNeedsProxy(ctx Context) bool {
+	state, _ := ctx.Shared[autheliaReconcileKey].(*deferredAuthelia)
+	return state != nil && state.live
+}
+
+func autheliaReconcile(b *Builder) []engine.Step {
+	state, _ := b.Shared[autheliaReconcileKey].(*deferredAuthelia)
+	return whenEnabled(b, autheliaStart(b, func(*engine.Run) bool {
+		return state != nil && state.live && state.changed
+	}))
+}
+
+// HAProxy reads this marker inside its chroot. Its expiry releases new
+// requests even if the updater is killed before removing the file.
+func (b *Builder) holdAuthelia() engine.Step {
+	wait, _ := strconv.Atoi(b.S("{{ authelia_start_wait_timeout | int }}"))
+	return fact("Hold new Authelia requests during container replacement", func(r *engine.Run) bool {
+		return r.Mode == engine.Apply
+	}, func() error {
+		config, err := os.ReadFile(b.Sys.Path("/etc/haproxy/haproxy.cfg"))
+		if os.IsNotExist(err) || (err == nil && !bytes.Contains(config, []byte("http-request lua.wait-for-authelia "))) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		path := b.Sys.Path("/var/lib/haproxy/authelia-restarting")
+		// In addition to the application's startup timeout, allow for
+		// dependency health checks and the legacy mail spool migration.
+		expires := strconv.FormatInt(time.Now().Add(time.Duration(wait)*time.Second+3*time.Minute).Unix(), 10)
+		if err := hostfile.WriteAtomic(path, []byte(expires+"\n"), 0644); err != nil {
+			return err
+		}
+		b.autheliaHold = func() error { return os.Remove(path) }
+		return nil
+	})
 }
 
 // rescueNote is a block with a rescue that cleans up (cleanup may be nil)
@@ -315,6 +372,7 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 	const path = "/opt/authelia/configuration.yml"
 	template := b.Template("configuration.yml.j2", path, "authelia", "authelia", "0640")
 	useRuntimeRules := b.Bool("{{ authelia_plan_use_runtime_rules | default(false) | bool }}")
+	deferred, _ := b.Shared[autheliaReconcileKey].(*deferredAuthelia)
 	steps := []engine.Step{
 		autheliaMailNotifyState(b),
 		{Name: "Deploy Authelia configuration", Register: "authelia_cfg_t",
@@ -372,8 +430,24 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 			return nil, nil
 		}},
 	}
+	if entry == "install" && deferred != nil {
+		steps = append(steps, fact("Choose when to reconcile the Authelia containers", nil, func() error {
+			// The package's bootstrap configuration does not expose the
+			// site's HTTPS frontend. A fresh install still starts Authelia
+			// before certificate renewal and delivery to the local relay.
+			raw, err := os.ReadFile(b.Sys.Path("/etc/haproxy/haproxy.cfg"))
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			deferred.live = bytes.Contains(raw, []byte("\nfrontend fe_https\n"))
+			deferred.changed = changed || force
+			return nil
+		}))
+	}
 	restart := func(r *engine.Run) bool { return entry == "config" && (changed || force) }
-	start := func(r *engine.Run) bool { return entry == "install" && (changed || force) }
+	start := func(r *engine.Run) bool {
+		return entry == "install" && (changed || force) && (deferred == nil || !deferred.live)
+	}
 	steps = append(steps, autheliaStart(b, restart)...)
 	return append(steps, autheliaStart(b, start)...)
 }
@@ -390,7 +464,6 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 	env := []string{"COMPOSE_PROGRESS=plain", "DOCKER_CLI_HINTS=false"}
 	redis := b.Bool("{{ authelia_session_redis_enabled | default(true) | bool }}")
 	relayUsed := b.Bool("{{ mail_notify_enabled | default(false) | bool or mail_relay_server | default(false) | bool }}")
-	wait, _ := strconv.Atoi(b.S("{{ authelia_start_wait_timeout | int }}"))
 
 	validate := []string{"docker", "run", "--rm"}
 	if offline {
@@ -414,6 +487,7 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 		{Name: "Validate Authelia configuration.yml via CLI in container", Resource: &engine.Command{Argv: validate}},
 		{Name: "Pull Authelia stack images", Tags: restoreNet,
 			Resource: &engine.Command{Argv: []string{"docker", "compose", "pull"}, Dir: root, Env: env, Retries: 3, Delay: 20 * time.Second}},
+		b.holdAuthelia(),
 	}
 	steps = append(steps, autheliaSpool(b)...)
 	steps = append(steps, autheliaDBBackup(b)...)
@@ -457,13 +531,7 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 				"docker compose ps:\n%s\ntimedatectl status:\n%s\nsanitized docker logs (credential-related lines omitted):\n%s",
 				state.code, trimmed(state.out), ps.out, times, shown)
 		}},
-		{Name: "Wait for Authelia to listen on port 9091", Resource: &engine.Func{Desc: "wait for 127.0.0.1:9091",
-			CheckFn: func(*engine.System) (engine.Change, error) {
-				return engine.Change{Summary: "runs on apply", Run: true}, nil
-			},
-			ApplyFn: func(*engine.System) error {
-				return waitPort("127.0.0.1:9091", 3*time.Second, time.Duration(wait)*time.Second)
-			}}},
+		b.waitAuthelia("Wait for Authelia to listen on port 9091"),
 	}...)
 	for i := range steps {
 		steps[i].When = andWhen(cond, steps[i].When)
@@ -471,22 +539,60 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 	return steps
 }
 
-// waitPort is wait_for host/port: after delay, until a connection is
-// accepted or the timeout passes.
-func waitPort(addr string, delay, timeout time.Duration) error {
-	time.Sleep(delay)
-	deadline := time.Now().Add(timeout)
-	for {
-		conn, err := net.DialTimeout("tcp", addr, time.Second)
+func (b *Builder) waitAuthelia(name string) engine.Step {
+	wait, _ := strconv.Atoi(b.S("{{ authelia_start_wait_timeout | int }}"))
+	socket := b.S("{{ haproxy_socket | default('/run/haproxy/admin.sock', true) }}")
+	return engine.Step{Name: name, Resource: &engine.Func{Desc: "wait for Authelia HTTP health",
+		CheckFn: func(*engine.System) (engine.Change, error) {
+			return engine.Change{Summary: "runs on apply", Run: true}, nil
+		},
+		ApplyFn: func(sys *engine.System) error {
+			var proxy *haproxy.Client
+			if b.autheliaHold != nil {
+				proxy = haproxy.NewClient(sys.Path(socket))
+				proxy.Timeout = time.Second
+			}
+			return waitAuthelia(time.Duration(wait)*time.Second, proxy)
+		}}}
+}
+
+// Docker can accept TCP before the new process is ready. HAProxy must also
+// finish its health checks before the installer releases new requests.
+func waitAuthelia(timeout time.Duration, proxy *haproxy.Client) error {
+	const target = "http://127.0.0.1:9091/api/health"
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for ctx.Err() == nil {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		response, err := client.Do(request)
 		if err == nil {
-			conn.Close()
-			return nil
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				if proxy == nil {
+					return nil
+				}
+				rows, err := proxy.ShowStat(ctx)
+				if err == nil {
+					for _, row := range rows {
+						if row["pxname"] == "authelia_backend" && row["svname"] == "authelia" &&
+							(row["status"] == "UP" || strings.HasPrefix(row["status"], "UP ")) {
+							return nil
+						}
+					}
+				}
+			}
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("Timeout when waiting for %s", addr)
-		}
-		time.Sleep(time.Second)
+		time.Sleep(250 * time.Millisecond)
 	}
+	if proxy == nil {
+		return fmt.Errorf("timed out waiting for healthy Authelia at %s", target)
+	}
+	return fmt.Errorf("timed out waiting for healthy Authelia at %s and its HAProxy backend", target)
 }
 
 // autheliaDaemon is configd.yml, bansd.yml and usersd.yml's shape: the unit,
@@ -650,7 +756,6 @@ func autheliaUpdate(b *Builder) []engine.Step {
 	env := []string{"COMPOSE_PROGRESS=plain", "DOCKER_CLI_HINTS=false"}
 	redis := b.Bool("{{ authelia_session_redis_enabled | default(true) | bool }}")
 	relayUsed := b.Bool("{{ mail_notify_enabled | default(false) | bool or mail_relay_server | default(false) | bool }}")
-	wait, _ := strconv.Atoi(b.S("{{ authelia_start_wait_timeout | int }}"))
 	trustSrc := filepath.Join(b.RoleDir, "files", "mail_relay.d", "10-trust.sh")
 	steps := []engine.Step{
 		{Name: "Ensure Docker daemon is running", Resource: Unit("docker", engine.Bool(true), "started")},
@@ -672,6 +777,7 @@ func autheliaUpdate(b *Builder) []engine.Step {
 		{Name: "Render the current Authelia Compose definition before migration",
 			Build: b.Template("docker-compose.yml.j2", root+"/docker-compose.yml", "root", "docker", "0640")},
 		{Name: "Pull Authelia stack images", Resource: &engine.Command{Argv: []string{"docker", "compose", "pull"}, Dir: root, Env: env}},
+		b.holdAuthelia(),
 	}
 	steps = append(steps, autheliaSpool(b)...)
 	steps = append(steps, autheliaDBBackup(b)...)
@@ -687,13 +793,6 @@ func autheliaUpdate(b *Builder) []engine.Step {
 		},
 		msg: "Docker Compose could not reconcile the updated Authelia stack. A best-effort Authelia restart was attempted after spool migration."}})
 	steps = append(steps, autheliaRelayFlush()...)
-	steps = append(steps, engine.Step{Name: "Wait for Authelia after image update", When: func(r *engine.Run) bool { return r.Mode == engine.Apply },
-		Resource: &engine.Func{Desc: "wait for 127.0.0.1:9091",
-			CheckFn: func(*engine.System) (engine.Change, error) {
-				return engine.Change{Summary: "runs on apply", Run: true}, nil
-			},
-			ApplyFn: func(*engine.System) error {
-				return waitPort("127.0.0.1:9091", 3*time.Second, time.Duration(wait)*time.Second)
-			}}})
+	steps = append(steps, b.waitAuthelia("Wait for Authelia after image update"))
 	return whenEnabled(b, steps)
 }

@@ -24,11 +24,43 @@
 
 local http = require("haproxy-lua-http")
 
+-- The installer writes this short-lived marker inside HAProxy's chroot
+-- before stopping containers. Sleep cooperatively before contacting
+-- Authelia, so login requests are sent only once, after it is ready.
+local function authelia_restart_deadline()
+	local marker = io.open("/authelia-restarting", "r")
+	if not marker then
+		return nil
+	end
+	local deadline = tonumber(marker:read("*l"))
+	marker:close()
+	return deadline
+end
+
+local function wait_for_authelia(txn)
+	local deadline = authelia_restart_deadline()
+	if not deadline or deadline <= os.time() then
+		return
+	end
+	while os.time() < deadline do
+		core.msleep(250)
+		if not authelia_restart_deadline() and (txn.f:nbsrv("authelia_backend") or 0) > 0 then
+			return
+		end
+	end
+	txn:done({ status = 503 })
+end
+
+core.register_action("wait-for-authelia", { "http-req" }, wait_for_authelia, 0)
+
 core.register_action("auth-request", { "http-req" }, function(txn, be, path)
 	auth_request(txn, be, path, "HEAD", ".*", "-", "-")
 end, 2)
 
 core.register_action("auth-intercept", { "http-req" }, function(txn, be, path, method, hdr_req, hdr_succeed, hdr_fail)
+	if be == "authelia_backend" then
+		wait_for_authelia(txn)
+	end
 	hdr_req = globToLuaPattern(hdr_req)
 	hdr_succeed = globToLuaPattern(hdr_succeed)
 	hdr_fail = globToLuaPattern(hdr_fail)

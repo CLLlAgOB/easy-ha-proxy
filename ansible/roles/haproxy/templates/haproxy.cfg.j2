@@ -1172,6 +1172,12 @@ frontend fe_https
     http-response set-header X-Request-ID %[unique-id]
 {% endif %}
 
+{% if aut_domain is defined and authelia_enabled %}
+{% for _pacl in portal_acls %}
+    http-request lua.wait-for-authelia if {{ _pacl }} !path_access_granted
+{% endfor %}
+{% endif %}
+
     # ---- Routing ----
 {% for site in sites %}
 {% set s = sd | combine(site, recursive=True) %}
@@ -1392,6 +1398,7 @@ backend be_tls_mtls_{{ loop.index }}
 {% if authelia_enabled %}
 backend authelia_backend
     mode http
+    option http-server-close
     server authelia 127.0.0.1:9091 check
 {% endif %}
 

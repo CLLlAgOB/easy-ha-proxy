@@ -4,6 +4,7 @@
 package stages
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,6 +165,9 @@ func runPart(ctx Context, part Part, taskStage string, run *engine.Run) error {
 		return fmt.Errorf("%s/%s: %w", part.Role, part.Name, b.err)
 	}
 	err = run.Do(part.Role+"/"+part.Name, steps)
+	if b.autheliaHold != nil {
+		err = errors.Join(err, b.autheliaHold())
+	}
 	for _, name := range part.Facts {
 		if v, ok := set.Fact(name); ok {
 			if ctx.Handed != nil {
@@ -180,11 +184,12 @@ func runPart(ctx Context, part Part, taskStage string, run *engine.Run) error {
 // Builder gives a part's steps their values; the first error is kept and
 // fails the part before any step runs.
 type Builder struct {
-	Set     *vars.Set
-	Sys     *engine.System
-	RoleDir string
-	Shared  map[string]any
-	err     error
+	Set          *vars.Set
+	Sys          *engine.System
+	RoleDir      string
+	Shared       map[string]any
+	err          error
+	autheliaHold func() error
 }
 
 func (b *Builder) fail(err error) {
