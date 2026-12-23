@@ -153,8 +153,8 @@ func TestTheWholeHistoryIsSearchedForSecrets(t *testing.T) {
 	// review. Each is file:rule:line with no commit, so it holds in every
 	// commit -- which is why a fixture that moved keeps its old line too.
 	publicChecksums := map[string]bool{
-		"ansible/roles/haproxy/defaults/main.yml:generic-api-key:12":   false,
-		"go/agent/internal/apply/stages/docker.go:generic-api-key:29":  false,
+		"ansible/roles/haproxy/defaults/main.yml:generic-api-key:12":  false,
+		"go/agent/internal/apply/stages/docker.go:generic-api-key:29": false,
 	}
 	if len(acknowledged) != 8 {
 		t.Fatalf("%d acknowledged lines, want 8", len(acknowledged))

@@ -198,3 +198,64 @@ func TestWaitAutheliaSurvivesTransientProxySocketRestart(t *testing.T) {
 		t.Fatal("waitAutheliaAt returned before the proxy reported UP")
 	}
 }
+
+func TestHoldAutheliaReplacesMarkerWithoutUnlinking(t *testing.T) {
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "etc", "haproxy")
+	markerDir := filepath.Join(root, "var", "lib", "haproxy")
+	for _, dir := range []string{cfgDir, markerDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "haproxy.cfg"), []byte("http-request lua.wait-for-authelia \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sys := &engine.System{Root: root}
+	b := &Builder{
+		Set: mustSetWith(t, repoRoot(t), parts["authelia/install"], nil),
+		Sys: sys,
+	}
+	t.Cleanup(func() {
+		if b.autheliaHold != nil {
+			_ = b.autheliaHold()
+		}
+	})
+	if err := engine.NewRun(engine.Apply, sys, nil).Do("hold-1", []engine.Step{b.holdAuthelia()}); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(markerDir, "authelia-restarting")
+	stopReader := make(chan struct{})
+	readerDone := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stopReader:
+				readerDone <- nil
+				return
+			default:
+				if _, err := os.ReadFile(marker); err != nil {
+					readerDone <- err
+					return
+				}
+			}
+		}
+	}()
+	for i := 0; i < 15; i++ {
+		if err := engine.NewRun(engine.Apply, sys, nil).Do("hold-replace", []engine.Step{b.holdAuthelia()}); err != nil {
+			close(stopReader)
+			t.Fatal(err)
+		}
+	}
+	close(stopReader)
+	if err := <-readerDone; err != nil {
+		t.Fatalf("marker disappeared while replacing an active hold: %v", err)
+	}
+	if err := b.autheliaHold(); err != nil {
+		t.Fatal(err)
+	}
+	b.autheliaHold = nil
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker was not removed on release: %v", err)
+	}
+}

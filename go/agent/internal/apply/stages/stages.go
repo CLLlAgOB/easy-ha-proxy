@@ -184,12 +184,13 @@ func runPart(ctx Context, part Part, taskStage string, run *engine.Run) error {
 // Builder gives a part's steps their values; the first error is kept and
 // fails the part before any step runs.
 type Builder struct {
-	Set          *vars.Set
-	Sys          *engine.System
-	RoleDir      string
-	Shared       map[string]any
-	err          error
-	autheliaHold func() error
+	Set              *vars.Set
+	Sys              *engine.System
+	RoleDir          string
+	Shared           map[string]any
+	err              error
+	autheliaHold     func() error
+	autheliaHoldStop func()
 }
 
 func (b *Builder) fail(err error) {

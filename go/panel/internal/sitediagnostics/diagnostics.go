@@ -172,7 +172,7 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 	host = strings.Trim(host, "[]")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	ip, literalErr := netip.ParseAddr(host)
+	_, literalErr := netip.ParseAddr(host)
 	candidates := []string{host}
 	if literalErr != nil {
 		lookup := service.LookupHost
@@ -193,7 +193,7 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 	var conn net.Conn
 	var err error
 	for _, candidate := range candidates {
-		ip, _ = netip.ParseAddr(candidate)
+		ip, _ := netip.ParseAddr(candidate)
 		if !probeAddressAllowed(ip) {
 			continue
 		}

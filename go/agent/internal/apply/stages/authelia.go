@@ -85,16 +85,26 @@ func (b *Builder) holdAuthelia() engine.Step {
 		// In addition to the application's startup timeout, allow for
 		// dependency health checks and the legacy mail spool migration.
 		ttl := time.Duration(wait)*time.Second + 3*time.Minute
-		if b.autheliaHold != nil {
-			prev := b.autheliaHold
-			b.autheliaHold = nil
+		prev, prevStop := b.autheliaHold, b.autheliaHoldStop
+		b.autheliaHold, b.autheliaHoldStop = nil, nil
+		if prevStop != nil {
+			// Stop the previous refresh goroutine without unlinking the marker yet,
+			// so WriteAtomic replaces it in place with no ENOENT window for HAProxy Lua.
+			prevStop()
+		} else if prev != nil {
 			_ = prev()
+			prev = nil
 		}
 		if err := writeAutheliaHoldMarker(path, ttl); err != nil {
+			if prev != nil {
+				_ = prev()
+			}
 			return err
 		}
 		stop := refreshAutheliaHold(path, ttl)
+		b.autheliaHoldStop = stop
 		b.autheliaHold = func() error {
+			b.autheliaHoldStop = nil
 			stop()
 			err := os.Remove(path)
 			if os.IsNotExist(err) {

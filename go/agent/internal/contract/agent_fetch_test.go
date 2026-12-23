@@ -340,7 +340,9 @@ func TestAgentDownloadRetriesTLSConnectErrors(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.release, name+".sha256"), []byte(hex.EncodeToString(sum[:])+"  "+name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	countFile := filepath.Join(f.root, "artifact-calls")
+	sidecarCalls := filepath.Join(f.root, "sidecar-calls")
+	artifactCalls := filepath.Join(f.root, "artifact-calls")
+	f.env = []string{"SIDECAR_CALLS=" + sidecarCalls, "ARTIFACT_CALLS=" + artifactCalls}
 	flakyCurl := `#!/bin/sh
 echo "$@" >> "$CALLS"
 out="" url=""
@@ -353,17 +355,14 @@ while [ "$#" -gt 0 ]; do
 done
 file="$RELEASE/${url##*/}"
 [ -f "$file" ] || exit 22
+counter="$ARTIFACT_CALLS"
 case "$url" in
-  *.sha256)
-    cp "$file" "$out"
-    printf '200'
-    exit 0
-    ;;
+  *.sha256) counter="$SIDECAR_CALLS" ;;
 esac
 n=0
-[ -f "` + countFile + `" ] && n=$(cat "` + countFile + `")
+[ -f "$counter" ] && n=$(cat "$counter")
 n=$((n + 1))
-echo "$n" > "` + countFile + `"
+echo "$n" > "$counter"
 if [ "$n" -eq 1 ]; then
   printf '000'
   exit 35
@@ -381,12 +380,81 @@ printf '200'
 	if binary, err := os.ReadFile(f.destination); err != nil || !bytes.Equal(binary, fetchAgent) {
 		t.Fatalf("verified agent was not installed: %d bytes, %v", len(binary), err)
 	}
+	if raw, err := os.ReadFile(sidecarCalls); err != nil || strings.TrimSpace(string(raw)) != "2" {
+		t.Fatalf("sidecar attempts = %q, %v; want 2", raw, err)
+	}
+	if raw, err := os.ReadFile(artifactCalls); err != nil || strings.TrimSpace(string(raw)) != "2" {
+		t.Fatalf("artifact attempts = %q, %v; want 2", raw, err)
+	}
 	mustContain(t, result.stderr, "curl 35", "retry stderr")
 	mustContain(t, result.stdout, "Retrying the host agent download…", "retry progress")
 	digestFile := filepath.Join(filepath.Dir(f.destination), ".agent-download", "sha256")
 	if _, err := os.Lstat(digestFile); !os.IsNotExist(err) {
 		t.Fatalf("stale sha256 file was not removed after success: %v", err)
 	}
+}
+
+func TestAgentDownloadStallAndCachedPartialCleanup(t *testing.T) {
+	t.Run("stalled empty partial", func(t *testing.T) {
+		f := newFetchFixture(t)
+		f.publish(fetchAgent, "")
+		stalledCurl := `#!/bin/sh
+echo "$@" >> "$CALLS"
+out="" url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) case "$1" in --proto|--proto-redir|--retry|--connect-timeout|--max-time|--max-filesize|--speed-limit|--speed-time|--write-out|--continue-at) shift ;; esac; shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+file="$RELEASE/${url##*/}"
+[ -f "$file" ] || exit 22
+case "$url" in
+  *.sha256) cp "$file" "$out"; printf '200'; exit 0 ;;
+esac
+printf '000'
+exit 35
+`
+		if err := os.WriteFile(filepath.Join(f.bin, "curl"), []byte(stalledCurl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		result := f.fetch()
+		if result.code != 1 {
+			t.Fatalf("rc %d, want 1", result.code)
+		}
+		mustContain(t, result.stderr, "Retry the update to try again.", "stalled empty partial message")
+		if strings.Contains(result.stderr, "resume from saved bytes") {
+			t.Fatalf("empty partial claimed saved bytes: %s", result.stderr)
+		}
+	})
+
+	t.Run("complete cached partial", func(t *testing.T) {
+		f := newFetchFixture(t)
+		f.publish(fetchAgent, "")
+		sum := sha256.Sum256(fetchAgent)
+		expected := hex.EncodeToString(sum[:])
+		cacheDir := filepath.Join(filepath.Dir(f.destination), ".agent-download")
+		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, "sha256"), []byte(expected+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, "partial"), fetchAgent, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result := f.fetch()
+		if result.code != 0 {
+			t.Fatalf("rc %d: %s", result.code, result.stderr)
+		}
+		if calls := f.curlCalls(); len(calls) != 1 || !strings.HasSuffix(calls[0], ".sha256") {
+			t.Fatalf("expected only sidecar fetch when cached partial is complete, got %v", calls)
+		}
+		if _, err := os.Lstat(filepath.Join(cacheDir, "sha256")); !os.IsNotExist(err) {
+			t.Fatalf("cached partial path left stale sha256 marker: %v", err)
+		}
+	})
 }
 
 func TestAgentFetchUsesConfiguredHTTPSBundleChecksum(t *testing.T) {

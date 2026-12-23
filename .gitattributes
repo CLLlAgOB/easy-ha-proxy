@@ -6,4 +6,5 @@ installer/easy-ha-proxy text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.j2 text eol=lf
+*.lua text eol=lf
 Dockerfile text eol=lf

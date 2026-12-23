@@ -183,6 +183,30 @@ easy_ha_proxy_agent_download_progress() {
   fi
 }
 
+# Retry transient network and TLS handshake drops on the small SHA-256 sidecar
+# too, while still failing immediately on permanent answers such as HTTP 404
+# when release assets are not published yet.
+easy_ha_proxy_fetch_agent_checksum() {
+  local url="$1" output="$2" attempt code status
+  for ((attempt = 1; attempt <= 3; attempt++)); do
+    if (( attempt > 1 )); then
+      easy_ha_proxy_agent_download_progress 'Retrying the host agent download…'
+      sleep 1
+    fi
+    code=0
+    status="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 20 \
+      --max-filesize 4096 -o "${output}" --write-out '%{http_code}' -- "${url}")" || code=$?
+    if [[ "${code}" == 0 ]]; then
+      return 0
+    fi
+    case "${code}:${status}" in
+      5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 35:* | 52:* | 55:* | 56:* | 92:* | 22:408 | 22:429 | 22:5??) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 # Use a separate curl process for each attempt. Curl's own --retry can
 # truncate bytes from a failed attempt back to its original offset.
 # Keep one partial per bootstrap directory, tied to the expected digest.
@@ -331,8 +355,7 @@ easy_ha_proxy_fetch_agent() (
   base="${easy_ha_proxy_agent_release_url%/}"
   name="easy-ha-proxy-agent-${revision}-linux-${arch}"
   easy_ha_proxy_agent_download_progress 'Downloading the host agent…'
-  if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 20 \
-    --max-filesize 4096 --retry 1 -o "${work}/agent.sha256" -- "${base}/${name}.sha256"; then
+  if ! easy_ha_proxy_fetch_agent_checksum "${base}/${name}.sha256" "${work}/agent.sha256"; then
     echo "easy-ha-proxy: could not fetch the published SHA-256 for the host agent built from ${revision:0:12}." >&2
     echo 'If this revision was just pushed, wait for the CI release assets before retrying.' >&2
     return 1
