@@ -19,6 +19,7 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 pub const SCHEMA_VERSION: i64 = 3;
 pub const MAX_PATH_LENGTH: usize = 200;
@@ -1562,6 +1563,20 @@ impl SecurityDatabase {
 
     // -- reporting --------------------------------------------------------------
 
+    fn open_reader(&self) -> DbResult<Connection> {
+        let reader = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(e)?;
+        reader.busy_timeout(Duration::from_secs(5)).map_err(e)?;
+        // One read transaction for the whole report: autocommit reads
+        // could otherwise see different WAL snapshots mid-report. The
+        // connection is read-only; dropping it rolls the transaction back.
+        reader.execute_batch("BEGIN DEFERRED;").map_err(e)?;
+        Ok(reader)
+    }
+
     pub fn quality(&self, since: i64, now: i64) -> DbResult<Value> {
         // The report walks many bans. Keep the ingestion writer available
         // throughout these reads. In-memory test databases have one connection.
@@ -1571,15 +1586,7 @@ impl SecurityDatabase {
             memory = self.lock();
             &*memory
         } else {
-            reader = Connection::open_with_flags(
-                &self.path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .map_err(e)?;
-            // One read transaction for the whole report: autocommit reads
-            // could otherwise see different WAL snapshots mid-report. The
-            // connection is read-only; dropping it rolls the transaction back.
-            reader.execute_batch("BEGIN DEFERRED;").map_err(e)?;
+            reader = self.open_reader()?;
             &reader
         };
         let bans = Self::read_rows(
@@ -2277,5 +2284,19 @@ mod tests {
             db.ip_facts(&other).as_object().unwrap().is_empty(),
             "unsigned address should be trimmed"
         );
+    }
+
+    #[test]
+    fn quality_reader_sets_busy_timeout_and_read_transaction() {
+        let db = temp_db("quality-reader");
+        let reader = db.open_reader().expect("open_reader");
+        let timeout: i64 = reader
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .expect("pragma busy_timeout");
+        assert_eq!(timeout, 5000);
+        assert!(!reader.is_autocommit(), "read transaction must be active");
+        drop(reader);
+        let report = db.quality(0, 1000).expect("quality");
+        assert!(report.is_object());
     }
 }

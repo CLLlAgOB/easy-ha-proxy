@@ -140,7 +140,8 @@ func (a *AptInstall) Apply(sys *System, _ Change) error {
 			}
 			env = append(env, policyEnv)
 		case errors.Is(err, os.ErrExist):
-			raw, rerr := hostfile.ReadRegular(policy, int64(len(script)))
+			const maxPolicyInspectBytes = 4096
+			raw, rerr := hostfile.ReadRegular(policy, maxPolicyInspectBytes)
 			if rerr != nil {
 				return fmt.Errorf("policy-rc.d already exists and cannot be inspected: %w", rerr)
 			}

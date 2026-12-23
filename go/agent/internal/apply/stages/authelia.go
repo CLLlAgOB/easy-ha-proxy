@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -85,7 +86,9 @@ func (b *Builder) holdAuthelia() engine.Step {
 		// dependency health checks and the legacy mail spool migration.
 		ttl := time.Duration(wait)*time.Second + 3*time.Minute
 		if b.autheliaHold != nil {
-			_ = b.autheliaHold()
+			prev := b.autheliaHold
+			b.autheliaHold = nil
+			_ = prev()
 		}
 		if err := writeAutheliaHoldMarker(path, ttl); err != nil {
 			return err
@@ -135,9 +138,12 @@ func refreshAutheliaHold(path string, ttl time.Duration) func() {
 			}
 		}
 	}()
+	var once sync.Once
 	return func() {
-		close(stop)
-		<-done
+		once.Do(func() {
+			close(stop)
+			<-done
+		})
 	}
 }
 
@@ -617,10 +623,15 @@ func waitAuthelia(timeout time.Duration, proxy *haproxy.Client) error {
 }
 
 func waitAutheliaAt(target string, timeout time.Duration, proxy *haproxy.Client) error {
+	// Require several consecutive missing/refused socket polls before assuming
+	// HAProxy is stopped, so a brief reload/restart socket rebind cannot drop
+	// the hold marker before authelia_backend reports UP.
+	const proxyDownConsecutive = 5
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	downPolls := 0
 	for ctx.Err() == nil {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
@@ -636,9 +647,15 @@ func waitAutheliaAt(target string, timeout time.Duration, proxy *haproxy.Client)
 				rows, err := proxy.ShowStat(ctx)
 				if err != nil {
 					if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-						return nil
+						downPolls++
+						if downPolls >= proxyDownConsecutive {
+							return nil
+						}
+					} else {
+						downPolls = 0
 					}
 				} else {
+					downPolls = 0
 					for _, row := range rows {
 						if row["pxname"] == "authelia_backend" && row["svname"] == "authelia" &&
 							(row["status"] == "UP" || strings.HasPrefix(row["status"], "UP ")) {
@@ -646,7 +663,11 @@ func waitAutheliaAt(target string, timeout time.Duration, proxy *haproxy.Client)
 						}
 					}
 				}
+			} else {
+				downPolls = 0
 			}
+		} else {
+			downPolls = 0
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

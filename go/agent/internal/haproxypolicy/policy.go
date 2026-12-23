@@ -570,9 +570,12 @@ func ValidateWithOptions(raw []byte, opts Options) error {
 				return vErr("unapproved HAProxy Lua entry point")
 			}
 		case token == "lua-load-per-thread":
-			// Like the lua-load shield, the per-thread entry point is only
-			// approved inside its version compatibility block.
-			if !conditionalOpen || conditionalBody != "lua-load-per-thread /etc/haproxy/lua/path-shield.lua" {
+			// Pre-alpha.16 configs load the per-thread shield outside a
+			// compatibility block and must stay accepted so guarded rollbacks
+			// of an existing haproxy.cfg still pass policy; inside a
+			// conditional block the body check above still pins it to
+			// version_atleast(2.8.0).
+			if len(parts) != 2 || parts[1] != "/etc/haproxy/lua/path-shield.lua" {
 				return vErr("unapproved HAProxy Lua entry point")
 			}
 		case token == "lua-prepend-path":

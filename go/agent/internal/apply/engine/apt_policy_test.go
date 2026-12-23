@@ -28,20 +28,30 @@ func TestAptInstallReplacesLegacyPolicyRcD(t *testing.T) {
 // An administrator's own policy-rc.d is neither replaced nor silently
 // ignored: the install refuses rather than run without suppression.
 func TestAptInstallRefusesForeignPolicyRcD(t *testing.T) {
-	f := newFake(t)
-	f.write(t, "/usr/sbin/policy-rc.d", "#!/bin/sh\n# kept by the administrator\nexit 0\n", 0o755)
-	apt := &AptInstall{Names: []string{"socat"}, PolicyRcD: 101}
-	c := check(t, f.System, apt)
-	err := apt.Apply(f.System, c)
-	if err == nil || !strings.Contains(err.Error(), "unexpected content") {
-		t.Fatalf("a foreign policy-rc.d must fail closed: %v", err)
-	}
-	if _, err := os.Lstat(f.Path("/usr/sbin/policy-rc.d")); err != nil {
-		t.Fatalf("the foreign file must stay untouched: %v", err)
-	}
-	for _, call := range f.calls {
-		if strings.Contains(call, "apt-get install") {
-			t.Fatalf("packages were installed despite the foreign file: %v", f.calls)
-		}
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"short", "#!/bin/sh\n# kept by the administrator\nexit 0\n"},
+		{"long", "#!/bin/sh\n# " + strings.Repeat("custom administrator policy ", 5) + "\nexit 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			f.write(t, "/usr/sbin/policy-rc.d", tc.content, 0o755)
+			apt := &AptInstall{Names: []string{"socat"}, PolicyRcD: 101}
+			c := check(t, f.System, apt)
+			err := apt.Apply(f.System, c)
+			if err == nil || !strings.Contains(err.Error(), "unexpected content") {
+				t.Fatalf("a foreign policy-rc.d must fail closed with unexpected content: %v", err)
+			}
+			if _, err := os.Lstat(f.Path("/usr/sbin/policy-rc.d")); err != nil {
+				t.Fatalf("the foreign file must stay untouched: %v", err)
+			}
+			for _, call := range f.calls {
+				if strings.Contains(call, "apt-get install") {
+					t.Fatalf("packages were installed despite the foreign file: %v", f.calls)
+				}
+			}
+		})
 	}
 }

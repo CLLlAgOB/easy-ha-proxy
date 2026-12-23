@@ -55,8 +55,20 @@ func TestSharedPathShieldRequiresTheCompatibilityBlock(t *testing.T) {
 	if err := ValidateWithOptions([]byte(base+newHAProxy+perThread+end), Options{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateWithOptions([]byte(base+perThread), Options{}); err == nil {
-		t.Fatal("accepted a per-thread path-shield loader outside its compatibility block")
+	// Pre-alpha.16 configs load the per-thread shield standalone; guarded
+	// rollbacks must still accept them.
+	if err := ValidateWithOptions([]byte(base+perThread), Options{}); err != nil {
+		t.Fatalf("rejected standalone pre-alpha.16 per-thread path-shield loader: %v", err)
+	}
+	if err := ValidateWithOptions([]byte(base+oldHAProxy+perThread+end), Options{}); err == nil {
+		t.Fatal("accepted per-thread path-shield loader inside old-HAProxy compatibility block")
+	}
+	const evilPerThread = "    lua-load-per-thread /tmp/evil.lua\n"
+	if err := ValidateWithOptions([]byte(base+evilPerThread), Options{}); err == nil {
+		t.Fatal("accepted unapproved standalone lua-load-per-thread entry point")
+	}
+	if err := ValidateWithOptions([]byte(base+newHAProxy+evilPerThread+end), Options{}); err == nil {
+		t.Fatal("accepted unapproved lua-load-per-thread entry point inside compatibility block")
 	}
 }
 
