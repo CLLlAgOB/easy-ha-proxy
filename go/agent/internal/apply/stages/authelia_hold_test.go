@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -148,45 +149,45 @@ func TestHoldAutheliaClearsPreviousCleanupOnWriteError(t *testing.T) {
 }
 
 func TestWaitAutheliaSurvivesTransientProxySocketRestart(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "stats.sock")
+	var polls atomic.Int32
+	var startProxy sync.Once
+	var upSent atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Poll 1 sees ENOENT (socket absent); on poll 2 start the listener
+		// synchronously before answering so the test never races the scheduler.
+		if polls.Add(1) == 2 {
+			startProxy.Do(func() {
+				ln, err := net.Listen("unix", sock)
+				if err != nil {
+					t.Errorf("listen %s: %v", sock, err)
+					return
+				}
+				t.Cleanup(func() { _ = ln.Close() })
+				go func() {
+					var connCount atomic.Int32
+					for {
+						conn, err := ln.Accept()
+						if err != nil {
+							return
+						}
+						buf := make([]byte, 256)
+						_, _ = conn.Read(buf)
+						n := connCount.Add(1)
+						status := "DOWN"
+						if n >= 2 {
+							status = "UP"
+							upSent.Store(true)
+						}
+						_, _ = conn.Write([]byte("# pxname,svname,status\nauthelia_backend,authelia," + status + "\n"))
+						conn.Close()
+					}
+				}()
+			})
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	sock := filepath.Join(t.TempDir(), "stats.sock")
-
-	var upSent atomic.Bool
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		// Leave the socket absent long enough to trigger 1-2 ENOENT polls.
-		time.Sleep(350 * time.Millisecond)
-		ln, err := net.Listen("unix", sock)
-		if err != nil {
-			return
-		}
-		defer ln.Close()
-		go func() {
-			<-done
-			ln.Close()
-		}()
-		var connCount atomic.Int32
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			buf := make([]byte, 256)
-			_, _ = conn.Read(buf)
-			n := connCount.Add(1)
-			status := "DOWN"
-			if n >= 2 {
-				status = "UP"
-				upSent.Store(true)
-			}
-			_, _ = conn.Write([]byte("# pxname,svname,status\nauthelia_backend,authelia," + status + "\n"))
-			conn.Close()
-		}
-	}()
 
 	proxy := haproxy.NewClient(sock)
 	proxy.Timeout = 200 * time.Millisecond

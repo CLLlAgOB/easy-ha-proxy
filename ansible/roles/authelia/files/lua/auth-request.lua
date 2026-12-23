@@ -44,11 +44,12 @@ local function wait_for_authelia(txn)
 	end
 	while os.time() < deadline do
 		core.msleep(250)
-		if not authelia_restart_deadline() and (txn.f:nbsrv("authelia_backend") or 0) > 0 then
+		local current = authelia_restart_deadline()
+		if not current then
 			return
 		end
+		deadline = current
 	end
-	txn:done({ status = 503 })
 end
 
 core.register_action("wait-for-authelia", { "http-req" }, wait_for_authelia, 0)

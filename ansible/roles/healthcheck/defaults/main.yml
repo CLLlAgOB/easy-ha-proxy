@@ -337,7 +337,7 @@ status_check_managed_artifacts:
   - name: "haproxy-auth-request-lua"
     label: "HAProxy auth-request Lua library"
     path: "/etc/haproxy/lua/auth-request.lua"
-    expected_checksum: "0ae87ebace725bc5962d527fcab4b326f2c84c488cb939154c9860be42363676"
+    expected_checksum: "1b1aaf6c664eef7b129c443f6cff7e95ff2b1b8fa9479605c10b64fd8ba3deb0"
     enabled: "{{ authelia_enabled | default(false) | bool }}"
 
 #################################################################

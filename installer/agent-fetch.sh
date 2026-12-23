@@ -217,6 +217,7 @@ easy_ha_proxy_download_agent_artifact() (
       before="$(stat -c %s -- "${partial}")" || return 1
       if printf '%s  %s\n' "${expected}" "${partial}" | sha256sum --status -c -; then
         mv -fT -- "${partial}" "${output}" || return 1
+        rm -f -- "${cache}/sha256"
         return 0
       fi
       resume=(--continue-at -)
@@ -234,6 +235,7 @@ easy_ha_proxy_download_agent_artifact() (
     if [[ "${code}" == 0 ]]; then
       if printf '%s  %s\n' "${expected}" "${partial}" | sha256sum --status -c -; then
         mv -fT -- "${partial}" "${output}" || return 1
+        rm -f -- "${cache}/sha256"
         return 0
       fi
       rm -f -- "${partial}" || return 1
@@ -247,7 +249,7 @@ easy_ha_proxy_download_agent_artifact() (
       echo 'easy-ha-proxy: the server rejected the saved offset; starting a fresh download.' >&2
     else
       case "${code}:${status}" in
-        5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 52:* | 55:* | 56:* | 92:* | 22:408 | 22:429 | 22:5??) ;;
+        5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 35:* | 52:* | 55:* | 56:* | 92:* | 22:408 | 22:429 | 22:5??) ;;
         *) echo "easy-ha-proxy: agent download failed (curl ${code}, HTTP ${status:-000})." >&2; return 1 ;;
       esac
       after=0
@@ -268,7 +270,11 @@ easy_ha_proxy_download_agent_artifact() (
       sleep 1
     fi
   done
-  echo 'easy-ha-proxy: the host agent download did not finish. Retry the update to resume from saved bytes.' >&2
+  if [[ -s "${partial}" ]]; then
+    echo 'easy-ha-proxy: the host agent download did not finish. Retry the update to resume from saved bytes.' >&2
+  else
+    echo 'easy-ha-proxy: the host agent download did not finish. Retry the update to try again.' >&2
+  fi
   return 1
 )
 

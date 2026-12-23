@@ -330,6 +330,65 @@ func TestAgentDownloadResumesAfterAnInterruptedTransfer(t *testing.T) {
 	}
 }
 
+func TestAgentDownloadRetriesTLSConnectErrors(t *testing.T) {
+	f := newFetchFixture(t)
+	name := "easy-ha-proxy-agent-" + fetchRevision + "-linux-amd64"
+	sum := sha256.Sum256(fetchAgent)
+	if err := os.WriteFile(filepath.Join(f.release, name), fetchAgent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.release, name+".sha256"), []byte(hex.EncodeToString(sum[:])+"  "+name+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	countFile := filepath.Join(f.root, "artifact-calls")
+	flakyCurl := `#!/bin/sh
+echo "$@" >> "$CALLS"
+out="" url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) case "$1" in --proto|--proto-redir|--retry|--connect-timeout|--max-time|--max-filesize|--speed-limit|--speed-time|--write-out|--continue-at) shift ;; esac; shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+file="$RELEASE/${url##*/}"
+[ -f "$file" ] || exit 22
+case "$url" in
+  *.sha256)
+    cp "$file" "$out"
+    printf '200'
+    exit 0
+    ;;
+esac
+n=0
+[ -f "` + countFile + `" ] && n=$(cat "` + countFile + `")
+n=$((n + 1))
+echo "$n" > "` + countFile + `"
+if [ "$n" -eq 1 ]; then
+  printf '000'
+  exit 35
+fi
+cp "$file" "$out"
+printf '200'
+`
+	if err := os.WriteFile(filepath.Join(f.bin, "curl"), []byte(flakyCurl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result := f.fetch()
+	if result.code != 0 {
+		t.Fatalf("rc %d: %s", result.code, result.stderr)
+	}
+	if binary, err := os.ReadFile(f.destination); err != nil || !bytes.Equal(binary, fetchAgent) {
+		t.Fatalf("verified agent was not installed: %d bytes, %v", len(binary), err)
+	}
+	mustContain(t, result.stderr, "curl 35", "retry stderr")
+	mustContain(t, result.stdout, "Retrying the host agent download…", "retry progress")
+	digestFile := filepath.Join(filepath.Dir(f.destination), ".agent-download", "sha256")
+	if _, err := os.Lstat(digestFile); !os.IsNotExist(err) {
+		t.Fatalf("stale sha256 file was not removed after success: %v", err)
+	}
+}
+
 func TestAgentFetchUsesConfiguredHTTPSBundleChecksum(t *testing.T) {
 	f := newFetchFixture(t)
 	f.writeBundle([][2]string{{"sbin/easy-ha-proxy-agent", string(fetchAgent)}})
