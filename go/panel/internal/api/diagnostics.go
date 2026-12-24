@@ -133,7 +133,6 @@ type MonitoringAlert struct {
 	Title    string `json:"title"`
 	Subject  string `json:"subject"`
 	Severity string `json:"severity"`
-	Pending  bool   `json:"pending"`
 	Since    int64  `json:"since"`
 	Summary  string `json:"summary"`
 }

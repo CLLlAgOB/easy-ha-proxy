@@ -407,6 +407,7 @@
   .mon-attention.critical { border-color: var(--error); background: var(--error-bg); }
   .mon-attention-critical { color: var(--error); }
   .mon-attention-head { font-weight: 600; margin-bottom: 8px; }
+  .mon-attention small { margin-left: 8px; }
   .mon-storage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 16px; margin: 16px 0; }
   .mon-bar { height: 8px; overflow: hidden; background: var(--surface-2); border-radius: 5px; margin: 12px 0; }
   .mon-bar > i { display: block; height: 100%; background: var(--accent-primary); border-radius: inherit; }

@@ -606,7 +606,7 @@
       const who = event.actor ? ` — ${event.actor}` : "";
       return `${label}${event.object ? `: ${event.object}` : ""}${who}`;
     }
-    return `${label}: ${event.summary || event.object || ""}`;
+    return `${label}: ${window.EasyHaProxyAlertText.text(event.summary || event.object)}`;
   }
 
   function renderEventsCount() {
@@ -677,7 +677,7 @@
     strip.hidden = !items.length && !unavailable;
     strip.classList.toggle(
       "critical",
-      items.some((item) => item.severity === "critical" && !item.pending)
+      items.some((item) => item.severity === "critical")
     );
     if (unavailable) {
       const row = document.createElement("li");
@@ -691,17 +691,13 @@
       const text = document.createElement("span");
       text.setAttribute("data-i18n-skip", "");
       text.setAttribute("translate", "no");
-      text.textContent = item.summary || item.title || item.rule;
+      text.textContent = window.EasyHaProxyAlertText.text(item.summary || item.title || item.rule);
       row.appendChild(text);
       const when = document.createElement("small");
       when.setAttribute("data-i18n-skip", "");
       when.setAttribute("translate", "no");
       const since = Number(item.since) || 0;
       when.textContent = since ? dateTimeFormat.format(new Date(since * 1000)) : "";
-      if (item.pending) {
-        // Inside the rule's delay: the condition holds, nothing is sent yet.
-        when.textContent = `${uiText("waiting")} · ${when.textContent}`;
-      }
       row.appendChild(when);
       if (sites.has(item.subject) && item.subject !== currentSite) {
         const open = document.createElement("button");

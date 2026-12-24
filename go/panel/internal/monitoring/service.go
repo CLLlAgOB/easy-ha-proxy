@@ -618,43 +618,37 @@ func (service *Service) Attention() (*api.MonitoringAttention, error) {
 		rank int
 	}
 	var items []item
-	for _, group := range []struct {
-		key     string
-		pending bool
-	}{{"active", false}, {"pending", true}} {
-		for _, row := range pycompat.ListEntries(state, group.key) {
-			severity := pycompat.StrOrEmpty(pycompat.Get(row, "severity"))
-			sev := -1
-			for i, s := range attentionSeverities {
-				if s == severity {
-					sev = i
-				}
+	// Only what is firing: a condition still inside its rule's delay has not
+	// been confirmed and usually goes by itself. The Alerts page lists those.
+	for _, row := range pycompat.ListEntries(state, "active") {
+		severity := pycompat.StrOrEmpty(pycompat.Get(row, "severity"))
+		sev := -1
+		for i, s := range attentionSeverities {
+			if s == severity {
+				sev = i
 			}
-			if sev < 0 {
-				continue
-			}
-			rule := pycompat.StrOrEmpty(pycompat.Get(row, "rule"))
-			since, err := pycompat.IntOrZero(pycompat.Get(row, "since_ts"))
-			if err != nil {
-				return nil, err
-			}
-			title := titles[rule]
-			if title == "" {
-				title = rule
-			}
-			items = append(items, item{row: api.MonitoringAlert{
-				Rule: rule, Title: title, Subject: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "subject")), 120),
-				Severity: severity, Pending: group.pending, Since: since,
-				Summary: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "summary")), 200),
-			}, rank: sev})
 		}
+		if sev < 0 {
+			continue
+		}
+		rule := pycompat.StrOrEmpty(pycompat.Get(row, "rule"))
+		since, err := pycompat.IntOrZero(pycompat.Get(row, "since_ts"))
+		if err != nil {
+			return nil, err
+		}
+		title := titles[rule]
+		if title == "" {
+			title = rule
+		}
+		items = append(items, item{row: api.MonitoringAlert{
+			Rule: rule, Title: title, Subject: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "subject")), 120),
+			Severity: severity, Since: since,
+			Summary: pycompat.TruncateRunes(pycompat.StrOrEmpty(pycompat.Get(row, "summary")), 200),
+		}, rank: sev})
 	}
-	// Firing before pending, critical before warning, the newest first.
+	// Critical before warning, the newest first.
 	sort.SliceStable(items, func(i, j int) bool {
 		a, b := items[i], items[j]
-		if a.row.Pending != b.row.Pending {
-			return !a.row.Pending
-		}
 		if a.rank != b.rank {
 			return a.rank < b.rank
 		}

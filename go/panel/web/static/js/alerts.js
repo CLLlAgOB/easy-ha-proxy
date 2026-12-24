@@ -80,31 +80,20 @@
     return { ok: response.ok && payload.ok !== false, payload };
   }
 
-  // A phrase from the daemon is translated whole or not at all: the general
-  // translator replaces the words it knows one by one, which turned "the rule
-  // is switched off" into half a sentence in each language.
-  const STORM = /^more than (\d+) notifications in (\d+) minutes$/;
+  // A sentence of a daemon, translated whole or not at all (alert_text_core.js).
+  const known = (value) => window.EasyHaProxyAlertText.text(value);
 
-  function known(text) {
-    const value = String(text == null ? "" : text);
-    const messages = (window.HAPROXY_ADMIN_I18N && window.HAPROXY_ADMIN_I18N.messages) || {};
-    if (Object.prototype.hasOwnProperty.call(messages, value)) return messages[value];
-    if (value.startsWith("muted until ")) {
-      return `${known("Muted until")} ${value.slice("muted until ".length)}`;
-    }
-    const storm = STORM.exec(value);
-    if (storm) {
-      return t("more than {count} notifications in {minutes} minutes", { count: storm[1], minutes: storm[2] });
-    }
-    return value;
+  function daemonText(tag, value) {
+    const node = document.createElement(tag);
+    node.textContent = known(value);
+    node.setAttribute("data-i18n-skip", "");
+    node.setAttribute("translate", "no");
+    return node;
   }
 
   function badge(kind, text) {
-    const span = document.createElement("span");
+    const span = daemonText("span", text);
     span.className = `al-badge al-${kind}`;
-    span.textContent = known(text);
-    span.setAttribute("data-i18n-skip", "");
-    span.setAttribute("translate", "no");
     return span;
   }
 
@@ -259,7 +248,7 @@
         )
       );
       cell(tr, formatAge(entry.since_ts));
-      cell(tr, entry.summary);
+      cell(tr, daemonText("span", entry.summary));
       tr.appendChild(actionsCell(entry, kinds));
       body.appendChild(tr);
     });

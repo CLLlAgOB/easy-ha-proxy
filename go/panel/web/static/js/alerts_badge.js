@@ -20,13 +20,8 @@
     return typeof window.t === "function" ? window.t(value, params) : String(value);
   }
 
-  // A phrase from the alert service is looked up whole; the general
-  // translator would replace the words it knows one by one.
-  function known(text) {
-    const value = String(text == null ? "" : text);
-    const messages = (window.HAPROXY_ADMIN_I18N && window.HAPROXY_ADMIN_I18N.messages) || {};
-    return Object.prototype.hasOwnProperty.call(messages, value) ? messages[value] : value;
-  }
+  // A sentence of the alert service, translated whole or not at all.
+  const known = (value) => window.EasyHaProxyAlertText.text(value);
 
   function short(text) {
     const value = String(text || "");
