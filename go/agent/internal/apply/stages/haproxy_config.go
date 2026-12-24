@@ -363,7 +363,7 @@ func haproxyConfig(b *Builder) []engine.Step {
 				if active {
 					raw = runtimeRaw
 				}
-				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: raw}
+				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: raw, syncPending: sync}
 			} else if r.Mode == engine.Apply && active && b.Shared != nil &&
 				trustedHAProxyUpdate(b.Sys, filepath.Join(b.S("{{ app_dir }}"), "backups", "haproxy"), f, runtimeRaw) {
 				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: runtimeRaw}

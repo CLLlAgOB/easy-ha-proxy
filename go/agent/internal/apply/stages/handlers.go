@@ -35,9 +35,30 @@ var handlerOrder = []Part{
 // none is left (meta: flush_handlers, and the end of a play). A topic no Go
 // handler listens on is an error: Ansible would have refused the notify.
 func FlushHandlers(ctx Context, run *engine.Run) error {
+	return flushHandlers(run, "", func(h Part) error { return runPart(ctx, h, "", run) })
+}
+
+// FlushHandlersBeforeAuthelia applies HAProxy before Authelia is reconciled.
+// When the managed configuration replaces the panel's runtime copy, that copy
+// is only written later in the play (haproxy-admin's config), so recording the
+// applied sources stays notified for the next flush: now it would compare the
+// new sources with the old copy and stop the restore.
+func FlushHandlersBeforeAuthelia(ctx Context, run *engine.Run) error {
+	hold := ""
+	if applied, _ := ctx.Shared[recordAppliedHAProxy].(*appliedHAProxyState); applied != nil && applied.syncPending {
+		hold = recordAppliedHAProxy
+	}
+	return flushHandlers(run, hold, func(h Part) error { return runPart(ctx, h, "", run) })
+}
+
+func flushHandlers(run *engine.Run, hold string, runHandler func(Part) error) error {
+	held := false
 	for {
 		pending := run.TakeNotified()
 		if len(pending) == 0 {
+			if held {
+				run.Notify(hold)
+			}
 			return nil
 		}
 		want := map[string]bool{}
@@ -49,7 +70,11 @@ func FlushHandlers(ctx Context, run *engine.Run) error {
 				continue
 			}
 			delete(want, h.File)
-			if err := runPart(ctx, h, "", run); err != nil {
+			if h.File == hold {
+				held = true
+				continue
+			}
+			if err := runHandler(h); err != nil {
 				return err
 			}
 			// A handler's own notifications for later handlers run in this pass.

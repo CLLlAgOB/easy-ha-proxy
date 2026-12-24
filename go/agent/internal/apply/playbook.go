@@ -334,7 +334,7 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "== %s\n", e.label)
 		for _, p := range e.parts {
 			if p == "authelia/reconcile" && stages.AutheliaReconcileNeedsProxy(ctx) {
-				if err := stages.FlushHandlers(ctx, r); err != nil {
+				if err := stages.FlushHandlersBeforeAuthelia(ctx, r); err != nil {
 					return fail(err)
 				}
 			}

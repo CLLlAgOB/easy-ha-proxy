@@ -26,6 +26,9 @@ type appliedHAProxyState struct {
 	config      []byte
 	sources     [][]byte
 	runtimeVars [][2]string
+	// syncPending: the sources are the managed ones and the panel's runtime
+	// copy is replaced with them later in the play.
+	syncPending bool
 }
 
 // Only advance a verified snapshot for an installer-rendered update when the
