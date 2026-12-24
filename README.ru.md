@@ -10,7 +10,7 @@ ARM-плате.
 
 [![CI](https://github.com/CLLlAgOB/easy-ha-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/CLLlAgOB/easy-ha-proxy/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-![Debian 12+ | Ubuntu 22.04+](https://img.shields.io/badge/OS-Debian%2012%2B%20%7C%20Ubuntu%2022.04%2B-orange)
+![Debian 12+ | Ubuntu 24.04+](https://img.shields.io/badge/OS-Debian%2012%2B%20%7C%20Ubuntu%2024.04%2B-orange)
 ![amd64 | arm64](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-lightgrey)
 
 [English](README.md) | [Русский](README.ru.md)
@@ -58,7 +58,7 @@ Authelia, Redis, панель и её служебные демоны) зани�
 
 ## Быстрый старт
 
-Нужен сервер с Debian 12+ или Ubuntu 22.04+ (amd64 или arm64), root или
+Нужен сервер с Debian 12+ или Ubuntu 24.04+ (amd64 или arm64), root или
 `sudo`, открытые порты 80 и 443 и DNS-записи для домена панели и домена входа.
 Если DNS-записей нет, используйте тестовый режим.
 

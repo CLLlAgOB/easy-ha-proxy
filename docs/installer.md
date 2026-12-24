@@ -761,7 +761,7 @@ confirmed, the state is reported as partial/incomplete.
 
 ## Limitations
 
-- Target: Debian 12+ or Ubuntu 22.04+, systemd, `amd64` or `arm64`.
+- Target: Debian 12+ or Ubuntu 24.04+, systemd, `amd64` or `arm64`.
 - Let's Encrypt requires correct public A/AAAA records and reachable ports
   80/443. Internal CA production can use private DNS.
 - Remote control requires `bash`, `curl`, `ssh`, and `scp`; controller-side

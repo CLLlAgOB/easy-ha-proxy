@@ -769,7 +769,7 @@ Production/test installer в legacy-меню намеренно не предл�
 
 ## Ограничения
 
-- Целевая система: Debian 12+ или Ubuntu 22.04+, systemd, `amd64`/`arm64`.
+- Целевая система: Debian 12+ или Ubuntu 24.04+, systemd, `amd64`/`arm64`.
 - Для Let's Encrypt нужны корректные публичные A/AAAA-записи и доступные порты
   80/443. Production с Internal CA может использовать приватный DNS.
 - Для удалённого запуска нужны `curl`, `ssh` и `scp`; Ansible на рабочем

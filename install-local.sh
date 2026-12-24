@@ -107,8 +107,8 @@ esac
 if [[ "${ID}" == "debian" ]] && ! dpkg --compare-versions "${VERSION_ID}" ge "12"; then
   die "Debian 12 or newer is required."
 fi
-if [[ "${ID}" == "ubuntu" ]] && ! dpkg --compare-versions "${VERSION_ID}" ge "22.04"; then
-  die "Ubuntu 22.04 or newer is required."
+if [[ "${ID}" == "ubuntu" ]] && ! dpkg --compare-versions "${VERSION_ID}" ge "24.04"; then
+  die "Ubuntu 24.04 or newer is required."
 fi
 
 if [[ "${skip_bootstrap_dependencies}" != "true" ]]; then

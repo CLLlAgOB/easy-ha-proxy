@@ -68,7 +68,7 @@ changes.
 
 The managed server must have:
 
-- Debian 12 or newer, or Ubuntu 22.04 or newer;
+- Debian 12 or newer, or Ubuntu 24.04 or newer;
 - systemd;
 - an `amd64` or `arm64` CPU;
 - root access, or a user with working `sudo`;

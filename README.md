@@ -9,7 +9,7 @@ managed from a clean web panel. Runs on a VPS, a home server or an ARM board.
 
 [![CI](https://github.com/CLLlAgOB/easy-ha-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/CLLlAgOB/easy-ha-proxy/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-![Debian 12+ | Ubuntu 22.04+](https://img.shields.io/badge/OS-Debian%2012%2B%20%7C%20Ubuntu%2022.04%2B-orange)
+![Debian 12+ | Ubuntu 24.04+](https://img.shields.io/badge/OS-Debian%2012%2B%20%7C%20Ubuntu%2024.04%2B-orange)
 ![amd64 | arm64](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-lightgrey)
 
 [English](README.md) | [Русский](README.ru.md)
@@ -56,7 +56,7 @@ dark themes.
 
 ## Quick start
 
-You need a server with Debian 12+ or Ubuntu 22.04+ (amd64 or arm64), root or
+You need a server with Debian 12+ or Ubuntu 24.04+ (amd64 or arm64), root or
 `sudo`, open ports 80 and 443, and DNS records for the admin and login domains.
 Without DNS records, use test mode.
 

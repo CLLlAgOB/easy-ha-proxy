@@ -8,7 +8,7 @@ maintenance, migration, backup, and recovery, continue with the full
 
 ## Before you start
 
-The target must be Debian 12+ or Ubuntu 22.04+, use systemd, and have an
+The target must be Debian 12+ or Ubuntu 24.04+, use systemd, and have an
 `amd64` or `arm64` CPU. You need root or working `sudo` access.
 
 For production:
