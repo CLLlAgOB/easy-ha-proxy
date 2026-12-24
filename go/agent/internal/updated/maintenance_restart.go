@@ -92,6 +92,7 @@ func (d *Daemon) finishMaintenanceRestartCheck(record map[string]any) error {
 		d.reportAlert("update.failed", "maintenance-restart-check", "Restart status could not be verified after maintenance", detail)
 	} else {
 		record["restart_verification"] = "verified"
+		d.settleFailure("maintenance-restart-check")
 		d.osSecurityRestartNotification(restart)
 	}
 	return d.atomicJSON(path, record)

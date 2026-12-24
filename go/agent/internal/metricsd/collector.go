@@ -28,13 +28,14 @@ type alertSink interface {
 	Observe(ctx context.Context, obs alerts.Observation) bool
 }
 
-func observe(sink alertSink, obs alerts.Observation) {
+// observe reports whether alertd accepted the observation.
+func observe(sink alertSink, obs alerts.Observation) bool {
 	if sink == nil || !sink.Enabled() {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sink.Observe(ctx, obs)
+	return sink.Observe(ctx, obs)
 }
 
 // StorageStatus is one measurement of monitoring storage.
@@ -277,8 +278,12 @@ func (g *StorageGuard) reportToAlerts(s StorageStatus) {
 	observe(g.alerts, alerts.Observation{Rule: "monitoring.storage", Subject: "metrics",
 		Active: alerts.BoolPtr(s.State == statePressure || s.State == stateCritical), Severity: severity,
 		Summary: "Monitoring storage is " + s.State, Detail: s.Reason})
+	paused := "Historical monitoring is running again"
+	if g.writesPaused {
+		paused = "Historical monitoring is paused; HAProxy traffic is not affected"
+	}
 	observe(g.alerts, alerts.Observation{Rule: "monitoring.paused", Subject: "metrics", Active: alerts.BoolPtr(g.writesPaused),
-		Summary: "Historical monitoring is paused; HAProxy traffic is not affected", Detail: s.Reason})
+		Summary: paused, Detail: s.Reason})
 }
 
 func (g *StorageGuard) report(now int64) *OMap {

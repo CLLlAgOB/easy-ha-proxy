@@ -898,6 +898,7 @@ func (d *Daemon) runCheck(jobID, imageChannel, sourceChannel, branch string, ale
 		"result": map[string]any{"plan_id": plan["id"], "updates_available": count}}); err != nil {
 		return fail(err)
 	}
+	d.settleJobFailures(jobID)
 	d.reportAvailability(plan)
 	return true
 }

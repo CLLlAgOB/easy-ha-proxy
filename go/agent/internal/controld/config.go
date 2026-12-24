@@ -208,6 +208,7 @@ const (
 	udpRecoverAfter             = 6
 	udpFailoverRule             = "udp.failover"
 	udpFailoverReportSeconds    = 300
+	udpBackupReportSeconds      = 60
 	udpApplyRetrySeconds        = 30
 	logsIPCacheMax              = 512
 	logsIPCacheMaxLimit         = 2000

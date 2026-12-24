@@ -228,6 +228,18 @@ func autoInstallSelection(plan map[string]any, withOS bool) []string {
 	return selection
 }
 
+// planCurrent: every component is installed and in order, none of them
+// blocked or unknown.
+func planCurrent(plan map[string]any) bool {
+	components, err := planComponentMap(plan)
+	for _, item := range components {
+		if item["state"] != "current" {
+			return false
+		}
+	}
+	return err == nil && len(components) != 0
+}
+
 func (d *Daemon) lastAutoInstall() map[string]any {
 	if !exists(d.Opts.AutoInstallPath()) {
 		return nil
@@ -374,6 +386,9 @@ func (d *Daemon) autoInstallAttempt(recheck bool) (string, bool, error) {
 		components = autoInstallSelection(plan, options["os"] == true)
 	}
 	if len(components) == 0 {
+		if planCurrent(plan) {
+			d.settleFailure("auto-install")
+		}
 		d.recordAutoInstall("nothing", note)
 		return "nothing", false, nil
 	}
@@ -605,6 +620,7 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 	d.cycleRunning = true
 	d.autoMu.Unlock()
 	outcome := "completed"
+	verified := false
 	stageErr := func() error {
 		runtimeState := filepath.Join(d.Opts.OSSecurityRoot(), "runtime-maintenance.json")
 		if exists(runtimeState) {
@@ -643,6 +659,9 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 					}
 					return nil
 				}
+				// Not when the OS packages were left out: that is reported
+				// under the same subject by this very cycle.
+				verified = !pyx.Truthy(d.lastAutoInstall()["error"])
 			case "security":
 				if err := d.unifiedSecurityStage("install"); err != nil {
 					return err
@@ -721,6 +740,9 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 		}
 	} else {
 		record["outcome"] = outcome
+		if verified && (outcome == "completed" || outcome == "reboot-scheduled") {
+			d.settleFailure("unified-maintenance")
+		}
 	}
 	record["completed_at"] = pyx.UTCNow()
 	if err := d.atomicJSON(path, record); err != nil {
@@ -1139,17 +1161,15 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 				"current_component": nil, "output": map[string]any{"log": combined},
 				"result": map[string]any{"components": components[:applied], "deferred_components": components[applied:]}})
 		} else {
-			// A scheduled job whose candidate moved is checked again and
-			// retried by the automatic installation, which alerts if the
-			// last attempt fails too.
-			alert := true
-			if errors.As(err, &ue) && ue.Code == "stale_plan" {
-				if job, lerr := d.loadJob(jobID, false); lerr == nil && job["scheduled"] == true {
-					alert = false
-				}
-			}
-			d.finishFailed(jobID, err, combined, alert)
+			// A candidate that moved before anything was installed is not a
+			// failure to write about: the answer is to check again. The panel
+			// says so to whoever pressed the button; the automatic installation
+			// does it by itself and alerts if its last attempt fails too.
+			moved := applied == 0 && errors.As(err, &ue) && ue.Code == "stale_plan"
+			d.finishFailed(jobID, err, combined, !moved)
 		}
+	} else {
+		d.settleJobFailures(jobID)
 	}
 }
 

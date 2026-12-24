@@ -324,8 +324,10 @@ func (f *udpFailover) tick(now float64) []switchRec {
 		if !names[gone] {
 			delete(f.state, gone)
 			delete(f.pending, gone)
+			delete(f.reported, gone)
 			f.removeOrder(gone)
-			f.report(gone, false, "", now, true)
+			f.d.observe(alerts.Observation{Rule: udpFailoverRule, Subject: gone, Active: alerts.BoolPtr(false), Retired: true,
+				Summary: "The UDP forward no longer has a backup backend to switch to"})
 		}
 	}
 	if len(switches) > 0 || startupSync || f.fileOutOfStep() {
@@ -453,16 +455,22 @@ func (f *udpFailover) detail(name string, e *failoverEntry) string {
 	return ""
 }
 
+// report tells alertd which side a forward runs on. While it is the backup
+// the report comes more often: alertd sends a message only on a report that
+// arrives after the rule's delay.
 func (f *udpFailover) report(name string, active bool, detail string, now float64, force bool) {
-	if f.d.alerts == nil || !f.d.alerts.Enabled() {
-		return
+	every := float64(udpFailoverReportSeconds)
+	summary := fmt.Sprintf("UDP forward %s works through its main backend again", name)
+	if active {
+		every = udpBackupReportSeconds
+		summary = fmt.Sprintf("UDP forward %s runs on its backup backend", name)
 	}
-	if !force && now-f.reported[name] < udpFailoverReportSeconds {
+	if !force && now-f.reported[name] < every {
 		return
 	}
 	f.reported[name] = now
 	f.d.observe(alerts.Observation{Rule: udpFailoverRule, Subject: name, Active: alerts.BoolPtr(active),
-		Summary: fmt.Sprintf("UDP forward %s runs on its backup backend", name), Detail: detail})
+		Summary: summary, Detail: detail})
 }
 
 func optBool(b *bool) any {

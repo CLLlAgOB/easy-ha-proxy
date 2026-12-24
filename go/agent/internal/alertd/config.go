@@ -208,9 +208,15 @@ func ParseConfigMap(raw map[string]any) Config {
 					enabled = b
 				}
 			}
+			delay := clampInt(asInt(rm["trigger_delay"], rule.TriggerDelay), 0, 86400)
+			// The Alerts page saves every rule at once, so an older file holds
+			// this rule's old default, not a choice.
+			if version < 3 && name == "udp.failover" && delay == 0 {
+				delay = rule.TriggerDelay
+			}
 			cfg.Rules[name] = RuleSettings{
 				Enabled:      enabled,
-				TriggerDelay: clampInt(asInt(rm["trigger_delay"], rule.TriggerDelay), 0, 86400),
+				TriggerDelay: delay,
 				RepeatAfter:  clampInt(asInt(rm["repeat_after"], rule.RepeatAfter), 300, 7*86400),
 			}
 		}

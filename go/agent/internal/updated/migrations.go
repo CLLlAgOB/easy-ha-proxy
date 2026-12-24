@@ -377,6 +377,8 @@ func (d *Daemon) migrationWorker(jobID string, lock *os.File, review map[string]
 	}()
 	if err != nil {
 		d.finishFailed(jobID, err, logText, true)
+	} else {
+		d.settleJobFailures(jobID)
 	}
 }
 
@@ -1269,7 +1271,8 @@ func (d *Daemon) osSecurityNotifications(snapshot map[string]any) {
 	if state != "ready" && state != "unknown" {
 		return
 	}
-	d.observe(level("os.security_check_failed", "host", state == "unknown", "OS security updates could not be checked",
+	d.observe(condition("os.security_check_failed", state == "unknown",
+		"OS security updates could not be checked", "OS security updates are checked again",
 		pyx.StrOr(status["error"])))
 	if state != "ready" {
 		return
@@ -1319,7 +1322,9 @@ func (d *Daemon) osSecurityRestartNotification(restart map[string]any) {
 	}
 	pending := (reboot || len(names) != 0) && !d.restartCheckPredatesBoot(restart)
 	summary := "Some services require a restart after security updates"
-	if reboot {
+	if !pending {
+		summary = "No restart is needed after security updates"
+	} else if reboot {
 		summary = "Security updates require a server reboot"
 	}
 	d.observe(level("os.security_restart", "host", pending, summary, strings.Join(names, ", ")))
@@ -1379,7 +1384,8 @@ func (d *Daemon) osSecurityWatch(lastAnswer string) string {
 	}
 	d.watchAt = now
 	d.watchReason = &reason
-	d.observe(level("os.security_stalled", "host", reason != "", "OS security updates are not running", reason))
+	d.observe(condition("os.security_stalled", reason != "",
+		"OS security updates are not running", "OS security updates are running again", reason))
 	return reason
 }
 
@@ -1474,6 +1480,8 @@ func (d *Daemon) osSecurityWorker(jobID string, lock *os.File, action string, po
 	}()
 	if err != nil {
 		d.finishFailed(jobID, err, logText, alertOnFailure)
+	} else {
+		d.settleJobFailures(jobID)
 	}
 	return result, err
 }

@@ -94,8 +94,27 @@ func (c *Client) Enabled() bool {
 	return c != nil && c.Token != ""
 }
 
-// ActiveSubjects returns the visible ongoing subjects for a level rule.
+// OpenAlert is a condition alertd currently holds, firing or still waiting.
+type OpenAlert struct {
+	Rule     string
+	Subject  string
+	LastSeen int64 `json:"last_seen_ts"`
+}
+
+// ActiveSubjects returns the subjects a rule is currently open for.
 func (c *Client) ActiveSubjects(ctx context.Context, rule string) []string {
+	var subjects []string
+	for _, alert := range c.OpenAlerts(ctx) {
+		if alert.Rule == rule {
+			subjects = append(subjects, alert.Subject)
+		}
+	}
+	return subjects
+}
+
+// OpenAlerts returns what alertd currently holds; nothing when it does not
+// answer.
+func (c *Client) OpenAlerts(ctx context.Context) []OpenAlert {
 	if !c.Enabled() {
 		return nil
 	}
@@ -110,18 +129,12 @@ func (c *Client) ActiveSubjects(ctx context.Context, rule string) []string {
 	}
 	defer res.Body.Close()
 	var snapshot struct {
-		Active, Pending []struct{ Rule, Subject string }
+		Active, Pending []OpenAlert
 	}
 	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&snapshot) != nil {
 		return nil
 	}
-	var subjects []string
-	for _, alert := range append(snapshot.Active, snapshot.Pending...) {
-		if alert.Rule == rule {
-			subjects = append(subjects, alert.Subject)
-		}
-	}
-	return subjects
+	return append(snapshot.Active, snapshot.Pending...)
 }
 
 // Observe sends one observation to POST /api/v1/alerts/notify; returns true on HTTP 2xx.

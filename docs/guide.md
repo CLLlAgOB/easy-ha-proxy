@@ -295,8 +295,10 @@ and at once if the backup stops answering while the main one answers. On a
 switch the rules are installed again and the conntrack entries of flows to
 the backend left behind are removed, so clients already sending move at once
 instead of after the UDP timeout. The alert **A UDP forward runs on its
-backup backend** stays open while it does, and the list on the page says
-which backend is in use. The switch lives in
+backup backend** is raised once the backup has been in use for five minutes
+(the delay is on the Alerts page) and stays open while it is; a shorter case
+only goes into the alert history. The list on the page says which backend is
+in use. The switch lives in
 `/run/easy-ha-proxy/udp-failover.json`: after a reboot every forward starts
 on its main backend and is checked again. A backup whose name does not
 resolve leaves the forward on its main backend.
@@ -424,8 +426,9 @@ restart checks, including partially failed installations, so the next permitted
 restart pass checks the new state.
 It never updates HAProxy and never reboots: a reboot the packages ask for is
 left to the automatic reboot setting on the OS security page, or to you. A
-failure or a refusal (pending HAProxy changes, say) raises `update.failed`;
-the page shows the last outcome. A check also reports, as information only, when Redis has
+failure or a refusal (pending HAProxy changes, say) raises `update.failed`,
+which closes by itself when a later attempt succeeds. A candidate that changed
+between the check and the installation raises nothing: check again. The page shows the last outcome. A check also reports, as information only, when Redis has
 released a newer version upstream than the one the project pins -- nothing is
 pulled or re-pinned for it -- and an image counts as current only when its
 container actually runs the same layers, not merely when the tag was pulled.
@@ -634,6 +637,10 @@ What the engine holds back is the point:
   held-back ones stay in the history;
 - recovery is announced, and is never held back by the cap;
 - a condition that gets worse says so at once instead of waiting.
+
+A level still inside its delay is listed as **waiting** on the Alerts page
+only: most of them pass by themselves, so the monitoring page and the header
+show what is confirmed.
 
 A level nobody reports any more is treated as resolved. A producer that dies
 must not leave an alert pinned open.

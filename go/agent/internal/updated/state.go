@@ -105,6 +105,89 @@ func level(rule, subject string, active bool, summary, detail string) alerts.Obs
 	return alerts.Observation{Rule: rule, Subject: subject, Active: alerts.BoolPtr(active), Summary: summary, Detail: detail}
 }
 
+// condition is a level about the host that says one thing while it holds
+// and another once it is over.
+func condition(rule string, active bool, problem, over, detail string) alerts.Observation {
+	if !active {
+		problem = over
+	}
+	return level(rule, "host", active, problem, detail)
+}
+
+const updateFailedRule = "update.failed"
+
+// settleFailures closes the failure alerts a later success has answered,
+// instead of leaving them on screen until they age out.
+func (d *Daemon) settleFailures(answered func(subject string) bool) {
+	if !d.alertsOn() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, subject := range d.Alerts.ActiveSubjects(ctx, updateFailedRule) {
+		if answered(subject) {
+			d.observe(alerts.Observation{Rule: updateFailedRule, Subject: subject, Retired: true,
+				Summary: "A later attempt succeeded"})
+		}
+	}
+}
+
+func (d *Daemon) settleFailure(subject string) {
+	d.settleFailures(func(s string) bool { return s == subject })
+}
+
+// settleJobFailures: a finished job answers the failures of earlier jobs of
+// its kind whose components it covered.
+func (d *Daemon) settleJobFailures(jobID string) {
+	if !d.alertsOn() {
+		return
+	}
+	done, err := d.loadJob(jobID, false)
+	if err != nil || done["status"] != "completed" {
+		return
+	}
+	covered := map[string]bool{}
+	components := pyx.List(done["components"])
+	if done["operation"] == "apply" {
+		// What a closing maintenance window put off is not done yet.
+		components = pyx.List(pyx.Map(done["result"])["components"])
+	}
+	for _, c := range components {
+		covered[pyx.Str(c)] = true
+	}
+	// Either one brings the project itself to the reviewed revision, but only
+	// "all" also looks at the containers.
+	containersChecked := covered["all"] || (covered["authelia-container"] && covered["admin-container"])
+	if covered["all"] || covered[changesComponent] {
+		covered["all"], covered[changesComponent], covered["services"], covered["daemons"] = true, true, true, true
+	}
+	nightly := done["operation"] == "apply" && done["scheduled"] == true &&
+		len(pyx.List(pyx.Map(done["result"])["deferred_components"])) == 0
+	d.settleFailures(func(subject string) bool {
+		if subject == "auto-install" {
+			// Refused, or the candidate kept moving: the next automatic
+			// installation went through. One started by hand may have
+			// installed something else.
+			return nightly
+		}
+		failed, err := d.loadJob(subject, false)
+		if err != nil || failed["operation"] != done["operation"] {
+			return false
+		}
+		for _, c := range pyx.List(failed["components"]) {
+			if !covered[pyx.Str(c)] {
+				return false
+			}
+			// Installed, but its containers did not check out: either code,
+			// since a stale plan alerts only after something was installed.
+			if code := d.jobErrorCode(subject); c == "all" && !containersChecked && (code == "verification_failed" || code == "stale_plan") {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // availabilityReport: (active, summary, detail), ok=false when unknown.
 func availabilityReport(plan map[string]any) (bool, string, string, bool) {
 	components := []map[string]any{}
@@ -135,7 +218,13 @@ func availabilityReport(plan map[string]any) (bool, string, string, bool) {
 			name = id
 		}
 		if item["id"] == "haproxy" {
-			name += fmt.Sprintf(" %s → %s", orQ(item["installed"]), orQ(item["available"]))
+			// The same version again: a system library HAProxy runs with was
+			// replaced, and only a restart picks it up.
+			if pyx.Truthy(item["installed"]) && item["installed"] == item["available"] {
+				name += " (restart with updated system libraries)"
+			} else {
+				name += fmt.Sprintf(" %s → %s", orQ(item["installed"]), orQ(item["available"]))
+			}
 		}
 		if item["id"] == "os" {
 			if count, ok := pyx.Int(pyx.Map(item["details"])["package_count"]); ok && count > 0 {

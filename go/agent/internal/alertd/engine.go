@@ -178,7 +178,7 @@ func (e *Engine) Observe(ctx context.Context, payload map[string]any) (map[strin
 	}
 
 	store := e.store.operation()
-	if retired, _ := payload["retired"].(bool); retired && rule.Kind == KindLevel {
+	if retired, _ := payload["retired"].(bool); retired {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		res := e.retireLocked(store, rule, subject, summary)
@@ -197,26 +197,34 @@ func (e *Engine) Observe(ctx context.Context, payload map[string]any) (map[strin
 	return res, nil
 }
 
+// retireLocked closes an open condition without a message: a level its
+// source no longer checks, or an event (a failed job) that a later success
+// has answered.
 func (e *Engine) retireLocked(store *Store, rule Rule, subject, summary string) map[string]any {
 	row, ok := store.GetState(rule.Name, subject)
 	if !ok || row.State == StateOK {
 		return map[string]any{"rule": rule.Name, "subject": subject, "state": StateOK}
 	}
+	transition, reason := TransitionRetired, ""
+	if rule.Kind == KindEvent {
+		transition, reason = TransitionRecovered, "no message when a later attempt succeeds"
+	}
 	store.DropState(rule.Name, subject)
 	store.AddEvent(AlertEvent{
-		TS:         e.now(),
-		Rule:       rule.Name,
-		Subject:    subject,
-		Transition: TransitionRetired,
-		Severity:   row.Severity,
-		Summary:    row.Summary,
-		Detail:     summary,
+		TS:            e.now(),
+		Rule:          rule.Name,
+		Subject:       subject,
+		Transition:    transition,
+		Severity:      row.Severity,
+		Summary:       row.Summary,
+		Detail:        summary,
+		DeliveryError: reason,
 	})
 	return map[string]any{
 		"rule":       rule.Name,
 		"subject":    subject,
 		"state":      StateOK,
-		"transition": TransitionRetired,
+		"transition": transition,
 		"notified":   false,
 	}
 }
@@ -272,6 +280,18 @@ func (e *Engine) apply(
 			state = StateOK
 			since = now
 		} else if state == StatePending {
+			if rule.KeepBrief {
+				store.AddEvent(AlertEvent{
+					TS:            now,
+					Rule:          rule.Name,
+					Subject:       subject,
+					Transition:    TransitionBrief,
+					Severity:      row.Severity,
+					Summary:       row.Summary,
+					Detail:        strings.TrimSpace(fmt.Sprintf("It lasted %d s. %s", now-since, row.Detail)),
+					DeliveryError: "over before the delay passed",
+				})
+			}
 			state = StateOK
 			since = now
 		}

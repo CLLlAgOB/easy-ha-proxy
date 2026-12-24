@@ -457,15 +457,19 @@ func (d *Daemon) sshProtectionWatchLoop() {
 			}
 			continue
 		}
-		lost := level("ssh.protection_lost", "host", detail != "", "SSH blocking could not be verified", detail)
-		lost.Retired = retired
+		lost := condition("ssh.protection_lost", detail != "", "SSH blocking could not be verified", "SSH blocking works again", detail)
+		if retired {
+			lost.Retired, lost.Summary = true, "SSH protection is switched off"
+		}
 		d.observe(lost)
 		burstDetail := ""
 		if burst {
 			burstDetail = "Fail2ban recorded at least ten new SSH blocks within five minutes."
 		}
-		b := level("ssh.ban_burst", "host", burst, "Burst of SSH blocks", burstDetail)
-		b.Retired = retired
+		b := condition("ssh.ban_burst", burst, "Burst of SSH blocks", "The burst of SSH blocks is over", burstDetail)
+		if retired {
+			b.Retired, b.Summary = true, "SSH protection is switched off"
+		}
 		d.observe(b)
 	}
 }

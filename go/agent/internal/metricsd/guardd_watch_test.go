@@ -20,30 +20,30 @@ func TestGuarddProblem(t *testing.T) {
 	now := int64(1_800_000_000)
 	wrap := func(h map[string]any) map[string]any { return map[string]any{"ok": true, "engine": h} }
 	fresh := map[string]any{"running": true, "last_cycle_ts": json.Number("1799999990"), "consecutive_failures": json.Number("0")}
-	if p, _ := guarddProblem(wrap(fresh), nil, true, now); p != "" {
+	if p := guarddProblem(wrap(fresh), nil, true, now); p != "" {
 		t.Errorf("fresh cycle: %q", p)
 	}
 	stale := map[string]any{"running": true, "last_cycle_ts": json.Number("1799999000"), "consecutive_failures": json.Number("0")}
-	if p, _ := guarddProblem(wrap(stale), nil, true, now); !strings.Contains(p, "16 min") {
+	if p := guarddProblem(wrap(stale), nil, true, now); !strings.Contains(p, "16 min") {
 		t.Errorf("stale cycle: %q", p)
 	}
 	// An older guardd reports only its last successful poll.
 	old := map[string]any{"running": true, "last_poll_ts": json.Number("1799999990")}
-	if p, _ := guarddProblem(wrap(old), nil, true, now); p != "" {
+	if p := guarddProblem(wrap(old), nil, true, now); p != "" {
 		t.Errorf("last_poll_ts fallback: %q", p)
 	}
 	stopped := map[string]any{"running": false, "last_cycle_ts": json.Number("1799999990")}
-	if p, _ := guarddProblem(wrap(stopped), nil, true, now); p == "" {
+	if p := guarddProblem(wrap(stopped), nil, true, now); p == "" {
 		t.Error("a collector that is not running is a problem")
 	}
-	if p, _ := guarddProblem(nil, errors.New("connection refused"), true, now); !strings.Contains(p, "does not answer") {
+	if p := guarddProblem(nil, errors.New("connection refused"), true, now); !strings.Contains(p, "does not answer") {
 		t.Errorf("unreachable: %q", p)
 	}
-	if p, _ := guarddProblem(nil, errors.New("connection refused"), false, now); p != "" {
+	if p := guarddProblem(nil, errors.New("connection refused"), false, now); p != "" {
 		t.Errorf("idle by design: %q", p)
 	}
 	// The top level alone (no "engine") is not a healthy answer.
-	if p, _ := guarddProblem(fresh, nil, true, now); p == "" {
+	if p := guarddProblem(fresh, nil, true, now); p == "" {
 		t.Error("fields outside engine must not pass")
 	}
 }
@@ -77,19 +77,31 @@ func TestGuarddExpected(t *testing.T) {
 type recordingSink struct {
 	mu  sync.Mutex
 	obs []alerts.Observation
+	own []alerts.OpenAlert // what guardd itself has reported
+	off bool               // alertd does not answer
+}
+
+func (s *recordingSink) OpenAlerts(context.Context) []alerts.OpenAlert {
+	if s.off {
+		return nil
+	}
+	return s.own
 }
 
 func (s *recordingSink) Enabled() bool { return true }
 func (s *recordingSink) Observe(_ context.Context, o alerts.Observation) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.off {
+		return false
+	}
 	s.obs = append(s.obs, o)
 	return true
 }
 
-// A guardd that stops finishing cycles raises engine_failing; once it runs
-// again the alert raised here is cleared, but not over guardd's own report.
-func TestWatchGuarddRaisesAndClears(t *testing.T) {
+// metricsd reports a guardd that is gone under a subject of its own: not for
+// one failed check (a restart), and over the moment guardd answers again.
+func TestWatchGuardd(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "guardd.sock")
 	var mu sync.Mutex
@@ -123,21 +135,69 @@ func TestWatchGuarddRaisesAndClears(t *testing.T) {
 		c.watchGuardd(now)
 		return sink.obs[before:]
 	}
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now - 600, "consecutive_failures": 0}); len(got) != 1 || !*got[0].Active {
-		t.Fatalf("stale guardd: %+v", got)
+	stopped := map[string]any{"running": false}
+	starting := map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 5, "startup_clear_pending": true}
+	running := map[string]any{"running": true, "last_cycle_ts": now}
+	for i, s := range []struct {
+		health map[string]any
+		want   string
+	}{
+		{running, "clear"}, // whatever an earlier metricsd raised is over
+		{running, ""},
+		// An update restarts guardd twice, each time caught by one check.
+		{stopped, ""}, {starting, ""}, {stopped, ""}, {running, ""},
+		// A real stop: raised by the second check, repeated, and cleared at
+		// once, even while guardd reports trouble of its own.
+		{stopped, ""}, {stopped, "raise"}, {stopped, "raise"}, {stopped, "raise"}, {starting, "clear"}, {starting, ""}, {running, ""},
+		// A guardd that crashes over and over and answers in between.
+		{stopped, ""}, {starting, ""}, {stopped, ""}, {starting, ""}, {stopped, "raise"}, {starting, "raise"}, {running, "clear"},
+	} {
+		got := ""
+		for _, o := range step(s.health) {
+			if o.Subject != "guardd-service" || o.Rule != "security.engine_failing" {
+				t.Fatalf("step %d: %+v", i, o)
+			}
+			got += map[bool]string{true: "raise", false: "clear"}[*o.Active]
+		}
+		if got != s.want {
+			t.Fatalf("step %d: got %q, want %q", i, got, s.want)
+		}
 	}
-	// Running again, but guardd itself reports failing polls: left to it.
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 5}); len(got) != 0 {
-		t.Fatalf("guardd's own report kept: %+v", got)
+
+	// guardd that cannot open its database says so itself; a second alert
+	// follows only once those reports stop.
+	sink.own = []alerts.OpenAlert{{Rule: "security.engine_failing", Subject: "guardd", LastSeen: now - 60}}
+	if got := append(step(stopped), step(stopped)...); len(got) != 0 {
+		t.Fatalf("guardd has reported this itself: %+v", got)
 	}
-	// Still inside guardd's startup blind-log holdoff: do not clear prematurely.
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0, "startup_clear_pending": true}); len(got) != 0 {
-		t.Fatalf("must wait for guardd startup holdoff: %+v", got)
+	c.guardd = guarddWatch{} // the same right after metricsd starts
+	if got := append(step(stopped), step(stopped)...); len(got) != 0 {
+		t.Fatalf("guardd has reported this itself, metricsd is new: %+v", got)
 	}
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0, "startup_clear_pending": false}); len(got) != 1 || *got[0].Active {
-		t.Fatalf("cleared: %+v", got)
+	c.guardd, sink.off = guarddWatch{}, true // and while alertd was restarting
+	step(stopped)
+	step(stopped)
+	sink.off = false
+	if got := step(stopped); len(got) != 0 {
+		t.Fatalf("an alert nobody accepted was not raised: %+v", got)
 	}
-	if got := step(map[string]any{"running": true, "last_cycle_ts": now, "consecutive_failures": 0}); len(got) != 0 {
-		t.Fatalf("nothing more to say: %+v", got)
+	sink.own[0].LastSeen = now - 600
+	if got := step(stopped); len(got) != 1 || !*got[0].Active {
+		t.Fatalf("guardd has gone quiet: %+v", got)
+	}
+
+	// Switched off while the alert is open: closed without "it works again".
+	_ = srv.Close()
+	GuarddConfigPath = filepath.Join(dir, "guardd.json")
+	savedMarker := GuarddIdleMarker
+	GuarddIdleMarker = filepath.Join(dir, "guardd-idle")
+	t.Cleanup(func() { GuarddIdleMarker = savedMarker })
+	for path, text := range map[string]string{GuarddConfigPath: `{"mode": "off"}`, GuarddIdleMarker: "off"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := step(nil); len(got) != 1 || !got[0].Retired {
+		t.Fatalf("switched off: %+v", got)
 	}
 }
