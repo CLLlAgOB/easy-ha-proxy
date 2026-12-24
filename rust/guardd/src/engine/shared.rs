@@ -1146,7 +1146,7 @@ impl Shared {
     fn poll_cycle(
         &self,
         tables: Result<TableRead, String>,
-        counters: Option<(i64, i64)>,
+        counters: Option<CounterSample>,
         read_at: i64,
     ) -> Result<Value, String> {
         let mut problems: Vec<String> = Vec::new();
@@ -1390,7 +1390,7 @@ pub fn run(shared: Arc<Shared>) {
         })
     };
     let mut next_maintenance = Instant::now() + Duration::from_secs_f64(maintenance_every);
-    let mut counters: Option<(i64, i64)> = None;
+    let mut counters: Option<CounterSample> = None;
     let mut counters_read: Option<Instant> = None;
     while !shared.stop.load(Ordering::SeqCst) {
         crate::watchdog::beat();
@@ -1423,7 +1423,14 @@ pub fn run(shared: Arc<Shared>) {
         if !shared.stop.load(Ordering::SeqCst)
             && counters_read.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
         {
-            counters = crate::runtime::request_counters(&shared.config.haproxy_socket);
+            let lines_read = shared.engine().lines_read;
+            counters = crate::runtime::request_counters(&shared.config.haproxy_socket).map(
+                |(pid, requests)| CounterSample {
+                    pid,
+                    requests,
+                    lines_read,
+                },
+            );
             counters_read = Some(Instant::now());
         }
         if Instant::now() >= next_maintenance {

@@ -406,7 +406,8 @@ frontend fe_https
     bind unix@/var/lib/haproxy/mtls-{{ loop.index }}.sock mode 0600 user haproxy name mtls_{{ loop.index }} ssl crt {{ haproxy_certs_dir | default('/etc/haproxy/certs') }} ca-file {{ mtls_dir }}/trust-{{ ca_id }}.pem verify optional ca-ignore-err all crt-ignore-err all alpn h2,http/1.1 accept-proxy no-tls-tickets ssl-min-ver TLSv1.2 curves X25519:secp384r1:prime256v1
 {% endfor %}
     mode http
-    option dontlognull
+    # Empty TLS connections must also stay out of req_tot, which guardd compares with the access log.
+    option http-ignore-probes
 
     # Slowloris
     timeout http-request {{ sd.http_request_timeout | default('5s') }}

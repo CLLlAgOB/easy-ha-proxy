@@ -798,9 +798,19 @@ pub fn dismiss_candidate(
     Ok(json!({"dismissed": dismissed}))
 }
 
+/// HAProxy's HTTP request counter (`pid`, `req_tot`) paired with the engine's
+/// `lines_read` before the socket read, so a sample taken before a burst was
+/// read from the log cannot become the baseline for the quiet spell after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CounterSample {
+    pub pid: i64,
+    pub requests: i64,
+    pub lines_read: u64,
+}
+
 /// Whether the log stopped reaching the engine: no line read for
-/// LOG_BLIND_SECONDS while HAProxy answered requests all along (its CumReq,
-/// counted per process: a reload starts the count again).
+/// LOG_BLIND_SECONDS while HAProxy answered requests all along (its HTTP
+/// frontends' `req_tot`, counted per process: a reload starts the count again).
 #[derive(Debug, Default)]
 pub(crate) struct LogWatch {
     lines_seen: u64,
@@ -813,17 +823,20 @@ impl LogWatch {
         &mut self,
         now: i64,
         lines_read: u64,
-        counters: Option<(i64, i64)>,
+        counters: Option<CounterSample>,
         cursor_error: Option<&str>,
         path: &str,
     ) -> Option<String> {
+        let fresh = counters
+            .filter(|c| c.lines_read == lines_read)
+            .map(|c| (c.pid, c.requests));
         if lines_read != self.lines_seen || self.quiet_since == 0 || now < self.quiet_since {
             self.lines_seen = lines_read;
             self.quiet_since = now;
-            self.base = counters;
+            self.base = fresh;
             return None;
         }
-        let (pid, requests) = counters?;
+        let (pid, requests) = fresh?;
         let base = match self.base {
             Some((p, r)) if p == pid && r <= requests => r,
             _ => {

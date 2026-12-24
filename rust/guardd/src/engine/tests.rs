@@ -676,16 +676,23 @@ fn a_replaced_log_is_not_read_twice() {
 
 #[test]
 fn a_log_that_stops_growing_under_traffic_is_blind() {
+    let sample = |pid, requests, lines_read| {
+        Some(CounterSample {
+            pid,
+            requests,
+            lines_read,
+        })
+    };
     let mut w = LogWatch::default();
     let path = "/var/log/haproxy.log";
-    assert!(w.check(1000, 5, Some((10, 100)), None, path).is_none());
+    assert!(w.check(1000, 5, sample(10, 100, 5), None, path).is_none());
     // Quiet and no requests: a quiet gateway, not a blind log.
-    assert!(w.check(1400, 5, Some((10, 120)), None, path).is_none());
+    assert!(w.check(1400, 5, sample(10, 120, 5), None, path).is_none());
     // Requests kept coming for five minutes, no line was read.
     let blind = w.check(
         1400,
         5,
-        Some((10, 160)),
+        sample(10, 160, 5),
         Some("x is not a regular file"),
         path,
     );
@@ -696,9 +703,43 @@ fn a_log_that_stops_growing_under_traffic_is_blind() {
         "{blind:?}"
     );
     // A reload starts HAProxy's count again: no verdict on a new process.
-    assert!(w.check(1500, 5, Some((11, 3)), None, path).is_none());
+    assert!(w.check(1500, 5, sample(11, 3, 5), None, path).is_none());
     // A line read clears it.
-    assert!(w.check(1510, 6, Some((11, 500)), None, path).is_none());
+    assert!(w.check(1510, 6, sample(11, 500, 6), None, path).is_none());
+}
+
+#[test]
+fn a_burst_read_before_counters_refresh_is_not_blind() {
+    let sample = |pid, requests, lines_read| {
+        Some(CounterSample {
+            pid,
+            requests,
+            lines_read,
+        })
+    };
+    let mut w = LogWatch::default();
+    let path = "/var/log/haproxy.log";
+    // Baseline before a burst: 5 lines read, 100 requests counted.
+    assert!(w.check(1000, 5, sample(10, 100, 5), None, path).is_none());
+    // A 53-request burst is read from the log across two 10 s cycles while the
+    // cached HAProxy counter sample is still the pre-burst reading (taken at
+    // lines_read == 5, within the 30 s counter refresh interval).
+    assert!(w.check(1010, 37, sample(10, 100, 5), None, path).is_none());
+    assert!(w.check(1020, 58, sample(10, 100, 5), None, path).is_none());
+    // Next cycle is quiet; the stale sample is still ignored until refreshed.
+    assert!(w.check(1030, 58, sample(10, 100, 5), None, path).is_none());
+    // Counter refresh after the 30 s interval finally reports 153 requests at
+    // lines_read == 58, followed by 11 minutes of total silence.
+    assert!(w.check(1040, 58, sample(10, 153, 58), None, path).is_none());
+    assert!(w.check(1320, 58, sample(10, 153, 58), None, path).is_none());
+    assert!(w.check(1680, 58, sample(10, 153, 58), None, path).is_none());
+    // If unlogged traffic really arrives after the quiet baseline was latched,
+    // LogWatch still reports it.
+    let blind = w.check(1700, 58, sample(10, 203, 58), None, path);
+    assert!(
+        blind.as_deref().is_some_and(|b| b.contains("50 requests")),
+        "{blind:?}"
+    );
 }
 
 // A cursor saved by an older guardd has no newest stamp: it is taken from
