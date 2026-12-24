@@ -40,6 +40,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/agent/go.mod
@@ -80,6 +82,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go/agent/go.mod
@@ -136,3 +140,48 @@ jobs:
           dpkg-query --show --showformat='${Version}' haproxy-awslc | grep -Eq '^3[.]4[.]'
       - name: Qualify vendor and TLS patches against a signed disposable repository
         run: sudo env EHP_MIGRATION_DISPOSABLE=1 EHP_REPO_ROOT="$GITHUB_WORKSPACE" EHP_AGENT="$RUNNER_TEMP/easy-ha-proxy-agent" "$RUNNER_TEMP/haproxymigrate-smoke.test" -test.v -test.run '^TestDisposableHAProxyPatch$'
+
+  distribution-package:
+    name: Distribution package (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 12
+            branch: '2.6'
+            image: debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+          - name: Debian 13
+            branch: '3.0'
+            image: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+          - name: Ubuntu 24.04
+            branch: '2.8'
+            image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+          - name: Ubuntu 26.04
+            branch: '3.2'
+            image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/agent/go.mod
+          cache: false
+      - name: Build the package smoke test
+        working-directory: go/agent
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/haproxy-package-smoke" ./cmd/haproxy-package-smoke
+      # The generated configuration must load and hold on the HAProxy each
+      # supported system installs by default: 2.6 accepted a Host header with
+      # two names, and a directive 2.4 did not know went unnoticed.
+      - name: Exercise the real configuration on the distribution's HAProxy
+        run: >-
+          docker run --rm
+          -v "$GITHUB_WORKSPACE:/src:ro" -w /src
+          -v "$RUNNER_TEMP/haproxy-package-smoke:/usr/local/bin/haproxy-package-smoke:ro"
+          -e DEBIAN_FRONTEND=noninteractive
+          ${{ matrix.image }}
+          sh -c 'apt-get -o Acquire::Retries=3 update -qq &&
+          apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends haproxy openssl >/dev/null &&
+          haproxy-package-smoke --expected-branch ${{ matrix.branch }}'

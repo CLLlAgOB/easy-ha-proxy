@@ -172,12 +172,22 @@ func hasField(line, token string) bool {
 	return false
 }
 
+const openHost = "open.example.test"
+
 // fixtureBackend is the auth/content backend: HEAD answers the forward-auth
-// subrequest, GET serves the site body.
+// subrequest, GET serves the site body. openHost is let in without a session,
+// like a site with a bypass rule.
 type fixtureBackend struct {
 	mu           sync.Mutex
 	authFailure  bool
 	authRequests []map[string]string
+	served       int
+}
+
+func (b *fixtureBackend) servedCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.served
 }
 
 func (b *fixtureBackend) setAuthFailure(v bool) {
@@ -196,14 +206,14 @@ func (b *fixtureBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		cookie := r.Header.Get("Cookie")
 		b.mu.Lock()
-		b.authRequests = append(b.authRequests, map[string]string{"path": r.URL.Path, "cookie": cookie})
+		b.authRequests = append(b.authRequests, map[string]string{"path": r.URL.Path, "cookie": cookie, "host": r.Header.Get("X-Forwarded-Host")})
 		fail := b.authFailure
 		b.mu.Unlock()
 		w.Header().Set("Content-Length", "0")
 		switch {
 		case fail:
 			w.WriteHeader(http.StatusServiceUnavailable)
-		case cookie == "session=allowed":
+		case cookie == "session=allowed" || r.Header.Get("X-Forwarded-Host") == openHost:
 			w.Header().Set("Remote-User", "test-user")
 			w.WriteHeader(http.StatusOK)
 		case cookie == "session=redirect":
@@ -214,6 +224,9 @@ func (b *fixtureBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	b.mu.Lock()
+	b.served++
+	b.mu.Unlock()
 	payload := []byte("fixture backend\n")
 	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 	w.WriteHeader(http.StatusOK)
@@ -331,7 +344,7 @@ func qualify(expected string) (map[string]any, error) {
 	keyPath, certPath := filepath.Join(base, "key.pem"), filepath.Join(base, "cert.pem")
 	if _, _, err := run(nil, "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
 		"-subj", "/CN=shop.example.test", "-addext",
-		"subjectAltName=DNS:shop.example.test,DNS:admin.example.test,IP:127.0.0.1",
+		"subjectAltName=DNS:shop.example.test,DNS:admin.example.test,DNS:"+openHost+",IP:127.0.0.1",
 		"-keyout", keyPath, "-out", certPath); err != nil {
 		return nil, fmt.Errorf("openssl: %w", err)
 	}
@@ -363,8 +376,13 @@ func qualify(expected string) (map[string]any, error) {
 		"backend_ip": "127.0.0.1", "backend_port": backendPort,
 		"authelia_enabled": true,
 	}
+	openSite := map[string]any{
+		"name": "open", "domain": openHost,
+		"backend_ip": "127.0.0.1", "backend_port": backendPort,
+		"authelia_enabled": true,
+	}
 	config, err := env.Render("haproxy.cfg.j2", map[string]any{
-		"sites":                        []map[string]any{shopSite},
+		"sites":                        []map[string]any{shopSite, openSite},
 		"site_defaults":                map[string]any{"ban_policy": "u02"},
 		"tcp_proxies":                  []map[string]any{},
 		"tcp":                          []map[string]any{},
@@ -497,9 +515,9 @@ func qualify(expected string) (map[string]any, error) {
 		return nil, fmt.Errorf("Runtime socket did not appear: %s", readLog())
 	}
 
-	// request dials 127.0.0.1:tlsPort but verifies the certificate against
-	// `host` (SNI + Host header), as Python's LocalTLSConnection does.
-	request := func(cookie, host string, tlsVersion uint16) (int, string, []byte, error) {
+	// requestAs dials 127.0.0.1:tlsPort and verifies the certificate against
+	// host (SNI); hostHeader is the Host header, or :authority over HTTP/2.
+	requestAs := func(cookie, host, hostHeader string, tlsVersion uint16, http2 bool) (int, string, []byte, error) {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(certPEM) {
 			return 0, "", nil, fmt.Errorf("cannot load the smoke certificate")
@@ -515,7 +533,8 @@ func qualify(expected string) (map[string]any, error) {
 				return http.ErrUseLastResponse
 			},
 			Transport: &http.Transport{
-				TLSClientConfig: cfg,
+				TLSClientConfig:   cfg,
+				ForceAttemptHTTP2: http2,
 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 					return net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(tlsPort)), 5*time.Second)
 				},
@@ -525,7 +544,7 @@ func qualify(expected string) (map[string]any, error) {
 		if err != nil {
 			return 0, "", nil, err
 		}
-		req.Host = host
+		req.Host = hostHeader
 		if cookie != "" {
 			req.Header.Set("Cookie", cookie)
 		}
@@ -534,11 +553,17 @@ func qualify(expected string) (map[string]any, error) {
 			return 0, "", nil, err
 		}
 		defer resp.Body.Close()
+		if http2 && resp.ProtoMajor != 2 {
+			return 0, "", nil, fmt.Errorf("HTTP/2 was not negotiated: %s", resp.Proto)
+		}
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return 0, "", nil, err
 		}
 		return resp.StatusCode, resp.Header.Get("Location"), body, nil
+	}
+	request := func(cookie, host string, tlsVersion uint16) (int, string, []byte, error) {
+		return requestAs(cookie, host, host, tlsVersion, false)
 	}
 
 	for _, host := range []string{"admin.example.test", "shop.example.test"} {
@@ -566,6 +591,40 @@ func qualify(expected string) (map[string]any, error) {
 		}
 	}
 	checks = append(checks, "Lua forward-auth: anonymous deny, authorized allow, login redirect")
+
+	// "Host: a,b": older HAProxy releases accept it, and the host ACLs match
+	// either name while the sign-in check sees the last one. A protected site
+	// was served by the rule of an open one.
+	for _, http2 := range []bool{false, true} {
+		for _, host := range []string{"admin.example.test", "shop.example.test"} {
+			for _, header := range []string{host + "," + openHost, openHost + "," + host,
+				host + "," + openHost + ":443"} {
+				before := backend.servedCount()
+				status, _, _, err := requestAs("", host, header, 0, http2)
+				if err != nil && http2 && strings.Contains(err.Error(), "PROTOCOL_ERROR") {
+					// Newer releases refuse the name before any rule runs.
+					status, err = http.StatusBadRequest, nil
+				}
+				if err != nil {
+					return nil, fmt.Errorf("Host %q, HTTP/2 %t: %w", header, http2, err)
+				}
+				if status != http.StatusBadRequest || backend.servedCount() != before {
+					return nil, fmt.Errorf("Host %q, HTTP/2 %t: must be refused with 400 and reach no site, got %d (%d served)",
+						header, http2, status, backend.servedCount()-before)
+				}
+			}
+		}
+		for _, header := range []string{openHost, openHost + ":443"} {
+			status, _, _, err := requestAs("", openHost, header, 0, http2)
+			if err != nil {
+				return nil, err
+			}
+			if status != http.StatusOK {
+				return nil, fmt.Errorf("Host %q, HTTP/2 %t: an open site must answer, got %d", header, http2, status)
+			}
+		}
+	}
+	checks = append(checks, "a Host header naming two sites is refused")
 
 	for _, v := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
 		status, _, _, err := request("session=allowed", "admin.example.test", v)
