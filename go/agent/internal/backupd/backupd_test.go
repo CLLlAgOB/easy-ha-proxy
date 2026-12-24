@@ -630,7 +630,7 @@ func TestPythonVectors(t *testing.T) {
 	if put != v.Put || get != v.Get {
 		t.Fatalf("sigv4 differs:\n%s\n%s", put, get)
 	}
-	got := retentionVictims(v.Names, map[string]any{"keep_daily": 7.0, "keep_weekly": 4.0, "keep_monthly": 6.0})
+	got := retentionVictims(v.Names, map[string]any{"keep_daily": 7.0, "keep_weekly": 4.0, "keep_monthly": 6.0}, "", "")
 	if strings.Join(got, ",") != strings.Join(v.Victims, ",") {
 		t.Fatalf("retention differs: got %d victims, python %d", len(got), len(v.Victims))
 	}

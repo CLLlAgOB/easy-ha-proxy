@@ -110,6 +110,7 @@ type Options struct {
 	SchedulePath          string
 	SchedulePassphrase    string
 	TimerDropinDir        string
+	MachineIDPath         string
 
 	MaxRequestBytes   int
 	MaxArchiveBytes   int64
@@ -181,6 +182,7 @@ func OptionsFromEnv() (Options, error) {
 		SchedulePath:          envOr("BACKUPD_SCHEDULE", "/etc/easy-ha-proxy/backup-schedule.json"),
 		SchedulePassphrase:    envOr("BACKUPD_SCHEDULE_PASSPHRASE", "/etc/easy-ha-proxy/backup-schedule.key"),
 		TimerDropinDir:        envOr("BACKUPD_TIMER_DROPIN", "/etc/systemd/system/easy-ha-proxy-backup.timer.d"),
+		MachineIDPath:         envOr("BACKUPD_MACHINE_ID", "/etc/machine-id"),
 
 		SFTPTimeoutSeconds:      plainEnvInt("BACKUPD_SFTP_TIMEOUT", 900),
 		S3TimeoutSeconds:        plainEnvInt("BACKUPD_S3_TIMEOUT", 900),

@@ -34,6 +34,7 @@ var (
 	bucketRe          = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,62}$`)
 	accessKeyRe       = regexp.MustCompile(`^[A-Za-z0-9/+=_-]{3,128}$`)
 	remoteDateRe      = regexp.MustCompile(`^` + regexp.QuoteMeta(remotePrefix) + `(\d{4})(\d{2})(\d{2})`)
+	remoteGatewayRe   = regexp.MustCompile(`-gw([0-9a-f]{12})` + regexp.QuoteMeta(ArchiveSuffix) + `$`)
 	s3KeyRe           = regexp.MustCompile(`<Key>([^<]+)</Key>`)
 	s3ErrorCodeRe     = regexp.MustCompile(`<Code>([A-Za-z0-9._-]{1,64})</Code>`)
 	shlexSafeRe       = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
@@ -71,6 +72,24 @@ func keepCount(value any, def, limit int64) (int64, error) {
 		n = limit
 	}
 	return n, nil
+}
+
+// keepCounts reads the retention of a destination. Keeping nothing at all is
+// refused: the policy runs after every upload.
+func keepCounts(req map[string]any) (daily, weekly, monthly int64, err error) {
+	if daily, err = keepCount(req["keep_daily"], 7, 365); err != nil {
+		return
+	}
+	if weekly, err = keepCount(req["keep_weekly"], 4, 260); err != nil {
+		return
+	}
+	if monthly, err = keepCount(req["keep_monthly"], 6, 120); err != nil {
+		return
+	}
+	if daily+weekly+monthly == 0 {
+		err = bErr("invalid", "keep at least one daily, weekly or monthly copy")
+	}
+	return
 }
 
 func destName(name any) string { return strings.ToLower(strings.TrimSpace(pyStr(name))) }
@@ -426,6 +445,12 @@ func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
 	if kind != "sftp" && kind != "s3" {
 		return nil, bErr("invalid", "unsupported destination type")
 	}
+	// Before anything is stored: a refused form must not have replaced the
+	// key or the password already in use.
+	keepDaily, keepWeekly, keepMonthly, err := keepCounts(req)
+	if err != nil {
+		return nil, err
+	}
 	existing := map[string]any{}
 	if rec, err := d.loadDestination(name); err == nil {
 		existing = rec
@@ -436,7 +461,7 @@ func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
 		}
 	}
 	if kind == "s3" {
-		return d.saveS3Destination(req, name, pathTarget, existing)
+		return d.saveS3Destination(req, name, pathTarget, existing, keepDaily, keepWeekly, keepMonthly)
 	}
 	host := strings.TrimSpace(pyStr(req["host"]))
 	if err := netpolicy.ValidateSSHHost(host); err != nil {
@@ -537,18 +562,6 @@ func (d *Daemon) saveDestination(req map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		source = "first-use"
-	}
-	keepDaily, err := keepCount(req["keep_daily"], 7, 365)
-	if err != nil {
-		return nil, err
-	}
-	keepWeekly, err := keepCount(req["keep_weekly"], 4, 260)
-	if err != nil {
-		return nil, err
-	}
-	keepMonthly, err := keepCount(req["keep_monthly"], 6, 120)
-	if err != nil {
-		return nil, err
 	}
 	verify, err := verifyMode(req["verify"], existing["verify"])
 	if err != nil {
@@ -683,7 +696,7 @@ func resolveS3Address(ctx context.Context, hostname string, allowPrivate bool) (
 	return selected, nil
 }
 
-func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, existing map[string]any) (map[string]any, error) {
+func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, existing map[string]any, keepDaily, keepWeekly, keepMonthly int64) (map[string]any, error) {
 	endpoint := strings.TrimRight(strings.TrimSpace(pyStr(req["endpoint"])), "/")
 	if hasControl(endpoint) {
 		return nil, bErr("invalid", "the endpoint URL is not valid")
@@ -742,18 +755,6 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 		region = "us-east-1"
 	}
 	region = truncRunes(region, 64)
-	keepDaily, err := keepCount(req["keep_daily"], 7, 365)
-	if err != nil {
-		return nil, err
-	}
-	keepWeekly, err := keepCount(req["keep_weekly"], 4, 260)
-	if err != nil {
-		return nil, err
-	}
-	keepMonthly, err := keepCount(req["keep_monthly"], 6, 120)
-	if err != nil {
-		return nil, err
-	}
 	verify, err := verifyMode(req["verify"], existing["verify"])
 	if err != nil {
 		return nil, err
@@ -1080,6 +1081,19 @@ func (d *Daemon) verifyRemoteCopy(record map[string]any, remoteFile, expected st
 	return true, "download", "", nil
 }
 
+// gatewayTag names this gateway in its off-host copies, so that several can
+// share a folder: a digest of the machine id, which systemd asks not to be
+// shown as it is. Empty when the host has none.
+func (d *Daemon) gatewayTag() string {
+	raw, err := os.ReadFile(d.Opts.MachineIDPath)
+	id := strings.TrimSpace(string(raw))
+	if err != nil || !identifierRe.MatchString(id) {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("easy-ha-proxy off-host copies:" + id))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
 func (d *Daemon) remoteArchiveName(backupID, archive string) string {
 	var created time.Time
 	ok := false
@@ -1093,7 +1107,11 @@ func (d *Daemon) remoteArchiveName(backupID, archive string) string {
 			created = time.Now()
 		}
 	}
-	return remotePrefix + created.UTC().Format("20060102-150405") + "-" + backupID + ArchiveSuffix
+	name := remotePrefix + created.UTC().Format("20060102-150405") + "-" + backupID
+	if tag := d.gatewayTag(); tag != "" {
+		name += "-gw" + tag
+	}
+	return name + ArchiveSuffix
 }
 
 func remoteChecksumBody(expected, remoteName string) []byte {
@@ -1128,9 +1146,28 @@ func (d *Daemon) remoteListing(record map[string]any) []string {
 }
 
 // retentionVictims: one per day as dailies, then one per ISO week, then one
-// per month; only recognised dated copies can be victims.
-func retentionVictims(names []string, record map[string]any) []string {
-	sorted := append([]string{}, names...)
+// per month; only recognised dated copies can be victims, and never the one
+// just uploaded. Copies of another gateway in the same folder are neither
+// counted nor removed. A copy without a gateway in its name, from a release
+// before the tag, is this gateway's own unless the folder is shared: then
+// nobody can tell whose it is, and it stays.
+func retentionVictims(names []string, record map[string]any, uploaded, gateway string) []string {
+	sorted := []string{}
+	untagged := []string{}
+	shared := false
+	for _, name := range names {
+		switch m := remoteGatewayRe.FindStringSubmatch(name); {
+		case m == nil:
+			untagged = append(untagged, name)
+		case m[1] == gateway:
+			sorted = append(sorted, name)
+		default:
+			shared = true
+		}
+	}
+	if !shared {
+		sorted = append(sorted, untagged...)
+	}
 	sort.Strings(sorted)
 	byDay := map[string]string{}
 	dated := map[string]bool{}
@@ -1186,8 +1223,8 @@ func retentionVictims(names []string, record map[string]any) []string {
 		}
 	}
 	victims := []string{}
-	for _, name := range names {
-		if dated[name] && !keep[name] {
+	for _, name := range sorted {
+		if dated[name] && !keep[name] && name != uploaded {
 			victims = append(victims, name)
 		}
 	}
@@ -1617,7 +1654,7 @@ func (d *Daemon) uploadSFTPBackup(record map[string]any, backupID, archive, remo
 	if moved {
 		delete(pending, stagingChecksum)
 	}
-	victims := retentionVictims(d.remoteListing(record), record)
+	victims := retentionVictims(d.remoteListing(record), record, remoteName, d.gatewayTag())
 	if len(victims) > 0 {
 		var prune strings.Builder
 		for _, name := range victims {
@@ -1704,7 +1741,7 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if victims := retentionVictims(listing, record); len(victims) > 0 {
+		if victims := retentionVictims(listing, record, remoteName, d.gatewayTag()); len(victims) > 0 {
 			pruned, err := d.s3Prune(record, victims)
 			if err != nil {
 				return nil, err

@@ -683,6 +683,15 @@ unverified and the retention policy does not run at all. The archive is also
 uploaded under a `.part` name and renamed, so an interrupted transfer cannot
 look like a finished backup to whatever prunes next.
 
+At least one daily, weekly or monthly copy has to be kept, and the copy just
+uploaded is never removed. Several gateways can share a folder: each name
+carries a mark of its gateway, and a gateway counts and removes only its own
+copies. This holds once every gateway that uses the folder runs release 1.3.5
+or newer and has sent a copy: until then give each its own folder. Copies
+without the mark, from older releases, then stay in a shared folder, and so do
+the copies of a gateway that was moved to another machine, because the mark
+follows the machine. Remove them by hand once they are no longer needed.
+
 A **schedule** can make and send a backup unattended. That needs a passphrase
 stored on this host, which is a real weakening and is treated as one: the
 schedule refuses to arm without it rather than quietly producing a weaker
