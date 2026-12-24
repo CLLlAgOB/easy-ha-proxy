@@ -461,6 +461,7 @@ func (d *Daemon) newJob(operation string, uploadID any, fields map[string]any) (
 	if err := d.atomicJSON(path, state, 0o640); err != nil {
 		return nil, err
 	}
+	d.pruneCompletedJobs()
 	return state, nil
 }
 
@@ -576,7 +577,10 @@ func deepCopyMap(m map[string]any) map[string]any {
 	return out
 }
 
-func (d *Daemon) listJobs() []map[string]any {
+func (d *Daemon) listJobs() []map[string]any { return d.scanJobs(d.Opts.ListLimit) }
+
+// scanJobs is every job, newest first; limit 0 is no limit.
+func (d *Daemon) scanJobs(limit int) []map[string]any {
 	matches, _ := filepath.Glob(filepath.Join(d.Opts.JobsDir(), "*.json"))
 	jobs := []map[string]any{}
 	d.jobCacheMu.Lock()
@@ -613,8 +617,8 @@ func (d *Daemon) listJobs() []map[string]any {
 		}
 	}
 	sortByCreatedDesc(jobs)
-	if len(jobs) > d.Opts.ListLimit {
-		jobs = jobs[:d.Opts.ListLimit]
+	if limit > 0 && len(jobs) > limit {
+		jobs = jobs[:limit]
 	}
 	// The cache keeps its own maps: callers get copies they may change.
 	for i, job := range jobs {
@@ -635,6 +639,32 @@ func (d *Daemon) activeJob() map[string]any {
 	return nil
 }
 
+// completedJobRetention is how long a finished job past the listed ones stays.
+const completedJobRetention = 90 * 24 * time.Hour
+
+// pruneCompletedJobs removes finished jobs older than the retention that are
+// past what the API lists, as the update broker does with its own. The caller
+// holds stateMu or is the startup recovery.
+func (d *Daemon) pruneCompletedJobs() {
+	cutoff := time.Now().Add(-completedJobRetention)
+	for i, job := range d.scanJobs(0) {
+		if i < d.Opts.ListLimit || !terminalStatus(job["status"]) {
+			continue
+		}
+		completed, ok := parseISO(pyStr(job["completed_at"]))
+		if !ok || !completed.Before(cutoff) {
+			continue
+		}
+		path, err := d.statePath(pyStr(job["id"]))
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.Printf("Cannot remove expired backup job %s: %v", filepath.Base(path), err)
+		}
+	}
+}
+
 func (d *Daemon) recoverStaleJobs() {
 	for _, job := range d.listJobs() {
 		if activeStatus(job["status"]) {
@@ -648,6 +678,7 @@ func (d *Daemon) recoverStaleJobs() {
 		_ = os.Remove(marker)
 	}
 	d.stopOrphanTransientJobs()
+	d.pruneCompletedJobs()
 }
 
 func (d *Daemon) stopOrphanTransientJobs() {

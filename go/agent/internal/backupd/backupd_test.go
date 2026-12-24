@@ -681,3 +681,36 @@ func TestCopyRecoverySourceKeepsGitAndSkipsPycache(t *testing.T) {
 		t.Fatalf("expected .pyc to be skipped, got err=%v", err)
 	}
 }
+
+func TestPruningKeepsListedPendingAndRecentJobs(t *testing.T) {
+	d := newTestDaemon(t)
+	d.Opts.ListLimit = 1
+	old := pyISO(time.Now().Add(-completedJobRetention - time.Hour))
+	recent := pyISO(time.Now().Add(-time.Hour))
+	saved := func(id, status, stamp string) string {
+		t.Helper()
+		path, err := d.statePath(strings.Repeat(id, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.atomicJSON(path, map[string]any{"id": strings.Repeat(id, 32), "operation": "backup",
+			"status": status, "created_at": stamp, "completed_at": stamp}, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	stale := saved("a", "completed", old)
+	queued := saved("b", "queued", old)
+	done := saved("c", "failed", recent)
+	if _, err := d.newJob("backup", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expired backup job: %v", err)
+	}
+	for _, path := range []string{queued, done} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("job removed by pruning: %v", err)
+		}
+	}
+}

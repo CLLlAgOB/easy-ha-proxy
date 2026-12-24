@@ -383,7 +383,41 @@ func defaultBackupConfiguration(out io.Writer, directory string) (string, error)
 		}
 	}
 	fmt.Fprintf(out, "Configuration backup: %s\n", dest)
+	pruneConfigurationBackups(out, filepath.Dir(dest), time.Now())
 	return dest, nil
+}
+
+// Configuration copies are kept for this long, and the latest ones always.
+const (
+	configurationBackupRetention = 90 * 24 * time.Hour
+	configurationBackupsKept     = 20
+)
+
+var configurationBackupRe = regexp.MustCompile(`^\d{8}T\d{12}Z$`)
+
+// pruneConfigurationBackups removes old copies BackupConfiguration made; they
+// hold the installation's secrets, so they are not kept forever. Anything
+// under another name is not touched.
+func pruneConfigurationBackups(out io.Writer, root string, now time.Time) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	var names []string // ReadDir sorts them: oldest first
+	for _, entry := range entries {
+		if entry.IsDir() && configurationBackupRe.MatchString(entry.Name()) {
+			names = append(names, entry.Name())
+		}
+	}
+	for _, name := range names[:max(0, len(names)-configurationBackupsKept)] {
+		made, err := time.Parse("20060102T150405Z", name[:15]+"Z")
+		if err != nil || now.Sub(made) < configurationBackupRetention {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, name)); err != nil {
+			fmt.Fprintf(out, "Cannot remove the old configuration backup %s: %v\n", name, err)
+		}
+	}
 }
 
 // RequireConfiguration checks that managed config files and playbook exist.

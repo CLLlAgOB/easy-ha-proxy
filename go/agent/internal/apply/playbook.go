@@ -354,6 +354,13 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	report()
+	var ran []string
+	for _, e := range run {
+		ran = append(ran, e.parts...)
+	}
+	for _, line := range stages.Housekeeping(ctx, mode, ran) {
+		fmt.Fprintln(stdout, line)
+	}
 	recap(stdout, r)
 	return 0
 }

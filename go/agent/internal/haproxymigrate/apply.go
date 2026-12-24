@@ -1264,6 +1264,9 @@ func (e *Engine) Apply(identifier string, exerciseRollback bool) (map[string]any
 		}
 		if strVal(e.State["phase"]) == "committed" {
 			e.refreshRepository()
+			// The new version is in place and verified; a leftover directory
+			// is retried by the next update and does not fail this one.
+			_, _ = e.prune()
 		}
 		summary = e.Summary()
 		return nil

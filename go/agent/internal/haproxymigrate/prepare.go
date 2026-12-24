@@ -72,6 +72,8 @@ func randomHex32() string {
 	return hex.EncodeToString(b)
 }
 
+var errMaintenanceBusy = migErr("Another maintenance operation is running")
+
 func (e *Engine) withLock(fn func() error) error {
 	if e.lockDepth > 0 {
 		return fn()
@@ -93,7 +95,7 @@ func (e *Engine) withLock(fn func() error) error {
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
-			return migErr("Another maintenance operation is running")
+			return errMaintenanceBusy
 		}
 		return err
 	}
@@ -874,21 +876,17 @@ func (e *Engine) downloadExact(pkg, version, destination string) (PackageRecord,
 			if err := json.Unmarshal(raw, &prev); err != nil {
 				continue
 			}
-			for _, rec := range pkgRecords(prev["target_packages"]) {
-				archive := filepath.Join(folder, pkg+".deb")
-				if rec.Package == pkg && rec.Version == version && isRegularFile(archive) {
-					if d, err := fileDigest(archive); err == nil && d == rec.SHA256 {
-						if b, err := os.ReadFile(archive); err == nil {
-							if err := os.WriteFile(destination, b, 0o600); err == nil {
-								found = true
-								break
-							}
-						}
-					}
-				}
+			// After a rollback the installed version is the one the transaction
+			// replaced, so its former packages count as well.
+			archive := savedArchive(folder, prev, pkg, version)
+			if archive == "" {
+				continue
 			}
-			if found {
-				break
+			if b, err := os.ReadFile(archive); err == nil {
+				if err := os.WriteFile(destination, b, 0o600); err == nil {
+					found = true
+					break
+				}
 			}
 		}
 		if !found {

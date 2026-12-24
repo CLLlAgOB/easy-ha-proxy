@@ -141,6 +141,18 @@ configuration. `check-updates` contacts GitHub and registries but does not run
 After an OS-package update, the assistant asks whether to reboot and defaults to
 No. If deferred, use the `reboot` action later or run `sudo systemctl reboot`.
 
+After an update has passed its health check, it cleans up behind itself:
+superseded Docker images of the project (its own builds, and the Authelia, Redis
+and mail relay versions it used to run), finished HAProxy package transactions
+and the `.deb` files `apt-get` downloaded. An image that any container uses, even
+a stopped one, and images of other software stay. The versions of Authelia, Redis
+and the mail relay are matched by their exact tag, so one of those you use only
+for one-off `docker run --rm` commands is removed as well and downloaded again on
+the next run. The current images stay for an offline restore; restoring an older
+backup offline can need an image version it names loaded again. An update that
+fails removes nothing. The run's log shows what was removed in lines starting
+with `cleanup:`.
+
 Normal updates replace program files under `/opt/easy-ha-proxy/source` and
 re-render generated runtime files from the existing root-owned configuration in
 `/etc/easy-ha-proxy`; they do not replace that managed configuration with files
