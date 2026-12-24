@@ -1,23 +1,23 @@
 server:
-  address: "{{ authelia_server_address }}"
+  address: {{ authelia_server_address | string | to_json(ensure_ascii=False) }}
 
 log:
-  level: "{{ authelia_log_level }}"
+  level: {{ authelia_log_level | string | to_json(ensure_ascii=False) }}
   format: json
-  file_path: "{{ authelia_log_file_path }}"
+  file_path: {{ authelia_log_file_path | string | to_json(ensure_ascii=False) }}
   keep_stdout: true
   
 session:
-  name: "{{ authelia_session_name }}"
-  secret: "{{ authelia_session_secret }}"
-  same_site: "{{ authelia_session_same_site }}"
-  expiration: "{{ authelia_session_expiration }}"
-  inactivity: "{{ authelia_session_inactivity }}"
-  remember_me: "{{ authelia_session_remember_me }}"
+  name: {{ authelia_session_name | string | to_json(ensure_ascii=False) }}
+  secret: {{ authelia_session_secret | string | to_json(ensure_ascii=False) }}
+  same_site: {{ authelia_session_same_site | string | to_json(ensure_ascii=False) }}
+  expiration: {{ authelia_session_expiration | string | to_json(ensure_ascii=False) }}
+  inactivity: {{ authelia_session_inactivity | string | to_json(ensure_ascii=False) }}
+  remember_me: {{ authelia_session_remember_me | string | to_json(ensure_ascii=False) }}
   cookies:
-    - domain: "{{ authelia_cookie_domain }}"
-      authelia_url: "{{ authelia_portal_url }}"
-      default_redirection_url: "{{ authelia_default_redirection_url }}"
+    - domain: {{ authelia_cookie_domain | string | to_json(ensure_ascii=False) }}
+      authelia_url: {{ authelia_portal_url | string | to_json(ensure_ascii=False) }}
+      default_redirection_url: {{ authelia_default_redirection_url | string | to_json(ensure_ascii=False) }}
 {# Extra sign-in domains (vars.yml authelia_extra_domains, set on the panel's
    Authelia settings page): a cookie domain each, with its own portal. #}
 {% for _extra in authelia_extra_domains | default([], true) %}
@@ -27,39 +27,41 @@ session:
 {% endfor %}
 {% if authelia_session_redis_enabled | default(true) %}
   redis:
-    host: "{{ authelia_session_redis_host }}"
+    host: {{ authelia_session_redis_host | string | to_json(ensure_ascii=False) }}
     port: {{ authelia_session_redis_port }}
     database_index: {{ authelia_session_redis_database | default(0) }}
     maximum_active_connections: {{ authelia_session_redis_max_active | default(8) }}
     minimum_idle_connections: {{ authelia_session_redis_max_idle | default(4) }}
-    timeout: "{{ authelia_session_redis_timeout | default('5s') }}"
+    timeout: {{ authelia_session_redis_timeout | default('5s') | string | to_json(ensure_ascii=False) }}
 {% endif %}
 
 storage:
+{# As it always was: encoding a hand-set key with a backslash would change its
+   meaning, and Authelia could no longer read its database. #}
   encryption_key: "{{ authelia_storage_key }}"
   local:
-    path: "{{ authelia_storage_local_path }}"
+    path: {{ authelia_storage_local_path | string | to_json(ensure_ascii=False) }}
 
 authentication_backend:
-  refresh_interval: "{{ authelia_auth_refresh_interval }}"
+  refresh_interval: {{ authelia_auth_refresh_interval | string | to_json(ensure_ascii=False) }}
   file:
-    path: "{{ authelia_users_file_path }}"
+    path: {{ authelia_users_file_path | string | to_json(ensure_ascii=False) }}
     watch: {{ authelia_users_watch | default(true) | ternary('true', 'false') }}
     password:
-      algorithm: "{{ authelia_password_algorithm }}"
+      algorithm: {{ authelia_password_algorithm | string | to_json(ensure_ascii=False) }}
 
 regulation:
   modes: {{ authelia_regulation_modes | tojson }}
   max_retries: {{ authelia_regulation_max_retries }}
-  find_time: "{{ authelia_regulation_find_time }}"
-  ban_time: "{{ authelia_regulation_ban_time }}"
+  find_time: {{ authelia_regulation_find_time | string | to_json(ensure_ascii=False) }}
+  ban_time: {{ authelia_regulation_ban_time | string | to_json(ensure_ascii=False) }}
 
 {% if authelia_notifier_type == 'filesystem' %}
 notifier:
   disable_startup_check: false
   template_path: "/config/email_templates"
   filesystem:
-    filename: "{{ authelia_notifier_filesystem_filename }}"
+    filename: {{ authelia_notifier_filesystem_filename | string | to_json(ensure_ascii=False) }}
 
 {% elif authelia_notifier_type == 'smtp' %}
 notifier:
@@ -83,10 +85,10 @@ notifier:
 
 identity_validation:
   reset_password:
-    jwt_secret: "{{ authelia_jwt_secret }}"
+    jwt_secret: {{ authelia_jwt_secret | string | to_json(ensure_ascii=False) }}
 
 totp:
-  issuer: "{{ authelia_totp_issuer }}"
+  issuer: {{ authelia_totp_issuer | string | to_json(ensure_ascii=False) }}
   period: {{ authelia_totp_period }}
   skew: {{ authelia_totp_skew }}
 
@@ -126,7 +128,7 @@ totp:
 {%   endif %}
 {% endfor %}
 access_control:
-  default_policy: "{{ authelia_default_policy }}"
+  default_policy: {{ authelia_default_policy | string | to_json(ensure_ascii=False) }}
   rules:
     {{ (authelia_access_control_rules + _gate_rules) | to_nice_yaml(indent=2) | indent(4) }}
 

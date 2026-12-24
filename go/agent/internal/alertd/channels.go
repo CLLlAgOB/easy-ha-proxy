@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -264,6 +265,16 @@ func (e *EmailChannel) Available(cfg Config) bool {
 	return ok
 }
 
+// mailSubject is one header value: at most 200 characters, and encoded as
+// RFC 2047 when it is not plain ASCII (a site or a rule named in Russian).
+func mailSubject(subject string) string {
+	text := []rune(strings.ReplaceAll(strings.ReplaceAll(strings.ToValidUTF8(subject, "\uFFFD"), "\r", " "), "\n", " "))
+	if len(text) > 200 {
+		text = text[:200]
+	}
+	return strings.ReplaceAll(mime.BEncoding.Encode("utf-8", string(text)), "?= =?", "?=\r\n =?")
+}
+
 func (e *EmailChannel) Send(ctx context.Context, cfg Config, subject, body string) (bool, string) {
 	st, ok := e.readState()
 	if !ok {
@@ -278,10 +289,7 @@ func (e *EmailChannel) Send(ctx context.Context, cfg Config, subject, body strin
 		return false, "no valid recipient configured"
 	}
 
-	oneLine := strings.ReplaceAll(strings.ReplaceAll(subject, "\r", " "), "\n", " ")
-	if len(oneLine) > 200 {
-		oneLine = oneLine[:200]
-	}
+	oneLine := mailSubject(subject)
 	normBody := strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
 		sender, recipient, oneLine, normBody)

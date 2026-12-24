@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -447,6 +448,18 @@ func (d *Daemon) pruneConfigBackups(dir *os.File) {
 	}
 }
 
+// certificateNames reports whether cert is for domain. The common name counts
+// beside the alternative names, as when the certificate was installed: Go's
+// check alone refused such a certificate here, and every apply was rolled back.
+func certificateNames(cert *x509.Certificate, domain string) bool {
+	if cert.Subject.CommonName != "" {
+		named := *cert
+		named.DNSNames = append(slices.Clone(cert.DNSNames), cert.Subject.CommonName)
+		cert = &named
+	}
+	return cert.VerifyHostname(domain) == nil
+}
+
 func (d *Daemon) controlPlaneCertificates(domain string) ([][]byte, error) {
 	entries, err := os.ReadDir(d.Opts.CertsHAPDir)
 	if err != nil {
@@ -471,7 +484,7 @@ func (d *Daemon) controlPlaneCertificates(domain string) ([][]byte, error) {
 				continue
 			}
 			cert, err := x509.ParseCertificate(block.Bytes)
-			if err == nil && cert.VerifyHostname(domain) == nil {
+			if err == nil && certificateNames(cert, domain) {
 				certificates = append(certificates, cert.Raw)
 			}
 			break // only the leaf in a HAProxy PEM is served
