@@ -310,7 +310,9 @@ func LoadHAProxyYAML(kind string, raw []byte) (*pyyaml.Map, error) {
 	if !ok || doc == nil {
 		return nil, ValueErr("expected a YAML mapping")
 	}
-	return doc, ValidateConfigData(kind, doc)
+	// Whether a site has an HTTP check at all can depend on site_defaults in
+	// another file: ValidateEffectiveSites, which follows, judges its values.
+	return doc, validateConfigData(kind, doc, false)
 }
 
 // TemplateSyntax reports whether s carries a Jinja expression. Values that
@@ -480,7 +482,9 @@ func IsBool(v any) bool {
 	return ok
 }
 
-func ValidateSite(siteV any, index int) error {
+func ValidateSite(siteV any, index int) error { return validateSite(siteV, index, true) }
+
+func validateSite(siteV any, index int, healthCheck bool) error {
 	site, ok := pycompat.AsMap(siteV)
 	if !ok {
 		return ValueErr("sites[%d] must be an object", index)
@@ -492,7 +496,33 @@ func ValidateSite(siteV any, index int) error {
 	if _, err := ValidateDomain(pycompat.OrValue(site.Value("domain"), site.Value("name")), p+".domain", false); err != nil {
 		return err
 	}
+	if healthCheck {
+		if err := validateHealthCheck(site, p); err != nil {
+			return err
+		}
+	}
 	return validateSiteFields(site, p)
+}
+
+// validateHealthCheck: the address and the answer of the HTTP check. They are
+// not rendered for a TCP check or a passed-through site: a value left there
+// from before must not stop an update that never uses it.
+func validateHealthCheck(site *pycompat.Map, p string) error {
+	if jinja.Truthy(site.Value("tcp_check")) || jinja.Truthy(site.Value("tcp_passthrough")) {
+		return nil
+	}
+	if v := site.Value("health_uri"); v != nil && pycompat.Strip(v) != "" {
+		u := pycompat.Strip(v)
+		if !strings.HasPrefix(u, "/") || pycompat.Len(u) > 512 || unsafePathChars.MatchString(u) || strings.ContainsRune(u, '\\') {
+			return ValueErr("%s.health_uri: must start with '/' and contain no spaces", p)
+		}
+	}
+	if v := site.Value("health_status"); v != nil && pycompat.Strip(v) != "" {
+		if !httpStatusRe.MatchString(pycompat.Strip(v)) {
+			return ValueErr("%s.health_status: must be an HTTP status code (100-599)", p)
+		}
+	}
+	return nil
 }
 
 func validateSiteFields(site *pycompat.Map, p string) error {
@@ -637,17 +667,6 @@ func validateSiteFields(site *pycompat.Map, p string) error {
 			return ValueErr("%s.backend_ssl_ca: use an absolute file path under /etc/haproxy/ca or /etc/ssl/certs", p)
 		}
 	}
-	if v := site.Value("health_uri"); v != nil && pycompat.Strip(v) != "" {
-		u := pycompat.Strip(v)
-		if !strings.HasPrefix(u, "/") || pycompat.Len(u) > 512 || unsafePathChars.MatchString(u) || strings.ContainsRune(u, '\\') {
-			return ValueErr("%s.health_uri: must start with '/' and contain no spaces", p)
-		}
-	}
-	if v := site.Value("health_status"); v != nil && pycompat.Strip(v) != "" {
-		if !httpStatusRe.MatchString(pycompat.Strip(v)) {
-			return ValueErr("%s.health_status: must be an HTTP status code (100-599)", p)
-		}
-	}
 	for _, key := range []string{"err_window", "rate_window"} {
 		if t, ok := fieldText(site, key); ok && !haproxyTimeRe.MatchString(t) {
 			return ValueErr("%s.%s: must be a time such as 20s", p, key)
@@ -755,6 +774,9 @@ func validateSiteDefaults(defaults *pycompat.Map) error {
 		if v := defaults.Value(key); v != nil && v != "" {
 			return ValueErr("%s.%s may only be set on an individual site", label, key)
 		}
+	}
+	if err := validateHealthCheck(defaults, label); err != nil {
+		return err
 	}
 	if err := validateSiteFields(defaults, label); err != nil {
 		return err
@@ -980,7 +1002,15 @@ func PyEqual(a, b any) bool { return pycompat.Equal(a, b) }
 // ValidateEffectiveSites checks the same recursive merge that the template uses.
 func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 	defaults := config.Value("site_defaults")
+	sites, _ := websites.Value("sites").([]any)
 	if defaults == nil {
+		for i, item := range sites {
+			if site, ok := pycompat.AsMap(item); ok {
+				if err := validateHealthCheck(site, fmt.Sprintf("sites[%d]", i)); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}
 	sd, ok := defaults.(*pyyaml.Map)
@@ -990,7 +1020,6 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 	if err := validateSiteDefaults(sd); err != nil {
 		return err
 	}
-	sites, _ := websites.Value("sites").([]any)
 	for i, site := range sites {
 		target, err := jinja.CombineFilter(nil, sd, []any{site, true}, nil)
 		if err != nil {
@@ -1004,6 +1033,10 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 }
 
 func ValidateConfigData(kind string, data *pycompat.Map) error {
+	return validateConfigData(kind, data, true)
+}
+
+func validateConfigData(kind string, data *pycompat.Map, healthChecks bool) error {
 	if err := RejectUnsafeScalars(data); err != nil {
 		return err
 	}
@@ -1018,7 +1051,7 @@ func ValidateConfigData(kind string, data *pycompat.Map) error {
 			return ValueErr("sites must be a list of at most 500 items")
 		}
 		for i, s := range sites {
-			if err := ValidateSite(s, i); err != nil {
+			if err := validateSite(s, i, healthChecks); err != nil {
 				return err
 			}
 		}

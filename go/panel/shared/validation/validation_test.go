@@ -73,3 +73,42 @@ func TestLiteralIPsDoNotAcceptInterfaceScopes(t *testing.T) {
 		t.Error("refused an unscoped IPv6 address")
 	}
 }
+
+// A health_status left from before is refused only where HAProxy would get it,
+// which site_defaults decide too.
+func TestUnusedHealthCheckValuesDoNotStopTheConfiguration(t *testing.T) {
+	site := "sites:\n- name: app\n  domain: app.example.com\n  backend_ip: 192.0.2.10\n  backend_port: 8080\n"
+	bad := "  health_status: 52\n"
+	for _, tc := range []struct {
+		name, site, vars string
+		refused          bool
+	}{
+		{"TCP check", bad + "  tcp_check: true\n", "{health_status: 200}", false},
+		{"passed through", bad + "  tcp_passthrough: true\n", "{health_status: 200}", false},
+		{"TCP check by default", bad, "{tcp_check: true}", false},
+		{"HTTP check", bad + "  tcp_check: false\n", "{health_status: 200}", true},
+		{"HTTP check by default", bad, "{health_status: 200}", true},
+		{"HTTP check, no defaults", bad, "", true},
+		{"HTTP check over a TCP default", bad + "  tcp_check: false\n", "{tcp_check: true}", true},
+		{"no answer over a TCP default", bad + "  tcp_check:\n", "{tcp_check: true}", true},
+		{"a bad default that is used", "  tcp_check: false\n", "{tcp_check: true, health_status: 52}", true},
+		{"a bad address", "  health_uri: '/a b'\n", "", true},
+	} {
+		vars, err := LoadHAProxyYAML("vars", []byte("site_defaults: "+tc.vars+"\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		sites, err := LoadHAProxyYAML("websites", []byte(site+tc.site))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if err := ValidateEffectiveSites(vars, sites); (err != nil) != tc.refused {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	// What the panel saves is refused at once.
+	sites, _ := pyyaml.Load([]byte(site + bad))
+	if err := ValidateConfigData("websites", sites.(*pyyaml.Map)); err == nil {
+		t.Error("the panel saved a status HAProxy would get")
+	}
+}

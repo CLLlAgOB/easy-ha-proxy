@@ -185,3 +185,51 @@ func TestSameHAProxyVersionIsOfferedAsARestart(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// The alert and the job say why the installer stopped, not only that it did.
+func TestFailedComponentNamesTheReason(t *testing.T) {
+	d := newTestDaemon(t)
+	cli := filepath.Join(t.TempDir(), "cli")
+	saved := agentBinary
+	agentBinary = filepath.Join(filepath.Dir(cli), "agent")
+	t.Cleanup(func() { agentBinary = saved })
+	plan := planWith(map[string]any{"id": "os", "state": "available", "actionable": true})
+	for k, v := range map[string]any{"schema_version": 1, "source_channel": "github", "image_channel": "latest", "branch": "main"} {
+		plan[k] = v
+	}
+	fresh, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentBinary, []byte("#!/bin/sh\ncat <<'EOF'\n"+string(fresh)+"\nEOF\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\necho working\nprintf '\\nERROR: Invalid runtime YAML websites.yml: sites[3]: bad\\n' >&2\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.Opts.CLIPath = cli
+	j, err := d.newJob("apply", map[string]any{"components": []any{"os"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := d.acquireOperation(false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Opts.ConfigDir, "metadata.yml"), []byte("configuration_pending: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.applyWorker(j["id"].(string), lock, plan, []string{"os"}, nil)
+	failed, _ := d.loadJob(j["id"].(string), false)
+	if want := "component update failed: os (exit code 2): Invalid runtime YAML websites.yml: sites[3]: bad"; failed["error"] != want {
+		t.Fatalf("%v", failed["error"])
+	}
+	earlier := "\n=== Applying component: all ===\nERROR: old\n=== Applying component: os ===\nno reason\n"
+	if got := installerReason(earlier); got != "" {
+		t.Fatalf("another component's error: %q", got)
+	}
+	step := "apply playbook: haproxy/config: Decode: sites[0]: bad\nRECAP failed=1\n\nERROR: command failed with exit code 1.\n"
+	if got := installerReason(step); got != ": haproxy/config: Decode: sites[0]: bad" {
+		t.Fatalf("a failed step: %q", got)
+	}
+}

@@ -880,6 +880,29 @@ func (d *Daemon) autoCheckLoop() {
 	}
 }
 
+// installerReason is what the installer said last about why the running
+// component stopped, for the job and the alert: ": <reason>", or nothing.
+func installerReason(output string) string {
+	output = output[strings.LastIndex(output, componentHeading)+1:]
+	reason, step := "", ""
+	for _, line := range strings.Split(output, "\n") {
+		if text, ok := strings.CutPrefix(line, "ERROR: "); ok {
+			reason = strings.TrimSpace(text)
+		} else if text, ok := strings.CutPrefix(line, "apply playbook: "); ok {
+			step = strings.TrimSpace(text)
+		}
+	}
+	// The installer only repeats the exit code of a step that failed; the
+	// step itself has said why.
+	if step != "" && (reason == "" || strings.HasPrefix(reason, "command failed with exit code")) {
+		reason = step
+	}
+	if reason == "" {
+		return ""
+	}
+	return ": " + pyx.TruncRunes(reason, 500)
+}
+
 func (d *Daemon) updateCommand(component, sourceChannel, imageChannel, expectedRevision string) ([]string, error) {
 	if !allowedComponents[component] {
 		return nil, uErr("invalid", "unsupported update component")
@@ -1110,7 +1133,7 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 			}
 			combined = d.sanitizeLog(output)
 			if code != 0 {
-				return uErr("invalid", "component update failed: %s (exit code %d)", component, code)
+				return uErr("invalid", "component update failed: %s (exit code %d)%s", component, code, installerReason(output))
 			}
 			componentSeconds[component] = int64(time.Since(begun).Seconds())
 			applied++
