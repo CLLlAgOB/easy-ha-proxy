@@ -103,7 +103,8 @@ func shadowConflicts(destination string, data []byte) []string {
 	return conflicts
 }
 
-// activateServerPEM is _activate_server_pem.
+// activateServerPEM is _activate_server_pem. Without overridePin the PEM is
+// the operator's own (an upload or the internal CA) and is marked as such.
 func (d *Daemon) activateServerPEM(destination string, data []byte, overridePin, allowShadow bool) (bool, *int, string, string, error) {
 	d.certFilesMu.Lock()
 	defer d.certFilesMu.Unlock()
@@ -131,11 +132,22 @@ func (d *Daemon) activateServerPEM(destination string, data []byte, overridePin,
 	if prevErr != nil && !os.IsNotExist(prevErr) {
 		return false, nil, "", "", prevErr
 	}
+	unmark := func() {}
+	if !overridePin {
+		// Before the PEM: a renewal may run while HAProxy reloads.
+		undo, err := d.markOwnCertificate(stem(destination), data)
+		if err != nil {
+			return false, nil, "", "", err
+		}
+		unmark = undo
+	}
 	if err := certrestore.WriteHAProxyPEM(dir, name, data, 0o755); err != nil {
+		unmark()
 		return false, nil, "", "", err
 	}
 	rc, stdout, stderr := d.reloadHAProxy()
 	if !rcOK(rc) {
+		unmark()
 		if prevErr != nil {
 			if err := os.Remove(destination); err != nil {
 				return false, rc, stdout, stderr, err
@@ -370,13 +382,11 @@ func (d *Daemon) certStatusForDomain(domain string) map[string]any {
 		}
 		result["tooltip"] = "An HAProxy certificate exists without a Let's Encrypt lineage. It may come from an external or internal certificate authority."
 	default:
-		days := hapInfo.DaysLeft
-		if leInfo.DaysLeft < days {
-			days = leInfo.DaysLeft
-		}
-		warn := hapInfo.WarnDays
-		if leInfo.WarnDays < warn {
-			warn = leInfo.WarnDays
+		days, warn := hapInfo.DaysLeft, hapInfo.WarnDays
+		// A lineage left behind the operator's own certificate is not
+		// served, so its dates say nothing about the site.
+		if !d.isOwnCertificate(stem(hap)) {
+			days, warn = min(days, leInfo.DaysLeft), min(warn, leInfo.WarnDays)
 		}
 		switch {
 		case days < 0:

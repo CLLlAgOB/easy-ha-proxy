@@ -626,6 +626,9 @@ func (d *Daemon) handleInternalCARotate(body map[string]any) (int, map[string]an
 			return err
 		}
 		for _, a := range affected {
+			if _, err := d.markOwnCertificate(stem(a.path), replacement[a.path]); err != nil {
+				return err
+			}
 			if err := replaceServerPEMWithoutReload(a.path, replacement[a.path]); err != nil {
 				return err
 			}
@@ -642,6 +645,7 @@ func (d *Daemon) handleInternalCARotate(body map[string]any) (int, map[string]an
 				log.Printf("Failed to restore certificate %s", path)
 			}
 		}
+		d.markOwnCertificates()
 		if oldMoved {
 			if exists(internalDir) {
 				_ = os.RemoveAll(internalDir)

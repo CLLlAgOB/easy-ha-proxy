@@ -865,6 +865,11 @@ func (d *Daemon) restoreTrashItem(itemID string) (map[string]any, error) {
 			}
 		}
 	}
+	if kind == "haproxy_cert" {
+		d.certFilesMu.Lock()
+		d.markOwnCertificates()
+		d.certFilesMu.Unlock()
+	}
 	log.Printf("Restored %s %s from the trash", kind, pyx.StrOr(meta["name"]))
 	paths := []string{}
 	for _, t := range targets {

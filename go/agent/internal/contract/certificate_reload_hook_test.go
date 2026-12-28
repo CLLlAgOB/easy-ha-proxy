@@ -68,10 +68,15 @@ func TestItStillChecksTheUnitExists(t *testing.T) {
 	mustContain(t, tail, "systemctl cat", "reload tail")
 }
 
-func TestItReloadsAndFallsBackToRestart(t *testing.T) {
+func TestItNeverRestartsHAProxy(t *testing.T) {
+	// A refused reload means HAProxy cannot load its configuration: a
+	// restart would stop the process that still serves every site.
 	_, tail := reloadHookSourceAndTail(t)
 	mustContain(t, tail, "systemctl reload", "reload tail")
-	mustContain(t, tail, "systemctl restart", "reload tail")
+	mustContain(t, tail, "systemctl is-active", "reload tail")
+	if strings.Contains(tail, "systemctl restart") {
+		t.Error("the hook restarts HAProxy")
+	}
 }
 
 func TestAReloadThatFailsIsLoud(t *testing.T) {

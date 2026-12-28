@@ -27,6 +27,8 @@
     "Failed to put the standby certificate into service": "Не удалось ввести запасной сертификат в строй",
     "Failed to remove the standby certificate": "Не удалось удалить запасной сертификат",
     "While a name is on a standby it is held there. Renewal, a configuration apply and the orphan sweep all leave it alone, so the switch is not undone behind your back. Hand it back when Let's Encrypt is working again.": "Пока имя стоит на запасном, оно закреплено. Продление, применение конфигурации и уборка осиротевших файлов его не трогают, так что переключение не отменится у вас за спиной. Верните обратно, когда Let's Encrypt снова заработает.",
+    "A certificate you uploaded or issued from the internal CA is held the same way when an older Let's Encrypt certificate for the name is still here.": "Сертификат, который вы загрузили или выпустили от внутреннего CA, закрепляется так же, если для этого имени здесь ещё есть старый сертификат Let's Encrypt.",
+    "the Let's Encrypt certificate on disk is not valid today; issue a new one first": "Сертификат Let's Encrypt на диске сейчас недействителен. Сначала выпустите новый.",
     "Held": "Закреплено",
     "Hand back to Let's Encrypt": "Вернуть на Let's Encrypt",
     "Failed to hand the name back to Let's Encrypt": "Не удалось вернуть имя на Let's Encrypt",

@@ -74,7 +74,12 @@ func (f *pemFixture) issue(text string) {
 // it wrote the PEM (the handler's changed_when).
 func (f *pemFixture) build(lineage, dest string) bool {
 	f.t.Helper()
-	script, err := f.b.Set.RenderLocal(pemSingle, map[string]any{"lineage": lineage, "dest": dest})
+	return f.buildWith(pemSingle, lineage, dest)
+}
+
+func (f *pemFixture) buildWith(source, lineage, dest string) bool {
+	f.t.Helper()
+	script, err := f.b.Set.RenderLocal(source, map[string]any{"lineage": lineage, "dest": dest})
 	if err != nil {
 		f.t.Fatal(err)
 	}

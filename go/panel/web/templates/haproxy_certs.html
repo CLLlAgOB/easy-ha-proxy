@@ -424,6 +424,11 @@
       undone behind your back. Hand it back when Let's Encrypt is working
       again.
     </p>
+    <p class="mon-sub">
+      A certificate you uploaded or issued from the internal CA is held the
+      same way when an older Let's Encrypt certificate for the name is still
+      here.
+    </p>
 
     {% if standby_error %}
     <div class="text-danger table-meta" >{{ standby_error }}</div>
@@ -464,14 +469,14 @@
             {% endif %}
           </td>
           <td>
-            {% if entry.pinned %}
+            {% if entry.pinned or entry.own_certificate %}
               <span class="badge warn">Held</span>
             {% else %}
               In service
             {% endif %}
           </td>
           <td  class="text-right">
-            {% if entry.pinned %}
+            {% if entry.pinned or entry.own_certificate %}
             <form method="post"
                   data-confirm="{{ entry.domain }} → Let's Encrypt?" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -481,6 +486,8 @@
                 Hand back to Let's Encrypt
               </button>
             </form>
+            {% endif %}
+            {% if entry.pinned %}
             {% elif entry.can_be_put_away %}
             <form method="post"
                   data-confirm="{{ entry.domain }}?" class="inline">
@@ -490,7 +497,7 @@
               <input type="hidden" name="standby_slot" value="imported">
               <button type="submit" class="btn-small">Keep as a standby</button>
             </form>
-            {% elif not entry.has_usable_standby %}
+            {% elif not entry.has_usable_standby and not entry.own_certificate %}
               <span class="mon-sub">No standby</span>
             {% endif %}
           </td>

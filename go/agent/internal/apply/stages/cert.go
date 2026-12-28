@@ -12,6 +12,7 @@ import (
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/facts"
+	certificates "github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certd"
 )
 
 // The certificate stage: roles/cert's install, notify, hooks and renew
@@ -90,7 +91,62 @@ func certHooks(b *Builder) []engine.Step {
 		{Name: "Deploy certificate delivery hook (DEPLOY)",
 			Build: b.Template("906-deliver-certificates.sh.j2", "/etc/letsencrypt/renewal-hooks/deploy/906-deliver-certificates.sh", "root", "root", "0755")},
 		{Name: "Ensure HAProxy certs dir exists", Resource: b.Dir("{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}", "root", "root", "0755")},
+		markOwnCertificates(b),
 	}
+}
+
+// markOwnCertificates marks the uploaded and internal-CA certificates that
+// were installed before haproxy-certd marked them itself, so that the PEM
+// assembly below and the Certbot hook leave them alone.
+func markOwnCertificates(b *Builder) engine.Step {
+	opts := func(sys *engine.System) certificates.Options { return certificateDirs(b, sys) }
+	return engine.Step{Name: "Mark certificates that are not from Let's Encrypt", Resource: &engine.Func{Desc: "certificate marks",
+		CheckFn: func(sys *engine.System) (engine.Change, error) {
+			names := certificates.UnmarkedOwnCertificates(opts(sys))
+			return engine.Change{Needed: len(names) > 0, Summary: strings.Join(names, ", ")}, nil
+		},
+		ApplyFn: func(sys *engine.System) error { return certificates.MarkOwnCertificates(opts(sys)) }}}
+}
+
+const pemsHook = "/etc/letsencrypt/renewal-hooks/deploy/905-haproxy-pems-reload.sh"
+
+func certificateDirs(b *Builder, sys *engine.System) certificates.Options {
+	return certificates.Options{
+		HAProxyCertsDir:   sys.Path(b.S("{{ haproxy_certs_dir | default('/etc/haproxy/certs') }}")),
+		CertsAvailableDir: sys.Path(b.S("{{ haproxy_certs_available_dir | default('/etc/haproxy/certs-available') }}")),
+		CARootDir:         sys.Path(b.S("{{ haproxy_ca_root_dir | default('/etc/haproxy/certificate-authorities') }}")),
+		LetsEncryptRoot:   sys.Path("/etc/letsencrypt"),
+	}
+}
+
+// releaseInternalCertificate lets the lineage just issued for a site that
+// moved to Let's Encrypt replace its certificate from the internal CA. An
+// uploaded certificate stays: the site may name Let's Encrypt only by default.
+// The PEM is built here and not by the handler: when a later lineage fails the
+// handler does not run, and the next update would mark the certificate again.
+func releaseInternalCertificate(b *Builder, lineage string) engine.Resource {
+	return &engine.Func{Desc: "certificate mark of " + lineage,
+		CheckFn: func(sys *engine.System) (engine.Change, error) {
+			needed := false
+			for _, name := range unique([]string{lineage, keyTypeSuffix.ReplaceAllString(lineage, "")}) {
+				needed = needed || certificates.HeldInternalCertificate(certificateDirs(b, sys), name)
+			}
+			return engine.Change{Needed: needed, Summary: "leave the internal CA for Let's Encrypt"}, nil
+		},
+		ApplyFn: func(sys *engine.System) error {
+			for _, name := range unique([]string{lineage, keyTypeSuffix.ReplaceAllString(lineage, "")}) {
+				if opts := certificateDirs(b, sys); certificates.HeldInternalCertificate(opts, name) {
+					if err := certificates.ReleaseOwnCertificate(opts, name); err != nil {
+						return err
+					}
+				}
+			}
+			out, code, err := sys.RunEnv([]string{"RENEWED_LINEAGE=/etc/letsencrypt/live/" + lineage}, pemsHook)
+			if err == nil && code != 0 {
+				err = fmt.Errorf("%s: exit %d: %s", pemsHook, code, strings.TrimSpace(out))
+			}
+			return err
+		}}
 }
 
 // siteMaps reads a list of sites (mappings).
@@ -555,7 +611,7 @@ func certRenew(b *Builder) []engine.Step {
 						argv = append(argv, "-d", n)
 					}
 				}
-				loop.Items = append(loop.Items, &engine.Command{Argv: argv, Changes: true})
+				loop.Items = append(loop.Items, &engine.Command{Argv: argv, Changes: true}, releaseInternalCertificate(b, lin))
 			}
 			return loop, nil
 		}}

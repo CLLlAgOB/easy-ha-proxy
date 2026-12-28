@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
@@ -235,7 +236,7 @@ func (d *Daemon) listStandbyCertificates() map[string]any {
 			standbyAny = append(standbyAny, e)
 		}
 		domains = append(domains, map[string]any{"can_be_put_away": canPutAway, "domain": domain, "active": active,
-			"standbys": standbyAny, "pinned": pinned, "renewal_paused": pinned != "", "has_usable_standby": usable})
+			"standbys": standbyAny, "pinned": pinned, "own_certificate": pinned == "" && d.canReturnToLetsEncrypt(domain), "renewal_paused": pinned != "", "has_usable_standby": usable})
 	}
 	return map[string]any{"ok": true, "domains": domains}
 }
@@ -616,13 +617,25 @@ func (d *Daemon) activateStandbyCertificate(domain, slot any) (map[string]any, e
 		"issuer": described["issuer"], "not_after": described["not_after"], "reload_rc": rcValue(rc), "reload_error": stderr}, nil
 }
 
+// canReturnToLetsEncrypt tells whether the name serves the operator's own
+// certificate while a valid Let's Encrypt one is on disk for it.
+func (d *Daemon) canReturnToLetsEncrypt(stemName string) bool {
+	live := filepath.Join(d.leLiveDir(), stemName)
+	return d.isOwnCertificate(stemName) && isFile(filepath.Join(live, "privkey.pem")) && validToday(firstCertificate(filepath.Join(live, "fullchain.pem")))
+}
+
+func validToday(cert *x509.Certificate) bool {
+	now := time.Now()
+	return cert != nil && !now.Before(cert.NotBefore) && now.Before(cert.NotAfter)
+}
+
 func (d *Daemon) releaseToLetsEncrypt(domain any) (map[string]any, error) {
 	s, err := standbyKey(domain)
 	if err != nil {
 		return nil, err
 	}
 	d.standbyMu.Lock()
-	if d.readPin(s) == "" {
+	if d.readPin(s) == "" && !(d.isOwnCertificate(s) && isFile(filepath.Join(d.leLiveDir(), s, "fullchain.pem"))) {
 		d.standbyMu.Unlock()
 		return nil, vErr("that name is not being held on a standby")
 	}
@@ -647,6 +660,10 @@ func (d *Daemon) releaseToLetsEncrypt(domain any) (map[string]any, error) {
 			if _, _, err := validateServerPEM(data, stemDomain(name)); err != nil {
 				d.standbyMu.Unlock()
 				return nil, err
+			}
+			if !validToday(firstCertificate(fullchain)) {
+				d.standbyMu.Unlock()
+				return nil, vErr("the Let's Encrypt certificate on disk is not valid today; issue a new one first")
 			}
 		}
 		changes = append(changes, pemChange{name, data})

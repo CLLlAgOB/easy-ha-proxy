@@ -3,6 +3,26 @@ package stages
 // The cert handlers' PEM assembly scripts, word for word (templated like
 // the handler tasks, with lineage and dest as their loop variables).
 const (
+	// The operator's own certificate, uploaded or issued from the internal CA,
+	// is held while the PEM is the one haproxy-certd marked. A new
+	// <name>-ecdsa.pem or <name>-rsa.pem would be served before the one held
+	// or paused as <name>.pem; a pair already in service keeps renewing.
+	pemOwn = `held=("$dest")
+[ -f "$dest" ] || held+=("${dest%-ecdsa.pem}.pem" "${dest%-rsa.pem}.pem")
+for own in "${held[@]}"; do
+  name="$(basename "$own" .pem)"
+  if [ ! -f "$own" ] && [ -f "$available/.site-paused/$name.pem" ]; then
+    echo "Held: $name is paused; not deploying it" >&2
+    exit 0
+  fi
+  mark="$available/$name/.own-certificate"
+  if [ -s "$mark" ] && [ -f "$own" ] && [ "$(sha256sum < "$own")" = "$(cat "$mark")  -" ]; then
+    echo "Held: $own is not from Let's Encrypt; not replacing it" >&2
+    exit 0
+  fi
+done
+`
+
 	pemExplicit = `set -euo pipefail
 umask 077
 lineage={{ lineage | quote }}
@@ -40,7 +60,7 @@ if [ -s "$pin" ]; then
   echo "Held: $stem is on a standby certificate ($(cat "$pin")); not replacing it" >&2
   exit 0
 fi
-
+` + pemOwn + `
 tmp="$dest.tmp.$$"
 cat "$full" "$key" > "$tmp"
 if [ -f "$dest" ] && cmp -s "$tmp" "$dest" \
@@ -89,7 +109,7 @@ if [ -s "$pin" ]; then
   echo "Held: $stem is on a standby certificate ($(cat "$pin")); not replacing it" >&2
   exit 0
 fi
-
+` + pemOwn + `
 tmp="$dest.tmp.$$"
 cat "$full" "$key" > "$tmp"
 if [ -f "$dest" ] && cmp -s "$tmp" "$dest" \

@@ -295,6 +295,8 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	// A backup older than a site's pause brings back an active copy of the
 	// paused certificate: settle it before HAProxy reloads.
 	certWarnings := d.settleRestoredDuplicates()
+	// The rebuild below would put a restored lineage over a restored upload.
+	d.markOwnCertificates()
 	unlockFiles()
 	var pemRC *int
 	pemStdout, pemStderr := "", ""

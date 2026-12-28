@@ -27,20 +27,43 @@ is_pinned() {
   [[ -s "$CERTS_AVAILABLE/$stem/.pinned" ]]
 }
 
+# The operator's own certificate, uploaded or issued from the internal CA, is
+# not replaced by a Let's Encrypt lineage left over for the same name.
+# haproxy-certd records the SHA-256 of the PEM it installed; a PEM deleted or
+# replaced since then is not held.
+is_own() {
+  local mark="$CERTS_AVAILABLE/$1/.own-certificate" pem="$CERTS_DIR/$1.pem"
+  [[ -s "$mark" && -f "$pem" ]] || return 1
+  [[ "$(sha256sum < "$pem")" == "$(cat "$mark")  -" ]]
+}
+
 build_pem() (
   local lineage="$1"   # the lineage name (domain.local, domain.local-ecdsa ...)
   local dest="$2"      # /etc/haproxy/certs/domain.local-ecdsa.pem
 
-  local stem
+  local stem own
+  local -a names
   stem="$(basename "$dest" .pem)"
-  if [[ ! -f "$dest" && -f "$CERTS_AVAILABLE/.site-paused/$stem.pem" ]]; then
-    echo "Held: $stem is paused; not deploying it"
-    return 0
-  fi
+  names=("$stem")
+  # A new <name>-ecdsa.pem or <name>-rsa.pem would be served before the
+  # certificate held as <name>.pem. A pair already in service keeps renewing.
+  [[ -f "$dest" ]] || names+=("${stem%-ecdsa}" "${stem%-rsa}")
+  for own in "${names[@]}"; do
+    if [[ ! -f "$CERTS_DIR/$own.pem" && -f "$CERTS_AVAILABLE/.site-paused/$own.pem" ]]; then
+      echo "Held: $own is paused; not deploying it"
+      return 0
+    fi
+  done
   if is_pinned "$stem"; then
     echo "Held: $stem is on a standby certificate ($(cat "$CERTS_AVAILABLE/$stem/.pinned")); not replacing it"
     return 0
   fi
+  for own in "${names[@]}"; do
+    if is_own "$own"; then
+      echo "Held: $own has its own certificate, not from Let's Encrypt; not replacing it"
+      return 0
+    fi
+  done
 
   local fc="$LIVE_DIR/$lineage/fullchain.pem"
   local pk="$LIVE_DIR/$lineage/privkey.pem"
@@ -188,14 +211,20 @@ fi
 if systemctl cat "${HAPROXY_SERVICE}.service" >/dev/null 2>&1; then
   if systemctl reload "$HAPROXY_SERVICE"; then
     echo "Reloaded ${HAPROXY_SERVICE}"
-  elif systemctl restart "$HAPROXY_SERVICE"; then
-    echo "Restarted ${HAPROXY_SERVICE} (reload was refused)"
+  elif systemctl is-active --quiet "$HAPROXY_SERVICE"; then
+    # Never a restart here: HAProxy refuses a reload when it cannot load its
+    # configuration, and a restart would stop the process that still serves
+    # every site and then fail to start a new one.
+    echo "ERROR: certificates rebuilt but ${HAPROXY_SERVICE} refused to reload; it keeps serving the previous ones" >&2
+    exit 1
+  elif systemctl start "$HAPROXY_SERVICE"; then
+    echo "Started ${HAPROXY_SERVICE} (it was not running)"
   else
     # Loudly. A rebuilt certificate that is not being served is exactly the
     # failure this hook exists to prevent, and the last one was silent:
     # certbot reported "all renewals succeeded" and the notification mail
     # went out as usual.
-    echo "ERROR: certificates rebuilt but ${HAPROXY_SERVICE} would not reload" >&2
+    echo "ERROR: certificates rebuilt but ${HAPROXY_SERVICE} would not start" >&2
     exit 1
   fi
 else

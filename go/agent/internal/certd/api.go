@@ -571,6 +571,7 @@ func Run(opts Options) error {
 		_, _ = d.prepareCASubdir("internal", false)
 		_, _ = d.prepareCASubdir("external", false)
 	}
+	d.markOwnCertificates()
 	startup := []string{}
 	for _, id := range d.loadClientAuthIDs() {
 		if _, err := d.caCertificates(id); err != nil {

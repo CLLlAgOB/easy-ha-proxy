@@ -9,7 +9,7 @@ import (
 
 func TestCombinedImportKeepsActiveCertificateWhenSavingCAFails(t *testing.T) {
 	root := t.TempDir()
-	d := &Daemon{Opts: Options{HAProxyCertsDir: filepath.Join(root, "certs"), DryRun: true}}
+	d := &Daemon{Opts: Options{HAProxyCertsDir: filepath.Join(root, "certs"), CertsAvailableDir: filepath.Join(root, "available"), DryRun: true}}
 	ca := filepath.Join(root, "ca", "office.pem")
 	leaf := filepath.Join(d.Opts.HAProxyCertsDir, "office.example.test.pem")
 
@@ -37,7 +37,7 @@ func TestCombinedImportRestoresCAWhenServerCertificateFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			d := &Daemon{Opts: Options{HAProxyCertsDir: filepath.Join(root, "certs"), DryRun: true}}
+			d := &Daemon{Opts: Options{HAProxyCertsDir: filepath.Join(root, "certs"), CertsAvailableDir: filepath.Join(root, "available"), DryRun: true}}
 			ca := filepath.Join(root, "ca", "office.pem")
 			if err := os.Mkdir(filepath.Dir(ca), 0o700); err != nil {
 				t.Fatal(err)

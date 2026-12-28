@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -358,6 +359,11 @@ func (d *Daemon) handleCertsIssue(body map[string]any) (int, map[string]any) {
 		results = append(results, res)
 		if res["rc"] == 0 {
 			anyOK = true
+			if !d.Opts.DryRun {
+				if err := errors.Join(d.forgetOwnCertificate(lineage), d.forgetOwnCertificate(lineageBase)); err != nil {
+					panic(err)
+				}
+			}
 		}
 	}
 	var pemRC *int
