@@ -424,27 +424,33 @@ func safeReadFile(path string) ([]byte, *syscall.Stat_t, error) {
 
 // loadConfigData is _load_config_data: the root mapping and its rules list.
 func (c *Configd) loadConfigData() (*pyyaml.Map, []any, error) {
+	root, rules, _, err := c.loadConfigFile()
+	return root, rules, err
+}
+
+// loadConfigFile also returns the bytes read, for saveConfigData.
+func (c *Configd) loadConfigFile() (*pyyaml.Map, []any, []byte, error) {
 	cfg := c.Opts.ConfigFile
 	if _, err := os.Lstat(cfg); err != nil {
-		return nil, nil, newErr("FileNotFoundError", "Authelia config file not found: %s", cfg)
+		return nil, nil, nil, newErr("FileNotFoundError", "Authelia config file not found: %s", cfg)
 	}
 	raw, _, err := safeReadFile(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := utf8Error(raw); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	v, err := pyyaml.Load(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if !truthy(v) {
 		v = pyyaml.NewMap()
 	}
 	data, ok := v.(*pyyaml.Map)
 	if !ok {
-		return nil, nil, newErr("ValueError", "configuration.yml: root is not a dict")
+		return nil, nil, nil, newErr("ValueError", "configuration.yml: root is not a dict")
 	}
 	ac, present := data.Get("access_control")
 	if !present || ac == nil {
@@ -453,7 +459,7 @@ func (c *Configd) loadConfigData() (*pyyaml.Map, []any, error) {
 	}
 	acm, ok := ac.(*pyyaml.Map)
 	if !ok {
-		return nil, nil, newErr("ValueError", "configuration.yml: 'access_control' is not a dict")
+		return nil, nil, nil, newErr("ValueError", "configuration.yml: 'access_control' is not a dict")
 	}
 	rules, present := acm.Get("rules")
 	if !present || rules == nil {
@@ -462,9 +468,9 @@ func (c *Configd) loadConfigData() (*pyyaml.Map, []any, error) {
 	}
 	list, ok := rules.([]any)
 	if !ok {
-		return nil, nil, newErr("ValueError", "configuration.yml: 'access_control.rules' is not a list")
+		return nil, nil, nil, newErr("ValueError", "configuration.yml: 'access_control.rules' is not a list")
 	}
-	return data, list, nil
+	return data, list, raw, nil
 }
 
 func deepUpdate(dst, src *pyyaml.Map) {
@@ -665,7 +671,32 @@ var (
 	closeTempFile = func(f *os.File) error { return f.Close() }
 )
 
-func (c *Configd) saveConfigData(root *pyyaml.Map) error {
+// errConfigReplaced: something else, such as an update, replaced
+// configuration.yml since it was read.
+var errConfigReplaced = newErr("RuntimeError", "configuration.yml was replaced while it was being saved")
+
+// editConfig loads the configuration, lets edit change it and saves it. When
+// an update replaces the file meanwhile, the edit is made again on the new
+// one: saving the earlier copy would undo the update. A reply from edit ends
+// the request without saving.
+func (c *Configd) editConfig(edit func(root *pyyaml.Map, rules []any) map[string]any) (reply map[string]any, loadErr, saveErr error) {
+	for range 3 {
+		root, rules, raw, err := c.loadConfigFile()
+		if err != nil {
+			return nil, err, nil
+		}
+		if reply := edit(root, rules); reply != nil {
+			return reply, nil, nil
+		}
+		if saveErr = c.saveConfigData(root, raw); saveErr != errConfigReplaced {
+			break
+		}
+	}
+	return nil, nil, saveErr
+}
+
+// saveConfigData saves root; with previous set, only over that content.
+func (c *Configd) saveConfigData(root *pyyaml.Map, previous []byte) error {
 	cfg := c.Opts.ConfigFile
 	var prev *syscall.Stat_t
 	var st syscall.Stat_t
@@ -726,6 +757,13 @@ func (c *Configd) saveConfigData(root *pyyaml.Map) error {
 	}
 	if err := c.validateConfigViaAuthelia(tmpPath); err != nil {
 		return err
+	}
+	if previous != nil {
+		if current, _, err := safeReadFile(cfg); err != nil {
+			return err
+		} else if !bytes.Equal(current, previous) {
+			return errConfigReplaced
+		}
 	}
 	if err := os.Rename(tmpPath, cfg); err != nil {
 		return err
@@ -1008,24 +1046,29 @@ func (c *Configd) handleRulesSet(req *pyyaml.Map) map[string]any {
 	if err := c.rejectUnprotectedControlPlane(list); err != nil {
 		return map[string]any{"ok": false, "error": errText(err)}
 	}
-	root, oldRules, err := c.loadConfigData()
-	if err != nil {
-		return map[string]any{"ok": false, "error": "Could not read configuration.yml: " + errText(err)}
+	revision, revisionOK := req.Value("expected_revision").(string)
+	reply, loadErr, saveErr := c.editConfig(func(root *pyyaml.Map, oldRules []any) map[string]any {
+		if !revisionOK || !isHex64(revision) || !hmac.Equal([]byte(revision), []byte(rulesRevision(oldRules))) {
+			return map[string]any{"ok": false, "conflict": true,
+				"error": "Access rules changed since this page was loaded. Reload before editing."}
+		}
+		ac, ok := root.Value("access_control").(*pyyaml.Map)
+		if !ok {
+			ac = pyyaml.NewMap()
+			root.Set("access_control", ac)
+		}
+		ac.Set("rules", list)
+		return nil
+	})
+	if loadErr != nil {
+		return map[string]any{"ok": false, "error": "Could not read configuration.yml: " + errText(loadErr)}
 	}
-	revision, ok := req.Value("expected_revision").(string)
-	if !ok || !isHex64(revision) || !hmac.Equal([]byte(revision), []byte(rulesRevision(oldRules))) {
-		return map[string]any{"ok": false, "conflict": true,
-			"error": "Access rules changed since this page was loaded. Reload before editing."}
+	if reply != nil {
+		return reply
 	}
-	ac, ok := root.Value("access_control").(*pyyaml.Map)
-	if !ok {
-		ac = pyyaml.NewMap()
-		root.Set("access_control", ac)
-	}
-	ac.Set("rules", list)
-	if err := c.saveConfigData(root); err != nil {
-		log.Printf("rules_set: failed to save configuration: %v", err)
-		return map[string]any{"ok": false, "error": "Failed to save configuration.yml: " + errText(err)}
+	if saveErr != nil {
+		log.Printf("rules_set: failed to save configuration: %v", saveErr)
+		return map[string]any{"ok": false, "error": "Failed to save configuration.yml: " + errText(saveErr)}
 	}
 	return map[string]any{"ok": true, "message": "access_control rules updated"}
 }
@@ -1082,14 +1125,34 @@ func (c *Configd) handleSettingsUpdate(req *pyyaml.Map) (map[string]any, error) 
 		settings.Delete("secret")
 		settings.Delete("redis")
 	}
-	root, _, err := c.loadConfigData()
-	if err != nil {
-		return nil, err
+	cookies := ""
+	reply, loadErr, saveErr := c.editConfig(func(root *pyyaml.Map, _ []any) map[string]any {
+		if session, ok := cfg.Value("session").(*pyyaml.Map); ok && session.Value("cookies") != nil {
+			// The request brings the whole list as the panel read it; a domain
+			// migration may have just replaced the file with other domains.
+			live, _ := root.Value("session").(*pyyaml.Map)
+			if live == nil {
+				live = pyyaml.NewMap()
+			}
+			now := rulesRevision([]any{live.Value("cookies")})
+			if cookies != "" && cookies != now {
+				return map[string]any{"ok": false, "conflict": true,
+					"error": "Sign-in domains changed while the settings were being saved. Reload the page and save again."}
+			}
+			cookies = now
+		}
+		deepUpdate(root, cfg)
+		return nil
+	})
+	if loadErr != nil {
+		return nil, loadErr
 	}
-	deepUpdate(root, cfg)
-	if err := c.saveConfigData(root); err != nil {
-		log.Printf("Failed to save configuration (settings_update): %v", err)
-		return map[string]any{"ok": false, "error": "Failed to save configuration.yml: " + errText(err)}, nil
+	if reply != nil {
+		return reply, nil
+	}
+	if saveErr != nil {
+		log.Printf("Failed to save configuration (settings_update): %v", saveErr)
+		return map[string]any{"ok": false, "error": "Failed to save configuration.yml: " + errText(saveErr)}, nil
 	}
 	return map[string]any{"ok": true}, nil
 }

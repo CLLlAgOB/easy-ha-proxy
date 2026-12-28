@@ -1127,6 +1127,9 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 				authelia.Set(pair.k, pair.v)
 			}
 		}
+		if !truthy(existingMeta.Value("configuration_pending")) {
+			mergeRuntimeAuthelia(authelia, runtimeAutheliaConfig)
+		}
 	} else {
 		authelia = pyyaml.NewMap()
 		authelia.Set("authelia_enabled", true)
@@ -1600,6 +1603,7 @@ func CommandInstall(ctx *Context, args InstallArgs) error {
 		return err
 	}
 	defer closeInput()
+	runtimeIsCurrent := runtimeAutheliaIsCurrent("")
 	tm := args.TestMode
 	directory, err := ConfigureInteractively(ctx, ConfigureOptions{
 		Overwrite:         args.Reconfigure,
@@ -1656,14 +1660,22 @@ func CommandInstall(ctx *Context, args InstallArgs) error {
 	if !confirmed {
 		return installerErrorf("Installation cancelled. Configuration remains in %s.", directory)
 	}
+	if runtimeIsCurrent {
+		if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
+			return err
+		}
+		if _, err := SyncRuntimeAutheliaToManaged(ctx.Stdout, directory, ""); err != nil {
+			return err
+		}
+	}
 	managedPending := ManagedConfigurationIsPending(directory)
 	tags := InstallTags
 	if internalCA {
 		tags = InternalCAInstallTags
 	}
-	var extraVars map[string]any
+	extraVars := map[string]any{runtimeAutheliaVar: runtimeIsCurrent}
 	if args.Reconfigure || managedPending {
-		extraVars = map[string]any{"haproxy_admin_sync_managed_config": "true"}
+		extraVars["haproxy_admin_sync_managed_config"] = "true"
 	}
 	if err := RunPlaybook(ctx, tags, PlaybookOptions{ExtraVars: extraVars}); err != nil {
 		return err
@@ -1695,6 +1707,7 @@ func CommandConfigure(ctx *Context, args ConfigureArgs) error {
 	if err := HoldMaintenanceLock(""); err != nil {
 		return err
 	}
+	runtimeIsCurrent := runtimeAutheliaIsCurrent("")
 	directory, err := ConfigureInteractively(ctx, ConfigureOptions{
 		Overwrite:         true,
 		Mail:              args.Mail,
@@ -1723,7 +1736,7 @@ func CommandConfigure(ctx *Context, args ConfigureArgs) error {
 			tags = UpdateTags
 		}
 		if err := RunPlaybook(ctx, tags, PlaybookOptions{
-			ExtraVars: map[string]any{"haproxy_admin_sync_managed_config": "true"},
+			ExtraVars: map[string]any{"haproxy_admin_sync_managed_config": "true", runtimeAutheliaVar: runtimeIsCurrent},
 		}); err != nil {
 			return err
 		}

@@ -454,7 +454,7 @@ func saveSettingsFromForm(c *Ctx) (bool, string) {
 		return false, err.Error()
 	}
 	cfg.Set("totp", pycompat.NewMap("issuer", c.FormStrip("totp_issuer"), "period", period, "skew", skew))
-	resp := c.App.Deps.ConfigClient(pycompat.NewMap("action", "settings_update", "config", cfg), 5*time.Second)
+	resp := c.App.Deps.ConfigClient(pycompat.NewMap("action", "settings_update", "config", cfg), 90*time.Second)
 	if !truthy(resp.Value("ok")) {
 		return false, "Failed to save settings via authelia-configd: " + pyStr(resp.Value("error"))
 	}

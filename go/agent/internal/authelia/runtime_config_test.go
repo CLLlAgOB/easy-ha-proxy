@@ -38,7 +38,7 @@ access_control:
 	}
 }
 
-func TestRuntimeAccessRulesPreserveLiveOrderAndRejectInvalidInput(t *testing.T) {
+func TestRuntimeVariablesPreserveLiveRuleOrderAndRejectInvalidRules(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "configuration.yml")
 	existing := []any{pyyaml.NewMap()}
 	for _, test := range []struct {
@@ -56,7 +56,8 @@ func TestRuntimeAccessRulesPreserveLiveOrderAndRejectInvalidInput(t *testing.T) 
 			if err := os.WriteFile(path, []byte(test.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			rules, ok := RuntimeAccessRules(path, test.managed)
+			value, ok := RuntimeVariables(path, test.managed).Get(RulesVariable)
+			rules, _ := value.([]any)
 			if ok != test.good {
 				t.Fatalf("read returned ok=%v, want %v", ok, test.good)
 			}

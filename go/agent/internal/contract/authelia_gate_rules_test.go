@@ -9,7 +9,7 @@ import (
 )
 
 // Every update first copies the live access_control.rules into authelia.yml
-// (SyncRuntimeAutheliaRulesToManaged), the access-gate rules the template
+// (SyncRuntimeAutheliaToManaged), the access-gate rules the template
 // generated included. The template rendered those apart from the managed
 // list, with a blank line between, and the copy moved them into the list: the
 // first update after each installation rewrote configuration.yml and

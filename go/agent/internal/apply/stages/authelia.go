@@ -439,13 +439,13 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 	trustSrc := filepath.Join(b.RoleDir, "files", "mail_relay.d", "10-trust.sh")
 	const path = "/opt/authelia/configuration.yml"
 	template := b.Template("configuration.yml.j2", path, "authelia", "authelia", "0640")
-	useRuntimeRules := b.Bool("{{ authelia_plan_use_runtime_rules | default(false) | bool }}")
+	useRuntime := b.Bool("{{ authelia_use_runtime_settings | default(false) | bool }}")
 	deferred, _ := b.Shared[autheliaReconcileKey].(*deferredAuthelia)
 	steps := []engine.Step{
 		autheliaMailNotifyState(b),
 		{Name: "Deploy Authelia configuration", Register: "authelia_cfg_t",
 			Build: func(r *engine.Run) (engine.Resource, error) {
-				const rulesName = "authelia_access_control_rules"
+				const rulesName = authelia.RulesVariable
 				var managed any
 				if b.Set.Has(rulesName) {
 					rules, err := b.Set.Get(rulesName)
@@ -455,12 +455,17 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 					managed = managedAutheliaRules(rules, b.S("{{ root_domain }}"))
 					b.Set.SetFactRaw(rulesName, managed)
 				}
-				if r.Mode == engine.Plan && useRuntimeRules {
-					// Project the same sync that update does, without touching managed YAML.
-					if rules, ok := authelia.RuntimeAccessRules(r.Sys.Path(path), managed); ok {
-						managed = rules
-						b.Set.SetFactRaw(rulesName, rules)
-					}
+				if useRuntime {
+					// The installer copied these into the managed files at its
+					// start (a plan never does); the panel may have saved newer
+					// ones since. The next run copies them. Sites and extra
+					// sign-in domains stay as copied at the start.
+					authelia.RuntimeVariables(r.Sys.Path(path), managed).Each(func(name, value any) {
+						b.Set.SetFactRaw(name.(string), value)
+						if name == rulesName {
+							managed = value
+						}
+					})
 				}
 				if err := authelia.ValidateAccessRuleValues(managed); err != nil {
 					return nil, err

@@ -37,7 +37,7 @@ func TestSaveConfigDataFailurePreservesFileAndMode(t *testing.T) {
 		defer func() { syncTempFile = origSync }()
 		syncTempFile = func(f *os.File) error { return errors.New("injected sync error") }
 
-		err := c.saveConfigData(root)
+		err := c.saveConfigData(root, nil)
 		if err == nil || !strings.Contains(err.Error(), "injected sync error") {
 			t.Fatalf("expected sync error, got %v", err)
 		}
@@ -65,7 +65,7 @@ func TestSaveConfigDataFailurePreservesFileAndMode(t *testing.T) {
 			return errors.New("injected close error")
 		}
 
-		err := c.saveConfigData(root)
+		err := c.saveConfigData(root, nil)
 		if err == nil || !strings.Contains(err.Error(), "injected close error") {
 			t.Fatalf("expected close error, got %v", err)
 		}
@@ -89,7 +89,7 @@ func TestSaveConfigDataFailurePreservesFileAndMode(t *testing.T) {
 			t.Fatal(err)
 		}
 		cLink := NewConfigd(ConfigdOptions{ConfigFile: link, ValidateConfig: false})
-		if err := cLink.saveConfigData(root); err == nil {
+		if err := cLink.saveConfigData(root, nil); err == nil {
 			t.Fatal("expected symlink saveConfigData to fail")
 		}
 		got, _ := os.ReadFile(target)

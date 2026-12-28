@@ -767,7 +767,7 @@ func CommandPlan(ctx *Context, args PlanArgs) error {
 	if managedPending && component == "all" {
 		extraVars = map[string]any{"haproxy_admin_sync_managed_config": "true", "haproxy_apply_restored_config": "true"}
 	} else if !managedPending && isRegularFile(filepath.Join(directory, "authelia.yml")) {
-		extraVars = map[string]any{"authelia_plan_use_runtime_rules": true}
+		extraVars = map[string]any{runtimeAutheliaVar: true}
 	}
 	if err := RunPlaybook(ctx, tags, PlaybookOptions{CheckMode: true, ExtraVars: extraVars}); err != nil {
 		return err
@@ -896,7 +896,7 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 		if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
 			return err
 		}
-		if _, err := SyncRuntimeAutheliaRulesToManaged(ctx.Stdout, directory, ""); err != nil {
+		if _, err := SyncRuntimeAutheliaToManaged(ctx.Stdout, directory, ""); err != nil {
 			return err
 		}
 	}
@@ -955,6 +955,9 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 	}
 
 	extraVars := map[string]any{}
+	if !managedPending {
+		extraVars[runtimeAutheliaVar] = true
+	}
 	if managedPending && component == "all" {
 		extraVars["haproxy_admin_sync_managed_config"] = "true"
 		extraVars["haproxy_apply_restored_config"] = "true"
@@ -1110,6 +1113,16 @@ func CommandLanguage(ctx *Context, args LanguageArgs) error {
 			language = "en"
 		}
 	}
+	runtimeIsCurrent := runtimeAutheliaIsCurrent(directory)
+	if args.Apply {
+		// Extra sign-in domains are in the panel's vars.yml.
+		if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
+			return err
+		}
+		if _, err := SyncRuntimeAutheliaToManaged(ctx.Stdout, directory, ""); err != nil {
+			return err
+		}
+	}
 	variables, err := LoadYAMLMapping(varsPath)
 	if err != nil {
 		return err
@@ -1148,7 +1161,7 @@ func CommandLanguage(ctx *Context, args LanguageArgs) error {
 	if args.Apply {
 		if err := RunPlaybook(ctx, LanguageTags, PlaybookOptions{
 			Directory: directory,
-			ExtraVars: map[string]any{"haproxy_admin_force_recreate": "true"},
+			ExtraVars: map[string]any{"haproxy_admin_force_recreate": "true", runtimeAutheliaVar: runtimeIsCurrent},
 		}); err != nil {
 			return err
 		}
@@ -1323,10 +1336,11 @@ func CommandApplyRestored(ctx *Context, args ApplyRestoredArgs) error {
 			return err
 		}
 	}
-	if _, err := SyncRuntimeAutheliaRulesToManaged(ctx.Stdout, directory, ""); err != nil {
+	if _, err := SyncRuntimeAutheliaToManaged(ctx.Stdout, directory, ""); err != nil {
 		return err
 	}
 	extraVars := map[string]any{
+		runtimeAutheliaVar:                  runtimeAutheliaIsCurrent(directory),
 		"authelia_force_restart":            "true",
 		"haproxy_admin_force_recreate":      "true",
 		"haproxy_admin_sync_managed_config": "true",

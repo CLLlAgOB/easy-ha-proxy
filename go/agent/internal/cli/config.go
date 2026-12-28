@@ -939,9 +939,32 @@ func syncRuntimeHAProxyConfig(out io.Writer, directory, runtimeDir string, previ
 	return true, nil
 }
 
-// SyncRuntimeAutheliaRulesToManaged persists Authelia access_control.rules
-// edited in the panel into managed authelia.yml before rendering.
-func SyncRuntimeAutheliaRulesToManaged(out io.Writer, directory, runtimeConfig string) (bool, error) {
+// runtimeAutheliaVar tells the Authelia stage to take the panel's rules and
+// settings from the live configuration once more when it renders the file: the
+// panel can save them while the run is still busy with the earlier stages.
+// Only for runs whose managed copy came from that file, never when a pending
+// configuration or a new domain has to replace it.
+const runtimeAutheliaVar = "authelia_use_runtime_settings"
+
+// runtimeAutheliaIsCurrent reports whether the live Authelia configuration
+// belongs to the installed gateway and no managed configuration waits to
+// replace it.
+func runtimeAutheliaIsCurrent(directory string) bool {
+	if directory == "" {
+		directory = ConfigDir()
+	}
+	return fileExists(filepath.Join(directory, "metadata.yml")) && !ManagedConfigurationIsPending(directory)
+}
+
+// SyncRuntimeAutheliaToManaged copies the access rules and the settings saved
+// on the panel's Authelia pages into managed authelia.yml, which the next run
+// renders. The panel writes them only to the live configuration.yml.
+func SyncRuntimeAutheliaToManaged(out io.Writer, directory, runtimeConfig string) (bool, error) {
+	return syncRuntimeAuthelia(out, directory, runtimeConfig, nil)
+}
+
+// A preview receives the document in memory, as in syncRuntimeHAProxyConfig.
+func syncRuntimeAuthelia(out io.Writer, directory, runtimeConfig string, preview map[string]*pyyaml.Map) (bool, error) {
 	if directory == "" {
 		directory = ConfigDir()
 	}
@@ -959,20 +982,36 @@ func SyncRuntimeAutheliaRulesToManaged(out io.Writer, directory, runtimeConfig s
 	if err != nil {
 		return false, err
 	}
-	current := managed.Value("authelia_access_control_rules")
-	rules, ok := authelia.RuntimeAccessRules(runtimeConfig, current)
-	if !ok || yamlValuesEqual(rules, current) {
+	changed := mergeRuntimeAuthelia(managed, runtimeConfig)
+	if len(changed) == 0 {
 		return false, nil
+	}
+	if preview != nil {
+		preview["authelia.yml"] = managed
+		return true, nil
 	}
 	if _, err := BackupConfiguration(out, directory); err != nil {
 		return false, err
 	}
-	managed.Set("authelia_access_control_rules", pyyaml.DeepCopy(rules))
 	if err := WriteYAML(managedPath, managed, 0o600); err != nil {
 		return false, err
 	}
-	fmt.Fprintln(out, "Synchronized Authelia access rules edited in the panel into the managed update source.")
+	fmt.Fprintf(out, "Synchronized Authelia access rules and settings edited in the panel into the managed update source: %s.\n", strings.Join(changed, ", "))
 	return true, nil
+}
+
+// mergeRuntimeAuthelia sets what the panel owns in managed from the live
+// configuration and returns the names that changed.
+func mergeRuntimeAuthelia(managed *pyyaml.Map, runtimeConfig string) []string {
+	var changed []string
+	authelia.RuntimeVariables(runtimeConfig, managed.Value(authelia.RulesVariable)).Each(func(key, value any) {
+		if current, ok := managed.Get(key); ok && yamlValuesEqual(current, value) {
+			return
+		}
+		managed.Set(key, pyyaml.DeepCopy(value))
+		changed = append(changed, key.(string))
+	})
+	return changed
 }
 
 // OfflineRestoreRequiredImages resolves all container/native images required by

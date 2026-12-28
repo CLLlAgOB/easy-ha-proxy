@@ -289,6 +289,9 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	if _, err := syncRuntimeHAProxyConfig(ctx.Stdout, directory, "", preview); err != nil {
 		return err
 	}
+	if _, err := syncRuntimeAuthelia(ctx.Stdout, directory, "", preview); err != nil {
+		return err
+	}
 	pickSource := func(name string) string {
 		return filepath.Join(directory, name)
 	}
@@ -478,7 +481,7 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 		title = "Test-to-production promotion"
 	}
 	fmt.Fprintf(ctx.Stdout, "\n%s preview: %s -> %s\n", title, oldDomain, newDomain)
-	fmt.Fprintln(ctx.Stdout, "Runtime UI vars/sites/TCP are used as the current source of truth.")
+	fmt.Fprintln(ctx.Stdout, "Runtime UI vars/sites/TCP and Authelia rules/settings are used as the current source of truth.")
 	for _, ch := range changes {
 		fmt.Fprintf(ctx.Stdout, "  %s: %s -> %s\n", ch.Path, ch.Before, ch.After)
 	}
@@ -573,6 +576,17 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	}
 	if strings.TrimSpace(confirmInput) != confirmWord {
 		return installerErrorf("Domain migration cancelled; no files were changed.")
+	}
+	// The plan and the confirmation take minutes, and the panel stays in use.
+	newer := map[string]*pyyaml.Map{}
+	if _, err := syncRuntimeHAProxyConfig(ctx.Stdout, directory, "", newer); err != nil {
+		return err
+	}
+	if _, err := syncRuntimeAuthelia(ctx.Stdout, directory, "", newer); err != nil {
+		return err
+	}
+	if len(newer) > 0 {
+		return installerErrorf("Sites or Authelia settings were changed in the panel after this plan was made. Nothing was migrated; run the command again.")
 	}
 
 	backup, err := BackupConfiguration(ctx.Stdout, directory)

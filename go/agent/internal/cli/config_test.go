@@ -239,7 +239,7 @@ func TestSyncRuntimeAutheliaRules(t *testing.T) {
 	_ = WriteText(runtimePath, "access_control:\n  default_policy: deny\n  rules:\n    - domain: ha.example.test\n      policy: one_factor\n    - domain: docker.example.test\n      policy: two_factor\n", 0o600)
 
 	var out bytes.Buffer
-	changed, err := SyncRuntimeAutheliaRulesToManaged(&out, managedDir, runtimePath)
+	changed, err := SyncRuntimeAutheliaToManaged(&out, managedDir, runtimePath)
 	if err != nil || !changed {
 		t.Fatalf("expected rules sync: changed=%v err=%v", changed, err)
 	}
@@ -250,14 +250,14 @@ func TestSyncRuntimeAutheliaRules(t *testing.T) {
 	}
 
 	// Idempotent when equal.
-	changed, err = SyncRuntimeAutheliaRulesToManaged(&out, managedDir, runtimePath)
+	changed, err = SyncRuntimeAutheliaToManaged(&out, managedDir, runtimePath)
 	if err != nil || changed {
 		t.Fatalf("expected no-op when equal: changed=%v err=%v", changed, err)
 	}
 
 	// Empty list never wipes existing managed rules.
 	_ = WriteText(runtimePath, "access_control:\n  default_policy: deny\n  rules: []\n", 0o600)
-	changed, err = SyncRuntimeAutheliaRulesToManaged(&out, managedDir, runtimePath)
+	changed, err = SyncRuntimeAutheliaToManaged(&out, managedDir, runtimePath)
 	if err != nil || changed {
 		t.Fatalf("empty rule list must not wipe managed rules")
 	}
@@ -271,7 +271,7 @@ func TestSyncRuntimeAutheliaRules(t *testing.T) {
 		"- top list\n",
 	} {
 		_ = WriteText(runtimePath, bad, 0o600)
-		if changed, err := SyncRuntimeAutheliaRulesToManaged(&out, managedDir, runtimePath); err != nil || changed {
+		if changed, err := SyncRuntimeAutheliaToManaged(&out, managedDir, runtimePath); err != nil || changed {
 			t.Fatalf("broken runtime YAML %q should be ignored: changed=%v err=%v", bad, changed, err)
 		}
 	}
