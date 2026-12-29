@@ -435,3 +435,16 @@ func TestMarkInstallationCompleteAndDNSPreflight(t *testing.T) {
 	}
 	_ = pyyaml.NewMap()
 }
+
+// The closing status check compares the Certbot hooks with the source, so
+// whatever brings a new source has to install them too.
+func TestEveryUpdateThatBringsSourceInstallsTheCertificateHooks(t *testing.T) {
+	for component := range SourceUpdateComponents {
+		if component == ChangesComponent {
+			continue // its tags follow the changed files
+		}
+		if tags := splitTags(UpdateComponentTags[component]); !containsString(tags, "crt-hooks") {
+			t.Errorf("%s: %v", component, tags)
+		}
+	}
+}

@@ -83,7 +83,8 @@ func certNotify(b *Builder) []engine.Step {
 func certHooks(b *Builder) []engine.Step {
 	return []engine.Step{
 		{Name: "Ensure Certbot deploy-hooks directory exists", Resource: b.Dir("/etc/letsencrypt/renewal-hooks/deploy", "root", "root", "0755")},
-		{Name: "Install jq (for manifest reading)", Tags: restoreNet,
+		// Only when missing: a daemons update must not depend on apt.
+		{Name: "Install jq (for manifest reading)", Tags: restoreNet, When: func(*engine.Run) bool { return !b.Exists("/usr/bin/jq", false) },
 			Resource: &engine.AptInstall{Names: []string{"jq"}, UpdateCache: true, CacheValid: b.aptValid()}},
 		{Name: "Deploy HAProxy PEM assembly & reload hook (DEPLOY)",
 			Build: b.Template("905-haproxy-pems-reload.sh.j2", "/etc/letsencrypt/renewal-hooks/deploy/905-haproxy-pems-reload.sh", "root", "root", "0755")},

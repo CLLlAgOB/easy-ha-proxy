@@ -70,7 +70,8 @@ const (
 		"ha-adm-controld,ha-adm-backupd,ha-adm-updated,ha-adm-metricsd,ha-adm-guardd," +
 		"ha-adm-alertd,ha-adm-update,ha-adm-start,status"
 
-	DaemonTags = "ha-adm-native,aut-daemons,ha-adm-daemons,status"
+	// The certificate daemon runs the Certbot hooks, so they move with it.
+	DaemonTags = "crt-hooks,ha-adm-native,aut-daemons,ha-adm-daemons,status"
 
 	HostServiceTags = "crt-install,crt-hooks,crt-notify,ha-install,apparmor,geo,ha-cfg," +
 		"ha-adm-native,ha-adm-install,ha-adm-healthd,ha-adm-backupd,ha-adm-updated," +
