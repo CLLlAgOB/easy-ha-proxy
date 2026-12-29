@@ -97,6 +97,9 @@ func (d *Daemon) migrationStatusDigest() (string, error) {
 	return digest, nil
 }
 
+const noRollbackArchive = "The package of the installed HAProxy version is not available, so a failed transition could not be undone. " +
+	"See the HAProxy status on this page."
+
 func (d *Daemon) migrationOffer(plan map[string]any) map[string]any {
 	platform := migrationPlatform()
 	result := func(state, reason string) map[string]any {
@@ -112,6 +115,9 @@ func (d *Daemon) migrationOffer(plan map[string]any) map[string]any {
 	details := pyx.Map(m["haproxy"]["details"])
 	if platform.Target == "" || details["qualified"] != true {
 		return result("blocked", "Migration requires "+haproxypkg.SupportedHosts)
+	}
+	if details["rollback_archive"] == false {
+		return result("blocked", noRollbackArchive)
 	}
 	if details["branch"] == platform.Target && details["binary_matches"] == true {
 		return result("blocked", "The target HAProxy branch is already installed; use updates within its branch")
@@ -266,6 +272,9 @@ func (d *Daemon) automaticMigrationOffer(plan, op map[string]any, recoveryBlocke
 	}
 	if current {
 		return result(false, true, "The target HAProxy branch is already installed; use updates within its branch")
+	}
+	if details["rollback_archive"] == false {
+		return result(false, false, noRollbackArchive)
 	}
 	return result(true, false, "Configuration checks, package preparation and the transition run automatically after confirmation.")
 }

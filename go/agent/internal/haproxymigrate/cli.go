@@ -21,12 +21,12 @@ var (
 // RunCLI implements "easy-ha-proxy-agent haproxy-migrate <action> [flags]".
 func RunCLI(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
-		fmt.Fprintln(stderr, "usage: easy-ha-proxy-agent haproxy-migrate <prepare|migrate|patch|apply|rollback|recover|status> [flags]")
+		fmt.Fprintln(stderr, "usage: easy-ha-proxy-agent haproxy-migrate <prepare|migrate|patch|apply|rollback|recover|status|keep-package> [flags]")
 		return 2
 	}
 	action := args[0]
 	switch action {
-	case "prepare", "migrate", "patch", "apply", "rollback", "recover", "status":
+	case "prepare", "migrate", "patch", "apply", "rollback", "recover", "status", "keep-package":
 	default:
 		fmt.Fprintf(stderr, "unsupported haproxy-migrate action: %s\n", action)
 		return 2
@@ -36,6 +36,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	txID := fs.String("id", "", "")
 	exerciseRollback := fs.Bool("exercise-rollback", false, "")
 	expectedVersion := fs.String("expected-version", "", "")
+	watchdog := fs.Bool("watchdog", false, "")
 	reinstall := fs.Bool("reinstall", false, "")
 	webProgress := fs.Bool("web-progress", false, "")
 	maintRev := fs.String("maintenance-revision", "", "")
@@ -134,7 +135,9 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--id is required")
 			return 2
 		}
-		result, err = engine.Recover(*txID)
+		result, err = engine.Recover(*txID, *watchdog)
+	case "keep-package":
+		result, err = map[string]any{"ok": true}, engine.KeepInstalled()
 	case "status":
 		if *txID == "" {
 			fmt.Fprintln(stderr, "--id is required")
@@ -155,6 +158,9 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		}
 		if failure := strVal(engine.State["failure"]); failure != "" {
 			payload["failure"] = failure
+		}
+		if failure := strVal(engine.State["rollback_failure"]); failure != "" {
+			payload["rollback_failure"] = failure
 		}
 		raw, _ := json.Marshal(payload)
 		fmt.Fprintln(stderr, string(raw))

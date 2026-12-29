@@ -182,6 +182,20 @@ func savedArchive(folder string, state map[string]any, name, version string) str
 // settledJournal is the journal of a transaction that is over; nil for one
 // that is not, or for anything that is not a transaction of ours.
 func (e *Engine) settledJournal(path, id string) map[string]any {
+	state := e.ownedJournal(path, id)
+	switch strVal(state["phase"]) {
+	case "committed", "rolled_back", "aborted":
+		return state
+	case "preparing", "prepared":
+		if unixNowFloat()-floatVal(state["updated_at"]) > stalePreparation {
+			return state
+		}
+	}
+	return nil
+}
+
+// ownedJournal is the journal of a transaction of ours, nil for anything else.
+func (e *Engine) ownedJournal(path, id string) map[string]any {
 	owned := func(info os.FileInfo) bool {
 		st, ok := info.Sys().(*syscall.Stat_t)
 		return ok && (!requireRootOwner || st.Uid == 0) && info.Mode().Perm()&0o077 == 0
@@ -206,13 +220,5 @@ func (e *Engine) settledJournal(path, id string) map[string]any {
 	if json.Unmarshal(raw, &state) != nil || strVal(state["id"]) != id {
 		return nil
 	}
-	switch strVal(state["phase"]) {
-	case "committed", "rolled_back", "aborted":
-		return state
-	case "preparing", "prepared":
-		if unixNowFloat()-floatVal(state["updated_at"]) > stalePreparation {
-			return state
-		}
-	}
-	return nil
+	return state
 }

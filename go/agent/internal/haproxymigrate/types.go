@@ -60,6 +60,8 @@ type Paths struct {
 	SigningKey   string
 	Binary       string
 	Source       string
+	// BootUnit finishes an interrupted operation after a restart of the host.
+	BootUnit string
 }
 
 // DefaultPaths returns the standard production gateway paths.
@@ -78,6 +80,7 @@ func DefaultPaths() Paths {
 		SigningKey:   "/usr/share/keyrings/easy-ha-proxy-haproxy-community.asc",
 		Binary:       "/usr/sbin/haproxy",
 		Source:       "/opt/easy-ha-proxy/source",
+		BootUnit:     "/etc/systemd/system/easy-ha-proxy-haproxy-recover.service",
 	}
 }
 
@@ -100,6 +103,10 @@ var (
 	nowFunc          = time.Now
 	sleepFunc        = time.Sleep
 	engineBinaryFunc = os.Executable
+	bootIDFunc       = func() string {
+		raw, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		return strings.TrimSpace(string(raw))
+	}
 )
 
 var (
@@ -360,7 +367,7 @@ func (h *SystemHost) Watchdog(directory, unit, recoveryBinary string) error {
 		"/usr/bin/systemd-run", "--quiet", "--collect", "--unit=" + unit,
 		"--on-active=300s", "--timer-property=AccuracySec=1s",
 		"--property=Restart=on-failure", "--property=RestartSec=10s",
-		filepath.Join(directory, recoveryBinary), "haproxy-migrate", "recover", "--id", filepath.Base(directory),
+		filepath.Join(directory, recoveryBinary), "haproxy-migrate", "recover", "--watchdog", "--id", filepath.Base(directory),
 	}
 	_, err := h.Command(argv, CmdOpts{Check: true})
 	return err

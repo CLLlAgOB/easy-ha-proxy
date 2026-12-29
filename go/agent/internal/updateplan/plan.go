@@ -353,7 +353,7 @@ func BuildUpdatePlan(o Options) (M, error) {
 	protected := false
 	if o.IncludeHAProxy {
 		haproxy = probeHAProxy(runner, haproxyPaths{binary: mapPath(haproxyBinary), lastUpdate: mapPath(haproxyLastUpdate),
-			lastMigration: mapPath(haproxyLastMigrate), protection: mapPath(haproxyProtection)}, freshness)
+			lastMigration: mapPath(haproxyLastMigrate), protection: mapPath(haproxyProtection), archives: mapPath(haproxyArchives)}, freshness)
 		d := details(haproxy)
 		protected = d["qualified"] == true && d["protected"] == true
 	}

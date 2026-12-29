@@ -279,6 +279,10 @@
     <p id="updates-haproxy-meta" class="updates-hero-meta notranslate" translate="no" data-i18n-skip></p>
     <p id="updates-haproxy-error" class="updates-hero-meta notranslate" translate="no" data-i18n-skip hidden></p>
     <p id="updates-haproxy-last" class="updates-hero-meta" hidden></p>
+    <div id="updates-haproxy-recover" hidden>
+      <p>The gateway still serves the sites, but updates and maintenance wait for this. Remove the cause, for example an unfinished package installation, a full disk or a stopped Authelia, then run this command on the server:</p>
+      <pre id="updates-haproxy-recover-command" class="mono" data-i18n-skip></pre>
+    </div>
     <details id="updates-haproxy-manual" class="updates-row-more" hidden>
       <summary>Manual HAProxy maintenance on this platform</summary>
       <p class="updates-hero-meta">HAProxy packages stay held on Debian and Ubuntu. Installing OS packages in this panel does not update them. This platform has no controlled HAProxy updater; a separate operator action is required.</p>

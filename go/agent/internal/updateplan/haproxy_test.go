@@ -21,6 +21,8 @@ type versionFixture struct {
 	release                             string
 	lastUpdate, lastMigration           string
 	calls                               [][]string
+	superseded                          bool // the installed version has left the repository
+	archives                            string
 }
 
 func newVersionFixture(t *testing.T) *versionFixture {
@@ -46,13 +48,25 @@ func (f *versionFixture) Run(argv []string, _ time.Duration) CommandResult {
 		if last(argv) == f.pkg {
 			return ok("installed\t" + f.installed)
 		}
+		if last(argv) == "libssl-awslc" {
+			return ok(f.installed)
+		}
 		return failed(1, "")
 	case hasPrefix(argv, "apt-cache", "policy"):
 		remote := ""
 		if f.remote {
 			remote = " 990 https://example.test noble/main amd64 Packages\n"
 		}
-		return ok("  Installed: " + f.installed + "\n  Candidate: " + f.candidate + "\n" + remote)
+		source := ""
+		if f.remote {
+			source = "        500 https://example.test noble/main amd64 Packages\n"
+		}
+		table := "  Version table:\n     " + f.candidate + " 500\n" + source + " *** " + f.installed + " 100\n"
+		if !f.superseded {
+			table += source
+		}
+		return ok("  Installed: " + f.installed + "\n  Candidate: " + f.candidate + "\n" + remote + table +
+			"        100 /var/lib/dpkg/status\n")
 	case is(argv, "dpkg", "--get-selections"):
 		if f.held {
 			return ok(f.pkg + "\thold\nlibssl-awslc\thold")
@@ -89,7 +103,7 @@ func (f *versionFixture) probe() M {
 		return out, nil
 	}
 	return probeHAProxy(f, haproxyPaths{binary: f.binary, lastUpdate: f.lastUpdate, lastMigration: f.lastMigration,
-		protection: f.protection}, f.metadata)
+		protection: f.protection, archives: f.archives}, f.metadata)
 }
 
 func TestInstalledRunningAndCandidateAreDistinctFields(t *testing.T) {
@@ -111,6 +125,37 @@ func TestAPatchIsOfferedButABranchJumpAndDowngradeAreBlocked(t *testing.T) {
 		f.candidate = version
 		if got := f.probe()["state"]; got != want {
 			t.Fatalf("%s: %v", version, got)
+		}
+	}
+}
+
+// Without the package it replaces an update could not be undone, and the tool
+// would refuse it after the button was pressed.
+func TestAnUpdateThatCouldNotBeUndoneIsNotOffered(t *testing.T) {
+	for _, reload := range []bool{false, true} {
+		f := newVersionFixture(t)
+		f.pkg, f.installed, f.candidate = "haproxy", "2.8.30-0ubuntu0.24.04.1", "2.8.30-0ubuntu0.24.04.2"
+		if reload {
+			f.candidate = f.installed
+			f.runtime["replaced_libraries"] = []any{"libc.so.6"}
+		}
+		f.runtime["running_version"] = f.installed
+		f.archives = filepath.Join(f.root, "archives")
+		if got := f.probe(); got["state"] != "available" || details(got)["rollback_archive"] != true {
+			t.Fatalf("reload=%v, listed: %v", reload, got)
+		}
+		if reload {
+			continue
+		}
+		f.superseded = true
+		got := f.probe()
+		if got["state"] != "blocked" || got["actionable"] != false || details(got)["rollback_archive"] != false ||
+			!strings.Contains(got["summary"].(string), "could not be undone") {
+			t.Fatalf("superseded: %v", got)
+		}
+		writeFile(t, filepath.Join(f.archives, "installed", "haproxy_"+f.installed+".deb"), "archive")
+		if got := f.probe(); got["state"] != "available" {
+			t.Fatalf("saved: %v", got)
 		}
 	}
 }

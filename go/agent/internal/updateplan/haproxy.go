@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxymigrate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxypkg"
 )
 
@@ -26,6 +27,7 @@ const (
 	haproxyBinary      = "/usr/sbin/haproxy"
 	haproxyLastUpdate  = "/var/lib/easy-ha-proxy/haproxy-package-migration/last-update.json"
 	haproxyLastMigrate = "/var/lib/easy-ha-proxy/haproxy-package-migration/last-migration.json"
+	haproxyArchives    = "/var/lib/easy-ha-proxy/haproxy-package-migration"
 	haproxyProtection  = "/etc/needrestart/conf.d/easy-ha-proxy-haproxy.conf"
 	haproxyAdminSocket = "/run/haproxy/admin.sock"
 	guardedRestartLine = `$nrconf{override_rc}{qr(^haproxy\.service$)} = 0;`
@@ -39,6 +41,7 @@ var (
 	operationIDRe    = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	policyCandidate  = regexp.MustCompile(`(?m)^\s+Candidate:\s*(\S+)`)
 	policyRepository = regexp.MustCompile(`(?m)^\s+\d+\s+(?:https?://|file:)`)
+	policyVersion    = regexp.MustCompile(`^(?: \*\*\*|    ) (\S+)(?: -?\d+)?$`)
 	operationKeys    = []string{"id", "kind", "phase", "old_version", "target_packages", "updated_at", "failure",
 		"rollback_verified", "target_verified"}
 
@@ -222,7 +225,21 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 }
 
 type haproxyPaths struct {
-	binary, lastUpdate, lastMigration, protection string
+	binary, lastUpdate, lastMigration, protection, archives string
+}
+
+// packageListed says whether a repository of the version table in "apt-cache
+// policy" output still offers this version.
+func packageListed(policy, version string) bool {
+	inVersion := false
+	for _, line := range splitLines(policy) {
+		if m := policyVersion.FindStringSubmatch(line); m != nil {
+			inVersion = m[1] == version
+		} else if inVersion && policyRepository.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 func probeHAProxy(runner Runner, paths haproxyPaths, metadata M) M {
@@ -339,8 +356,28 @@ func probeHAProxy(runner Runner, paths haproxyPaths, metadata M) M {
 	if d["protected"] != true {
 		return result("blocked", "Enable controlled HAProxy package protection with a host-service update first.")
 	}
+	// An update keeps the package it replaces, to undo a failed one.
+	kept := true
+	for _, pkg := range required {
+		installed, table := version, policy.Stdout
+		if pkg != name {
+			installed = strings.TrimSpace(runner.Run([]string{"dpkg-query", "-W", "-f=${Version}", pkg}, 10*time.Second).Stdout)
+			table = runner.Run([]string{"apt-cache", "policy", pkg}, 15*time.Second).Stdout
+		}
+		kept = kept && (packageListed(table, installed) || haproxymigrate.RollbackArchive(paths.archives, pkg, installed) != "")
+	}
+	d["rollback_archive"] = kept
 	newer := runner.Run([]string{"dpkg", "--compare-versions", candidate, "gt", version}, 5*time.Second)
+	update := newer.Returncode == 0 || newer.Returncode == 1 && candidate == version && d["needs_reload"] == true
 	switch {
+	case update && !kept && name != "haproxy":
+		d["manual_update"] = "vendor"
+		return result("blocked", "The package of the installed HAProxy version is neither in the vendor repository nor saved on this server, "+
+			"so a failed update could not be undone. Install the new version by hand as described below.")
+	case update && !kept:
+		return result("blocked", "The package of the installed HAProxy version is neither in the APT repositories nor saved on this server, "+
+			"so a failed update could not be undone. Allow HTTPS access to launchpad.net and launchpadlibrarian.net (Ubuntu) or "+
+			"snapshot.debian.org (Debian) and check for updates again.")
 	case newer.Returncode == 0:
 		return result("available", "A HAProxy patch update is available in the selected branch.")
 	case newer.Returncode != 1:

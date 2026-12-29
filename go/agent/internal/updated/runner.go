@@ -274,6 +274,9 @@ func parseCheckerOutput(raw string) (map[string]any, error) {
 	return payload, nil
 }
 
+// keepPackageTimeout is in seconds; a slow route may need minutes.
+var keepPackageTimeout = 240
+
 func (d *Daemon) refreshAptMetadata(jobID string) (retErr error) {
 	// The agent's tool does it; without the installed agent there is nothing
 	// to run it with (a host still being installed).
@@ -305,6 +308,13 @@ func (d *Daemon) refreshAptMetadata(jobID string) (retErr error) {
 	}
 	if code != 0 {
 		return uErr("invalid", "APT metadata refresh helper could not complete")
+	}
+	// The distribution drops the installed HAProxy build from its index as soon
+	// as a newer one is out. Without a copy the plan offers no update.
+	// The rest of the check does not depend on it, however it ends.
+	if code, _, err = d.runCommand(jobID, []string{agentBinary, "haproxy-migrate", "keep-package"}, keepPackageTimeout,
+		"Saving the installed HAProxy package for a rollback…"); err != nil || code != 0 {
+		log.Printf("The installed HAProxy package could not be saved for a rollback: exit %d, %v", code, err)
 	}
 	return nil
 }

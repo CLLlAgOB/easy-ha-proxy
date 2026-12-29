@@ -233,6 +233,9 @@ func (e *Engine) checkTables(source string) (map[string]int, error) {
 }
 
 func (e *Engine) awaitTables(source string) (map[string]int, error) {
+	if e.recovery.tablesLost {
+		return nil, nil
+	}
 	deadline := nowFunc().Add(20 * time.Second)
 	var lastErr error
 	for nowFunc().Before(deadline) {
@@ -242,6 +245,12 @@ func (e *Engine) awaitTables(source string) (map[string]int, error) {
 		}
 		lastErr = err
 		sleepFunc(250 * time.Millisecond)
+	}
+	if e.recovery.active {
+		// The first rollback insisted on equal tables. Refusing again would
+		// only leave the ban service and the panel's services stopped.
+		e.tablesUnverified(lastErr.Error())
+		return nil, nil
 	}
 	return nil, migErr("Critical-table handoff did not finish: %v", lastErr)
 }
@@ -346,10 +355,15 @@ func (e *Engine) checkServers() error {
 	if err != nil {
 		return err
 	}
-	if len(expected) != len(actual) {
+	// A newer configuration may have other servers.
+	kept := e.configKept()
+	if len(expected) != len(actual) && !kept {
 		return migErr("Backend administrative state or runtime weights changed")
 	}
 	for k, v := range expected {
+		if _, found := actual[k]; !found && kept {
+			continue
+		}
 		if actual[k] != v {
 			return migErr("Backend administrative state or runtime weights changed")
 		}
@@ -499,6 +513,9 @@ func (e *Engine) units() (string, string) {
 }
 
 func (e *Engine) recoveryCommand() (string, string) {
+	if digest := strVal(e.State["operator_engine_digest"]); digest != "" {
+		return "operator-agent", digest
+	}
 	if digest := strVal(e.State["rollback_engine_digest"]); e.State["operation"] == "rollback" && digest != "" {
 		return "rollback-agent", digest
 	}
@@ -531,12 +548,19 @@ func (e *Engine) arm(operation string) error {
 	e.State["seed_ready"] = false
 	e.State["config_modified"] = false
 	e.State["recovery_attempts"] = 0
+	e.State["boot_id"] = bootIDFunc()
+	for _, key := range []string{"released", "operator_recovery_required", "operator_engine_digest", "rollback_failure"} {
+		delete(e.State, key)
+	}
 	e.State["generation"] = intVal(e.State["generation"]) + 1
 	if err := e.save("arming"); err != nil {
 		return err
 	}
 	_, watchdog := e.units()
 	recoveryBinary, _ := e.recoveryCommand()
+	if err := e.armBoot(recoveryBinary); err != nil {
+		return err
+	}
 	return e.Host.Watchdog(e.Directory, watchdog, recoveryBinary)
 }
 
@@ -544,7 +568,7 @@ func (e *Engine) abortDowngrade() error {
 	if e.State["config_modified"] == true {
 		rec := e.fileRecord(e.Paths.Config)
 		if cur, err := fileDigest(e.Paths.Config); err != nil || cur != strVal(rec["digest"]) {
-			if err := e.restore(e.Paths.Config); err != nil {
+			if _, err := e.rollbackConfig(false); err != nil {
 				return err
 			}
 			if err := e.reload(strVal(e.State["target_runtime_version"])); err != nil {
@@ -664,6 +688,11 @@ func (e *Engine) refreshRepository() {
 }
 
 func (e *Engine) install(rollback bool) error {
+	if rollback {
+		if err := e.settlePackages(); err != nil {
+			return err
+		}
+	}
 	simRes, err := e.Host.Command(e.packageCommand(true, rollback), CmdOpts{Check: true})
 	if err != nil {
 		return err
@@ -717,8 +746,8 @@ func (e *Engine) install(rollback bool) error {
 	}
 	if _, err := e.Host.Command(e.packageCommand(false, rollback), CmdOpts{
 		Check:    true,
-		Timeout:  120 * time.Second,
-		EnvExtra: map[string]string{"NEEDRESTART_SUSPEND": "1", "NEEDRESTART_MODE": "l"},
+		Timeout:  packageTimeout,
+		EnvExtra: packageEnvironment,
 	}); err != nil {
 		return err
 	}
@@ -774,22 +803,26 @@ func (e *Engine) finish(phase string) error {
 	if err := e.resume(false); err != nil {
 		return err
 	}
-	if err := e.Health(); err != nil {
+	if err := e.settledHealth(); err != nil {
 		return err
 	}
 	if err := e.restoreHolds(phase == "rolled_back"); err != nil {
 		return err
 	}
+	delete(e.State, "rollback_failure") // of an earlier try
 	if err := e.save(phase); err != nil {
 		return err
 	}
 	resumeErr := e.resume(true)
-	stopErr := e.Host.Service("stop", seed+".service")
+	var stopErr error
+	if e.Host.Active(seed + ".service") { // gone after a restart of the host
+		stopErr = e.Host.Service("stop", seed+".service")
+	}
 	if err := errors.Join(resumeErr, stopErr); err != nil {
 		e.State["cleanup_warning"] = err.Error()
 		_ = e.save("")
 	}
-	e.Host.CancelWatchdog(watchdog)
+	e.disarm(watchdog)
 	return nil
 }
 
@@ -825,7 +858,8 @@ func (e *Engine) rollbackLocked() error {
 	if err := e.save("rolling_back"); err != nil {
 		return err
 	}
-	if e.State["seed_ready"] == true {
+	seeded := e.seedServes()
+	if seeded {
 		if _, err := e.awaitTables(filepath.Join(e.Directory, "seed.sock")); err != nil {
 			return err
 		}
@@ -858,23 +892,9 @@ func (e *Engine) rollbackLocked() error {
 	if _, err := e.Host.Command([]string{"/usr/bin/systemctl", "daemon-reload"}, CmdOpts{Check: true}); err != nil {
 		return err
 	}
-	if e.State["seed_ready"] == true {
-		origCfg, err := e.original(e.Paths.Config)
-		if err != nil {
-			return err
-		}
-		cand, err := AddSeed(string(origCfg), layoutFromState(e.State["layout"]), strVal(e.State["seed_name"]), intVal(e.State["seed_port"]))
-		if err != nil {
-			return err
-		}
-		rec := e.fileRecord(e.Paths.Config)
-		if err := e.put(e.Paths.Config, []byte(cand), os.FileMode(intVal(rec["mode"])), intVal(rec["uid"]), intVal(rec["gid"])); err != nil {
-			return err
-		}
-	} else {
-		if err := e.restore(e.Paths.Config); err != nil {
-			return err
-		}
+	seeded, err = e.rollbackConfig(seeded)
+	if err != nil {
+		return err
 	}
 	if err := e.storeServers(); err != nil {
 		return err
@@ -896,13 +916,15 @@ func (e *Engine) rollbackLocked() error {
 	if err := e.reload(e.oldRuntimeVersion()); err != nil {
 		return err
 	}
-	if err := e.restore(e.Paths.Config); err != nil {
-		return err
+	if seeded {
+		if err := e.restore(e.Paths.Config); err != nil {
+			return err
+		}
+		if err := e.reload(e.oldRuntimeVersion()); err != nil {
+			return err
+		}
 	}
-	if err := e.reload(e.oldRuntimeVersion()); err != nil {
-		return err
-	}
-	if err := e.restore(e.Paths.Variables); err != nil {
+	if err := e.rollbackVariables(); err != nil {
 		return err
 	}
 	e.State["rollback_verified"] = true
@@ -1106,9 +1128,12 @@ func (e *Engine) Apply(identifier string, exerciseRollback bool) (map[string]any
 			}
 		}
 		if err := e.arm("apply"); err != nil {
-			return err
+			// Nothing was changed yet, and nothing would finish this later.
+			_, watchdog := e.units()
+			e.disarm(watchdog)
+			e.State["failure"] = err.Error()
+			return errors.Join(err, e.save("aborted"))
 		}
-		_, watchdog := e.units()
 		applyErr := func() error {
 			if err := e.pause(); err != nil {
 				return err
@@ -1222,32 +1247,13 @@ func (e *Engine) Apply(identifier string, exerciseRollback bool) (map[string]any
 			e.State["failure"] = applyErr.Error()
 			_ = e.save("")
 			rbErr := func() error {
-				for _, u := range strSlice(e.State["resume_units"]) {
-					if e.Host.Active(u) {
-						if err := e.Host.Service("stop", u); err != nil {
-							return err
-						}
-					}
+				if err := e.stopPaused(); err != nil {
+					return err
 				}
 				if _, hasState := e.State["server_state"]; hasState {
 					return e.rollbackLocked()
 				}
-				if e.State["policy_blocked"] == true {
-					if err := e.restore(e.Paths.Policy); err != nil {
-						return err
-					}
-				}
-				if err := e.resume(false); err != nil {
-					return err
-				}
-				if err := e.resume(true); err != nil {
-					return err
-				}
-				if err := e.save("aborted"); err != nil {
-					return err
-				}
-				e.Host.CancelWatchdog(watchdog)
-				return nil
+				return e.abort()
 			}()
 			if rbErr != nil {
 				e.State["rollback_failure"] = rbErr.Error()
@@ -1352,7 +1358,9 @@ func (e *Engine) Rollback(identifier string) (map[string]any, error) {
 			return err
 		}
 		if err := e.arm("rollback"); err != nil {
-			return err
+			_, watchdog := e.units()
+			e.disarm(watchdog)
+			return errors.Join(err, e.save("committed"))
 		}
 		prepErr := func() error {
 			if err := e.pause(); err != nil {
@@ -1393,88 +1401,13 @@ func (e *Engine) Rollback(identifier string) (map[string]any, error) {
 	return summary, err
 }
 
-// Recover resumes or rolls back an interrupted migration or rollback transaction.
-func (e *Engine) Recover(identifier string) (map[string]any, error) {
-	var summary map[string]any
-	err := e.withLock(func() error {
-		if err := e.load(identifier); err != nil {
-			return err
-		}
-		seed, watchdog := e.units()
-		phase := strVal(e.State["phase"])
-		if phase == "preparing" {
-			if err := e.save("aborted"); err != nil {
-				return err
-			}
-			summary = e.Summary()
-			return nil
-		}
-		if phase == "committed" || phase == "rolled_back" || phase == "aborted" || phase == "prepared" {
-			if err := e.resume(false); err != nil {
-				return err
-			}
-			if err := e.resume(true); err != nil {
-				return err
-			}
-			_, _ = e.Host.Command([]string{"/usr/bin/systemctl", "stop", seed + ".service"}, CmdOpts{Check: false})
-			e.Host.CancelWatchdog(watchdog)
-			summary = e.Summary()
-			return nil
-		}
-		attempts := intVal(e.State["recovery_attempts"])
-		if attempts >= 3 {
-			e.State["operator_recovery_required"] = true
-			if err := e.save("recovery_exhausted"); err != nil {
-				return err
-			}
-			summary = e.Summary()
-			return nil
-		}
-		e.State["recovery_attempts"] = attempts + 1
-		if err := e.save(""); err != nil {
-			return err
-		}
-		if strVal(e.State["operation"]) == "rollback" && e.State["seed_ready"] != true {
-			if err := e.abortDowngrade(); err != nil {
-				return err
-			}
-		} else if _, hasState := e.State["server_state"]; !hasState {
-			if e.State["policy_blocked"] == true {
-				if err := e.restore(e.Paths.Policy); err != nil {
-					return err
-				}
-			}
-			if err := e.resume(false); err != nil {
-				return err
-			}
-			if err := e.resume(true); err != nil {
-				return err
-			}
-			if err := e.save("aborted"); err != nil {
-				return err
-			}
-			e.Host.CancelWatchdog(watchdog)
-		} else {
-			if err := e.checkArtifacts(true); err != nil {
-				return err
-			}
-			if err := e.rollbackLocked(); err != nil {
-				return err
-			}
-		}
-		summary = e.Summary()
-		return nil
-	})
-	return summary, err
-}
-
 // Summary returns the public, non-secret summary persisted in last-migration.json / last-update.json.
 func (e *Engine) Summary() map[string]any {
 	keys := []string{
 		"id", "kind", "phase", "architecture", "created_at", "engine_digest",
 		"old_version", "old_runtime_version", "target_runtime_version", "target_packages",
 		"extra_packages", "failure", "rollback_verified", "target_verified", "table_counts",
-		"cleanup_warning", "updated_at",
+		"cleanup_warning", "rollback_failure", "recovery_warnings", "updated_at",
 	}
 	out := make(map[string]any, len(keys))
 	for _, k := range keys {

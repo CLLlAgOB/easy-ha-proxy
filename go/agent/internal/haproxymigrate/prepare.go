@@ -44,6 +44,7 @@ type Engine struct {
 	platform  haproxypkg.Platform
 
 	lockDepth int
+	recovery  recoveryMode
 	// Optional test/smoke hooks
 	HealthHook       func() error
 	BeforeChangeHook func() error
@@ -254,14 +255,18 @@ func (e *Engine) restore(path string) error {
 	if isSymlink(path) {
 		return migErr("Refusing to replace an unexpected symlink")
 	}
+	written, _ := e.State["written_files"].(map[string]any)
+	writDig := strVal(written[path])
+	if writDig == "" && (rec["exists"] != true || lexists(path)) {
+		// This operation never wrote it: a change since is somebody else's.
+		return nil
+	}
 	if lexists(path) {
 		cur, err := fileDigest(path)
 		if err != nil {
 			return err
 		}
-		written, _ := e.State["written_files"].(map[string]any)
 		origDig := strVal(rec["digest"])
-		writDig := strVal(written[path])
 		if cur != origDig && cur != writDig {
 			return migErr("A managed file changed outside this operation: %s", path)
 		}
@@ -337,7 +342,17 @@ func (e *Engine) download(rawURL, destination, expected string, limit int64) err
 		}
 		src = f
 	} else {
-		client := &http.Client{Timeout: 30 * time.Second}
+		// A slow route may take minutes for a package of a few megabytes.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.ResponseHeaderTimeout = 30 * time.Second
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Timeout: 5 * time.Minute, Transport: transport,
+			CheckRedirect: func(next *http.Request, via []*http.Request) error {
+				if len(via) >= 5 || (u.Scheme == "https" && next.URL.Scheme != "https") {
+					return migErr("Refusing a repository redirect: %s", next.URL.Redacted())
+				}
+				return nil
+			}}
 		resp, err := client.Get(rawURL)
 		if err != nil {
 			return err
@@ -832,68 +847,34 @@ func (e *Engine) inspectBaseline() error {
 }
 
 func (e *Engine) downloadExact(pkg, version, destination string) (PackageRecord, error) {
+	return e.exactPackage(pkg, version, destination, false)
+}
+
+// replacedPackage gets the archive of the installed version a rollback needs.
+func (e *Engine) replacedPackage(pkg, version, destination string) (PackageRecord, error) {
+	return e.exactPackage(pkg, version, destination, true)
+}
+
+func (e *Engine) exactPackage(pkg, version, destination string, installed bool) (PackageRecord, error) {
+	architecture := strVal(e.State["architecture"])
 	temp := filepath.Join(e.Directory, "old-download-"+pkg)
 	if err := privateDir(temp); err != nil {
 		return PackageRecord{}, err
 	}
-	_, dlErr := e.Host.Command([]string{
-		"/usr/bin/apt-get", "-o", "APT::Get::AllowUnauthenticated=false",
-		"download", pkg + "=" + version,
-	}, CmdOpts{Cwd: temp, Check: true})
-	if dlErr == nil {
-		matches, _ := filepath.Glob(filepath.Join(temp, "*.deb"))
-		if len(matches) != 1 {
-			dlErr = migErr("Exact rollback package download is missing")
-		} else if err := os.Rename(matches[0], destination); err != nil {
-			dlErr = err
-		}
-	}
-	if dlErr != nil {
-		found := false
-		entries, _ := os.ReadDir(e.Paths.Root)
-		for _, entry := range entries {
-			if !hex32Re.MatchString(entry.Name()) {
-				continue
-			}
-			folder := filepath.Join(e.Paths.Root, entry.Name())
-			if isSymlink(folder) {
-				continue
-			}
-			journal := filepath.Join(folder, "transaction.json")
-			jinfo, err := os.Lstat(journal)
+	if err := e.fetchPackage(temp, destination, pkg, version); err != nil {
+		if archive := e.savedPackage(pkg, version); archive != "" {
+			raw, err := os.ReadFile(archive)
 			if err != nil {
-				continue
+				return PackageRecord{}, err
 			}
-			jst, ok := jinfo.Sys().(*syscall.Stat_t)
-			if !ok || !jinfo.Mode().IsRegular() || (requireRootOwner && jst.Uid != 0) || jinfo.Mode().Perm()&0o077 != 0 {
-				continue
+			if err := atomicWrite(destination, raw, 0o600, 0, 0); err != nil {
+				return PackageRecord{}, err
 			}
-			raw, err := os.ReadFile(journal)
-			if err != nil {
-				continue
-			}
-			var prev map[string]any
-			if err := json.Unmarshal(raw, &prev); err != nil {
-				continue
-			}
-			// After a rollback the installed version is the one the transaction
-			// replaced, so its former packages count as well.
-			archive := savedArchive(folder, prev, pkg, version)
-			if archive == "" {
-				continue
-			}
-			if b, err := os.ReadFile(archive); err == nil {
-				if err := os.WriteFile(destination, b, 0o600); err == nil {
-					found = true
-					break
-				}
-			}
-		}
-		if !found {
+		} else if !installed || e.fetchSuperseded(temp, destination, pkg, version, architecture) != nil {
 			return PackageRecord{}, migErr("The exact rollback archive is unavailable: %s", pkg)
 		}
 	}
-	if err := e.checkDeb(destination, pkg, version, strVal(e.State["architecture"])); err != nil {
+	if err := e.checkDeb(destination, pkg, version, architecture); err != nil {
 		return PackageRecord{}, err
 	}
 	d, err := fileDigest(destination)
@@ -901,6 +882,31 @@ func (e *Engine) downloadExact(pkg, version, destination string) (PackageRecord,
 		return PackageRecord{}, err
 	}
 	return PackageRecord{Package: pkg, Version: version, SHA256: d}, nil
+}
+
+// addedPackages are those a rollback removes.
+func (e *Engine) addedPackages() []string {
+	var added []string
+	if !e.Patch {
+		added = append(added, "haproxy-awslc")
+	}
+	if e.State["tls_was_installed"] != true {
+		added = append(added, "libssl-awslc")
+	}
+	for _, pkg := range pkgRecords(e.State["extra_packages"]) {
+		added = append(added, pkg.Package)
+	}
+	return added
+}
+
+// packageStatus is dpkg's own state of a package.
+func (e *Engine) packageStatus(pkg string) string {
+	res, err := e.Host.Command([]string{"/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}", pkg}, CmdOpts{Check: false})
+	status := strings.TrimSpace(res.Stdout)
+	if err != nil || res.Code != 0 || status == "" {
+		return "not-installed"
+	}
+	return status
 }
 
 func (e *Engine) packageCommand(simulate, rollback bool) []string {
@@ -912,7 +918,9 @@ func (e *Engine) packageCommand(simulate, rollback bool) []string {
 	if simulate {
 		cmd = append(cmd, "--simulate")
 	} else {
-		cmd = append(cmd, "--yes", "--no-download")
+		// Another package job, or a dpkg that outlived its apt-get, may still
+		// be at work.
+		cmd = append(cmd, "--yes", "--no-download", "-o", "DPkg::Lock::Timeout=120")
 	}
 	cmd = append(cmd, "install")
 	if rollback {
@@ -920,19 +928,8 @@ func (e *Engine) packageCommand(simulate, rollback bool) []string {
 		if e.Patch && e.State["old_tls"] != nil {
 			cmd = append(cmd, filepath.Join(e.Directory, "tls-old.deb"))
 		}
-		var remove []string
-		if !e.Patch {
-			remove = append(remove, "haproxy-awslc")
-		}
-		if e.State["tls_was_installed"] != true {
-			remove = append(remove, "libssl-awslc")
-		}
-		for _, pkg := range pkgRecords(e.State["extra_packages"]) {
-			remove = append(remove, pkg.Package)
-		}
-		for _, pkg := range remove {
-			res, err := e.Host.Command([]string{"/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}", pkg}, CmdOpts{Check: false})
-			if err == nil && res.Code == 0 && strings.TrimSpace(res.Stdout) != "not-installed" {
+		for _, pkg := range e.addedPackages() {
+			if e.packageStatus(pkg) != "not-installed" {
 				cmd = append(cmd, pkg+"-")
 			}
 		}
@@ -1030,7 +1027,12 @@ func (e *Engine) storeRecoveryCommands() error {
 	if bytesDigest(data) != strVal(e.State["engine_digest"]) {
 		return migErr("Migration implementation changed during preparation")
 	}
-	return atomicWrite(filepath.Join(e.Directory, "recover-agent"), data, 0o700, 0, 0)
+	if err := atomicWrite(filepath.Join(e.Directory, "recover-agent"), data, 0o700, 0, 0); err != nil {
+		return err
+	}
+	// A rollback after a power cut needs the packages on the disk.
+	unix.Sync()
+	return nil
 }
 
 func (e *Engine) checkArtifacts(requireRecoveryEngine bool) error {
@@ -1167,32 +1169,11 @@ func (e *Engine) Prepare() (map[string]any, error) {
 		if e.Paths.Socket != "/run/haproxy/admin.sock" {
 			return migErr("Custom Runtime API socket is not qualified")
 		}
-		oldDir := filepath.Join(e.Directory, "old")
-		if err := privateDir(oldDir); err != nil {
-			return err
-		}
-		if _, err := e.Host.Command([]string{
-			"/usr/bin/apt-get", "-o", "APT::Get::AllowUnauthenticated=false",
-			"download", "haproxy=" + packages["haproxy"],
-		}, CmdOpts{Cwd: oldDir, Check: true}); err != nil {
-			return err
-		}
-		oldFiles, _ := filepath.Glob(filepath.Join(oldDir, "*.deb"))
-		if len(oldFiles) != 1 {
-			return migErr("The exact rollback package could not be downloaded")
-		}
-		oldDeb := filepath.Join(e.Directory, "haproxy-old.deb")
-		if err := os.Rename(oldFiles[0], oldDeb); err != nil {
-			return err
-		}
-		if err := e.checkDeb(oldDeb, "haproxy", packages["haproxy"], architecture); err != nil {
-			return err
-		}
-		oldDig, err := fileDigest(oldDeb)
+		oldRec, err := e.replacedPackage("haproxy", packages["haproxy"], filepath.Join(e.Directory, "haproxy-old.deb"))
 		if err != nil {
 			return err
 		}
-		e.State["old_digest"] = oldDig
+		e.State["old_digest"] = oldRec.SHA256
 		if err := e.inspectBaseline(); err != nil {
 			return err
 		}
@@ -1446,7 +1427,7 @@ func (e *Engine) preparePatchInner(expectedVersion string, reinstall bool) (map[
 			return err
 		}
 		e.State["layout"] = layoutToMap(layout)
-		oldRec, err := e.downloadExact(name, packages[name], filepath.Join(e.Directory, "haproxy-old.deb"))
+		oldRec, err := e.replacedPackage(name, packages[name], filepath.Join(e.Directory, "haproxy-old.deb"))
 		if err != nil {
 			return err
 		}
@@ -1464,7 +1445,7 @@ func (e *Engine) preparePatchInner(expectedVersion string, reinstall bool) (map[
 		e.State["old_binary_digest"] = bytesDigest(binBytes)
 		var targets []PackageRecord
 		if name == "haproxy-awslc" {
-			oldTLS, err := e.downloadExact("libssl-awslc", packages["libssl-awslc"], filepath.Join(e.Directory, "tls-old.deb"))
+			oldTLS, err := e.replacedPackage("libssl-awslc", packages["libssl-awslc"], filepath.Join(e.Directory, "tls-old.deb"))
 			if err != nil {
 				return err
 			}

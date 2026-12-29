@@ -53,3 +53,29 @@ exit 1
 		t.Fatalf("the job log lost the reason: %q", logText)
 	}
 }
+
+// Saving the installed package is a precaution: a slow or closed route to it
+// must not cost the gateway every other update.
+func TestTheCheckGoesOnWithoutTheRollbackPackage(t *testing.T) {
+	d := newTestDaemon(t)
+	originalAgent, originalTimeout := agentBinary, keepPackageTimeout
+	agentBinary, keepPackageTimeout = filepath.Join(d.Opts.ConfigDir, "test-agent"), 1
+	t.Cleanup(func() { agentBinary, keepPackageTimeout = originalAgent, originalTimeout })
+	for _, end := range []string{"exit 1", "exec sleep 30"} {
+		asked := filepath.Join(t.TempDir(), "asked")
+		script := "#!/bin/sh\ntest \"$1:$2\" = haproxy-migrate:keep-package || exit 0\ntouch '" + asked + "'\n" + end + "\n"
+		if err := os.WriteFile(agentBinary, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		job, err := d.newJob("check", map[string]any{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.refreshAptMetadata(job["id"].(string)); err != nil {
+			t.Fatalf("%s: %v", end, err)
+		}
+		if _, err := os.Stat(asked); err != nil {
+			t.Fatal("the package was not asked for")
+		}
+	}
+}

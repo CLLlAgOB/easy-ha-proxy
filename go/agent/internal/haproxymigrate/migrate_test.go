@@ -28,6 +28,7 @@ backend tbl_ip_auth
 `
 
 type fakeHost struct {
+	watchdogs []string
 	cmdFn     func(args []string, opts CmdOpts) (CmdResult, error)
 	activeFn  func(unit string) bool
 	serviceFn func(action, unit string) error
@@ -76,10 +77,13 @@ func (f *fakeHost) Machine() (string, error) {
 	}
 	return strings.Repeat("m", 64), nil
 }
-func (f *fakeHost) WorkerDigest(string) (string, error)   { return f.workerDig, nil }
-func (f *fakeHost) StartSeed(string, string) error        { return nil }
-func (f *fakeHost) Watchdog(string, string, string) error { return nil }
-func (f *fakeHost) CancelWatchdog(string)                 { f.cancelled = true }
+func (f *fakeHost) WorkerDigest(string) (string, error) { return f.workerDig, nil }
+func (f *fakeHost) StartSeed(string, string) error      { return nil }
+func (f *fakeHost) Watchdog(_, _, binary string) error {
+	f.watchdogs = append(f.watchdogs, binary)
+	return nil
+}
+func (f *fakeHost) CancelWatchdog(string) { f.cancelled = true }
 func (f *fakeHost) ControlJournal(def string) (string, error) {
 	if f.ctrlJour != "" {
 		return f.ctrlJour, nil
@@ -709,7 +713,7 @@ func TestWatchdogRecoveryAndWorkerReload(t *testing.T) {
 	_ = e.save("committed")
 
 	// Watchdog recovery does not undo committed migration
-	sum, err := e.Recover(id)
+	sum, err := e.Recover(id, true)
 	if err != nil || sum["phase"] != "committed" || !h.cancelled {
 		t.Fatalf("recover committed: sum=%v cancelled=%v err=%v", sum, h.cancelled, err)
 	}
@@ -721,7 +725,7 @@ func TestWatchdogRecoveryAndWorkerReload(t *testing.T) {
 	e.State["config_modified"] = false
 	_ = e.save("")
 	e.HealthHook = func() error { return nil }
-	sum, err = e.Recover(id)
+	sum, err = e.Recover(id, true)
 	if err != nil || sum["phase"] != "committed" {
 		t.Fatalf("interrupted rollback recover: sum=%v err=%v", sum, err)
 	}
