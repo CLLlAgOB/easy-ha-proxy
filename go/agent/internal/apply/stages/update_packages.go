@@ -2,7 +2,9 @@ package stages
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 )
@@ -51,7 +53,14 @@ func (AptUpgrade) argv(simulate bool) []string {
 	return append(argv, "upgrade", "--with-new-pkgs")
 }
 
-func aptNothing(out string) bool { return strings.Contains(out, "0 upgraded, 0 newly installed") }
+// The count starts the line: "10 upgraded, 0 newly installed" is work to do.
+var aptNothingRe = regexp.MustCompile(`(?m)^0 upgraded, 0 newly installed`)
+
+func aptNothing(out string) bool { return aptNothingRe.MatchString(out) }
+
+// osUpgradeLimit is above what the guard allows itself: 90 minutes for the
+// download, 90 for the installation, and the containers' restart after them.
+const osUpgradeLimit = 210 * time.Minute
 
 func (a AptUpgrade) Check(sys *engine.System) (engine.Change, error) {
 	argv := a.argv(true)
@@ -157,7 +166,7 @@ func updatePackages(b *Builder) []engine.Step {
 		engine.Step{Name: "Verify package upgrade safety and record the installation attempt",
 			When: func(r *engine.Run) bool { return r.Mode == engine.Apply },
 			Build: func(*engine.Run) (engine.Resource, error) {
-				return &engine.Command{Argv: append([]string{agent, "os-upgrade-guard"}, shlexSplit(guard)...), Changes: true}, nil
+				return &engine.Command{Argv: append([]string{agent, "os-upgrade-guard"}, shlexSplit(guard)...), Changes: true, Limit: osUpgradeLimit}, nil
 			}},
 		engine.Step{Name: "Update and upgrade apt packages", When: func(*engine.Run) bool { return revision == "" && runtimeRevision == "" },
 			Resource: AptUpgrade{}},

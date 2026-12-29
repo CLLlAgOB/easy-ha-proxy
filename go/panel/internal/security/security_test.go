@@ -73,6 +73,31 @@ func TestBoundaryProxySecretAndRBAC(t *testing.T) {
 		t.Fatalf("expected 200 for metrics scrape identity on /metrics, got %d", rec.Code)
 	}
 
+	// The two service names are refused elsewhere whatever their groups are; a
+	// person in a group with the same name as theirs is an ordinary user.
+	for _, tc := range []struct {
+		user, groups, path string
+		want               int
+	}{
+		{MetricsScrapeUser, "metrics,superadmin", "/", http.StatusForbidden},
+		{ControlPlaneHealthUser, "healthcheck", MetricsScrapePath, http.StatusForbidden},
+		{"rootadmin", "superadmin,metrics", "/authelia/users", http.StatusOK},
+		{"rootadmin", "superadmin,healthcheck", "/", http.StatusOK},
+		{"visitor", "metrics", "/", http.StatusForbidden},
+		{"visitor", "metrics", "/access-portal/", http.StatusOK},
+	} {
+		req = httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set(ProxySecretHeader, "top-secret")
+		req.Header.Set("Remote-User", tc.user)
+		req.Header.Set("Remote-Groups", tc.groups)
+		req.Header.Set(PortalHostHeader, "access.example.org")
+		rec = httptest.NewRecorder()
+		okHandler.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s (%s) on %s: %d, want %d", tc.user, tc.groups, tc.path, rec.Code, tc.want)
+		}
+	}
+
 	// Regular admin blocked from superadmin prefix /api/haproxy/ and exact mutating endpoints.
 	for _, path := range []string{
 		"/api/haproxy/backends",

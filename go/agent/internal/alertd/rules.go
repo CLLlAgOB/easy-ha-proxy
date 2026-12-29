@@ -39,6 +39,8 @@ const (
 	MailRetryRecheckSec   = 30
 	ConfigVersion         = 3
 	WebhookTimeoutSec     = 10
+	EmailTimeoutSec       = 30
+	notifyDeliverySec     = WebhookTimeoutSec + EmailTimeoutSec // one message fits the 45 s shutdown grace
 	WebhookMaxRespBytes   = 8192
 	WebhookUserAgent      = "easy-ha-proxy-alertd/1.0"
 )

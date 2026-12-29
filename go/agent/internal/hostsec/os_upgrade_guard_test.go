@@ -1,6 +1,7 @@
 package hostsec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -329,7 +330,7 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 			}
 			return "", nil
 		}
-		guardRunUpgrade = func(argv []string, _ io.Writer) error {
+		guardRunUpgrade = func(_ context.Context, argv []string, _ io.Writer) error {
 			for _, a := range argv {
 				if a == "--download-only" {
 					*events = append(*events, "download")
@@ -344,7 +345,7 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 
 	// 1. Release upgrade downloads before downtime and restores original set
 	root, events, _ := newEnv(t)
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err != nil {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(*events, []string{"download", "stop", "install", "restore"}) {
@@ -357,14 +358,14 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 
 	// 2. Window without runtime consent keeps patch-only policy
 	root, events, sim := newEnv(t)
-	if err := performRuntimeMaintenance(root, rev, 123456, false, io.Discard); err == nil || !strings.Contains(err.Error(), "manual review") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, false, io.Discard); err == nil || !strings.Contains(err.Error(), "manual review") {
 		t.Fatalf("expected manual review error, got %v", err)
 	}
 	if len(*events) != 0 {
 		t.Fatalf("expected no apt calls, got %v", *events)
 	}
 	*sim = strings.ReplaceAll(*sim, "29.0.0", "28.5.2")
-	if err := performRuntimeMaintenance(root, rev, 123456, false, io.Discard); err != nil {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(*events, []string{"download", "install", "restore"}) {
@@ -373,7 +374,7 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 
 	// 3. Install failure still restores and requires recovery before retry
 	root, events, _ = newEnv(t)
-	guardRunUpgrade = func(argv []string, _ io.Writer) error {
+	guardRunUpgrade = func(_ context.Context, argv []string, _ io.Writer) error {
 		for _, a := range argv {
 			if a == "--download-only" {
 				*events = append(*events, "download")
@@ -383,10 +384,10 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 		*events = append(*events, "install")
 		return refusef("package failure")
 	}
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "package failure") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "package failure") {
 		t.Fatalf("expected package failure, got %v", err)
 	}
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "requires recovery") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "requires recovery") {
 		t.Fatalf("expected requires recovery on retry, got %v", err)
 	}
 
@@ -400,7 +401,7 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 		}
 		return nil
 	}
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "window closed") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "window closed") {
 		t.Fatalf("expected window closed, got %v", err)
 	}
 	if !reflect.DeepEqual(*events, []string{"download", "stop", "restore"}) {
@@ -413,8 +414,8 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 
 	// 5. Download failure or changed candidates never stops containers
 	root, events, _ = newEnv(t)
-	guardRunUpgrade = func([]string, io.Writer) error { return refusef("download failed") }
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil {
+	guardRunUpgrade = func(context.Context, []string, io.Writer) error { return refusef("download failed") }
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil {
 		t.Fatal("expected download error")
 	}
 	for _, ev := range *events {
@@ -434,14 +435,14 @@ func TestRuntimeMaintenanceFlows(t *testing.T) {
 		}
 		return origRun(argv)
 	}
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "candidates changed") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "candidates changed") {
 		t.Fatalf("expected candidates changed, got %v", err)
 	}
 
 	// 6. Failed restoration is durable
 	root, _, _ = newEnv(t)
 	restoreContainers = func([]containerInfo) error { return errors.New("Docker did not return") }
-	if err := performRuntimeMaintenance(root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "Docker did not return") {
+	if err := performRuntimeMaintenance(t.Context(), root, rev, 123456, true, io.Discard); err == nil || !strings.Contains(err.Error(), "Docker did not return") {
 		t.Fatalf("expected restore error, got %v", err)
 	}
 	rec, _ = ReadJSON(filepath.Join(root, "runtime-maintenance.json"))

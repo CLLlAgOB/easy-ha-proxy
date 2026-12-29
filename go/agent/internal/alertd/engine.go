@@ -51,7 +51,7 @@ type Engine struct {
 	nowFn        func() int64
 	lastPrune    int64
 	lookupHook   LookupIPFunc
-	delivering   map[[2]string]int
+	flights      map[[2]string]*flight // conditions with a message on its way
 }
 
 // NewEngine constructs an AlertEngine with explicit options, store, and optional custom channels.
@@ -77,7 +77,7 @@ func NewEngine(opts DaemonOptions, cfg Config, store *Store, channels []Channel)
 		retryDelay:  MailRetryRecheckSec * time.Second,
 		retryCtx:    retryCtx,
 		retryCancel: retryCancel,
-		delivering:  make(map[[2]string]int),
+		flights:     make(map[[2]string]*flight),
 	}
 }
 
@@ -235,6 +235,13 @@ type preparedDelivery struct {
 	body        string
 }
 
+// flight is what is known about a condition while its messages are being sent.
+type flight struct {
+	sending int
+	told    bool              // an alert was delivered and no "resolved" was sent since
+	owed    *preparedDelivery // the "resolved" message, sent after the alert it answers
+}
+
 func (e *Engine) apply(
 	ctx context.Context,
 	store *Store,
@@ -306,9 +313,13 @@ func (e *Engine) apply(
 			state = StateFiring
 			since = now
 			transition = TransitionFired
+			if f := e.flights[key]; f != nil && f.owed != nil {
+				store.SetDelivery(f.owed.eventID, "", "it began again before this message was sent")
+				f.owed = nil
+			}
 		} else if state == StateFiring && hasRow && SeverityRank(severity) > SeverityRank(row.Severity) {
 			transition = TransitionEscalated
-		} else if state == StateFiring && e.delivering[key] == 0 && now-lastNotified >= int64(settings.RepeatAfter) {
+		} else if state == StateFiring && e.flights[key] == nil && now-lastNotified >= int64(settings.RepeatAfter) {
 			transition = TransitionRepeated
 		}
 	}
@@ -345,7 +356,18 @@ func (e *Engine) apply(
 	pending = e.prepareNotifyLocked(store, rule, subject, transition, severity, summary, detail, now)
 	delivering := pending != nil && store.err == nil
 	if delivering {
-		e.delivering[key]++
+		f := e.flights[key]
+		if f == nil {
+			f = &flight{told: notifyCount > 0}
+			e.flights[key] = f
+		}
+		if transition == TransitionRecovered && f.sending > 0 {
+			f.owed = pending
+			delivering = false
+		} else {
+			f.sending++
+			f.told = f.told && transition != TransitionRecovered
+		}
 	}
 	e.mu.Unlock()
 
@@ -355,10 +377,6 @@ func (e *Engine) apply(
 		delivered, errs := e.Deliver(ctx, pending.mailSubject, pending.body, recipient)
 		notified = len(delivered) > 0
 		e.mu.Lock()
-		e.delivering[key]--
-		if e.delivering[key] == 0 {
-			delete(e.delivering, key)
-		}
 		store.SetDelivery(pending.eventID, strings.Join(delivered, ","), strings.Join(errs, "; "))
 		if notified {
 			if cur, ok := store.GetState(rule.Name, subject); ok && cur.SinceTS == since && cur.State == state {
@@ -367,12 +385,59 @@ func (e *Engine) apply(
 				store.PutState(cur)
 			}
 		}
+		owed := e.landLocked(store, key, notified && transition != TransitionRecovered)
 		e.mu.Unlock()
+		for owed != nil {
+			owed = e.sendOwed(ctx, store, key, owed, recipient)
+		}
 	}
 
 	result["transition"] = transition
 	result["notified"] = notified
 	return result
+}
+
+const undeliveredIncident = "no notification was delivered for this incident"
+
+// landLocked ends one delivery. The last one in the air hands over the
+// "resolved" message that waited, if somebody was told of the alert.
+func (e *Engine) landLocked(store *Store, key [2]string, told bool) *preparedDelivery {
+	f := e.flights[key]
+	f.sending--
+	f.told = f.told || told
+	if f.sending > 0 {
+		return nil
+	}
+	owed := f.owed
+	f.owed = nil
+	if owed != nil && f.told {
+		f.sending++
+		f.told = false
+		return owed
+	}
+	if owed != nil {
+		store.SetDelivery(owed.eventID, "", undeliveredIncident)
+	}
+	delete(e.flights, key)
+	// The alert of an incident that ended and began again meanwhile: the
+	// person who got it is still owed the end of this one.
+	if cur, ok := store.GetState(key[0], key[1]); ok && f.told && cur.State == StateFiring && cur.NotifyCount == 0 {
+		cur.NotifyCount++
+		store.PutState(cur)
+	}
+	return nil
+}
+
+// sendOwed sends a "resolved" message that waited, with a time limit of its
+// own, and returns the next one that waited for it.
+func (e *Engine) sendOwed(ctx context.Context, store *Store, key [2]string, owed *preparedDelivery, recipient string) *preparedDelivery {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyDeliverySec*time.Second)
+	defer cancel()
+	delivered, errs := e.Deliver(ctx, owed.mailSubject, owed.body, recipient)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	store.SetDelivery(owed.eventID, strings.Join(delivered, ","), strings.Join(errs, "; "))
+	return e.landLocked(store, key, false)
 }
 
 func (e *Engine) shouldNotifyLocked(rule Rule, severity string) (bool, string) {
@@ -413,8 +478,9 @@ func (e *Engine) prepareNotifyLocked(store *Store, rule Rule, subject, transitio
 		allowed, reason = false, "information: no message when it ends"
 	}
 	if allowed && transition == TransitionRecovered {
-		if row, ok := store.GetState(rule.Name, subject); ok && row.NotifyCount == 0 {
-			allowed, reason = false, "no notification was delivered for this incident"
+		row, ok := store.GetState(rule.Name, subject)
+		if ok && row.NotifyCount == 0 && e.flights[[2]string{rule.Name, subject}] == nil {
+			allowed, reason = false, undeliveredIncident
 		}
 	}
 	if !allowed {

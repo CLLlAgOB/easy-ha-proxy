@@ -16,6 +16,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -578,6 +579,18 @@ func deepCopyMap(m map[string]any) map[string]any {
 }
 
 func (d *Daemon) listJobs() []map[string]any { return d.scanJobs(d.Opts.ListLimit) }
+
+// listJobsOf is listJobs for some operations only: frequent jobs of other
+// kinds do not push them out of the list.
+func (d *Daemon) listJobsOf(operations []any) []map[string]any {
+	jobs := []map[string]any{}
+	for _, job := range d.scanJobs(0) {
+		if slices.Contains(operations, job["operation"]) && len(jobs) < d.Opts.ListLimit {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
 
 // scanJobs is every job, newest first; limit 0 is no limit.
 func (d *Daemon) scanJobs(limit int) []map[string]any {

@@ -5,6 +5,7 @@ package hostsec
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,6 +265,7 @@ func (f *fullBuffer) Write(p []byte) (int, error) {
 
 type cmdOpts struct {
 	timeout   time.Duration
+	ctx       context.Context // its end stops the command like the timeout; nil never does
 	env       map[string]string
 	check     bool
 	stdout    io.Writer
@@ -306,10 +308,7 @@ var runCommand = func(argv []string, opts cmdOpts) (int, string, error) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-done:
-	case <-time.After(timeout):
+	stop := func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 		select {
 		case <-done:
@@ -317,6 +316,19 @@ var runCommand = func(argv []string, opts cmdOpts) (int, string, error) {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		}
+	}
+	var stopped <-chan struct{}
+	if opts.ctx != nil {
+		stopped = opts.ctx.Done()
+	}
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-stopped:
+		stop()
+		return 1, "", secErr("OS security command was stopped; inspect package-manager state")
+	case <-time.After(timeout):
+		stop()
 		return 1, "", secErr("OS security command timed out; inspect package-manager state")
 	}
 	rc := 0

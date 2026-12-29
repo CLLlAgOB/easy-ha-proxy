@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,18 +42,12 @@ func promNumber(v any) (float64, bool) {
 	return f, true
 }
 
-// pyFormatG is format(number, "g").
-func pyFormatG(f float64) string {
-	s := strconv.FormatFloat(f, 'g', 6, 64)
-	if mant, exp, found := strings.Cut(s, "e"); found {
-		sign := exp[:1]
-		digits := strings.TrimLeft(exp[1:], "0")
-		if len(digits) < 2 {
-			digits = strings.Repeat("0", 2-len(digits)) + digits
-		}
-		return mant + "e" + sign + digits
+// promFormat keeps every digit: six of them put a timestamp hours off.
+func promFormat(f float64) string {
+	if math.Abs(f) < 1e15 {
+		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
-	return s
+	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
 type promSample struct {
@@ -81,9 +76,9 @@ func (e *promExposition) family(name, kind, help string, samples []promSample) {
 			for i, k := range keys {
 				parts[i] = fmt.Sprintf(`%s="%s"`, k, promLabel(s.labels[k]))
 			}
-			rows = append(rows, fmt.Sprintf("%s{%s} %s", name, strings.Join(parts, ","), pyFormatG(n)))
+			rows = append(rows, fmt.Sprintf("%s{%s} %s", name, strings.Join(parts, ","), promFormat(n)))
 		} else {
-			rows = append(rows, name+" "+pyFormatG(n))
+			rows = append(rows, name+" "+promFormat(n))
 		}
 	}
 	if len(rows) == 0 {
@@ -120,7 +115,11 @@ func flag(b bool) int64 {
 
 // The sources, as services_prometheus_sources.readers().
 func (deps *Deps) promHAProxy() (any, error) {
-	return pycompat.NewMap("backends", deps.runtime.ListRuntimeBackends()), nil
+	backends, err := deps.runtime.RuntimeBackends()
+	if err != nil {
+		return nil, err
+	}
+	return pycompat.NewMap("backends", backends), nil
 }
 
 func (deps *Deps) promStorage() (any, error) {
@@ -159,8 +158,12 @@ func (deps *Deps) promCertificates() (any, error) {
 			domains = append(domains, domain)
 		}
 	}
+	statuses, err := deps.clients.CertdStatuses(domains)
+	if err != nil {
+		return nil, err
+	}
 	days := pycompat.NewMap()
-	deps.clients.CertdStatusForDomains(domains).Each(func(domain, status any) {
+	statuses.Each(func(domain, status any) {
 		remaining := pycompat.Get(status, "haproxy_days_left")
 		if remaining == nil {
 			remaining = pycompat.Get(status, "le_days_left")
@@ -172,33 +175,64 @@ func (deps *Deps) promCertificates() (any, error) {
 	return pycompat.NewMap("days", days), nil
 }
 
+// The jobs that make a backup or install something; the daemons list their
+// checks, restores, inspections and OS security updates beside them.
+var (
+	promBackupJobs = pycompat.StrList("backup", "scheduled_backup")
+	promUpdateJobs = pycompat.StrList("apply", "haproxy-migrate", "haproxy-transition")
+)
+
 func (deps *Deps) promJobs() (any, error) {
 	lastSuccess, lastFailed := pycompat.NewMap(), pycompat.NewMap()
-	absorb := func(kind string, payload *pycompat.Map) {
-		job, ok := pycompat.AsMap(pycompat.OrValue(payload.Value("job"), payload.Value("last_job"), pycompat.NewMap()))
-		if !ok {
-			return
+	// The job that finished last decides. A scheduled backup ends after the
+	// backup it makes, so a copy that did not reach its destination counts.
+	absorb := func(kind string, operations []any, payload *pycompat.Map) {
+		var newest, newestSuccess, copying time.Time
+		jobs := pycompat.ListEntries(payload, "jobs")
+		when := func(job any, key string) time.Time {
+			t, _ := time.Parse(time.RFC3339, pycompat.StrOrEmpty(pycompat.Get(job, key)))
+			return t
 		}
-		status := strings.ToLower(pycompat.StrOrEmpty(job.Value("status")))
-		lastFailed.Set(kind, status == "failed")
-		if status == "completed" {
-			if completed := job.Value("completed_at"); completed != nil {
-				lastSuccess.Set(kind, completed)
+		for _, job := range jobs {
+			if pycompat.Get(job, "operation") == "scheduled_backup" && pycompat.Get(job, "status") == "running" {
+				copying = when(job, "created_at")
+			}
+		}
+		for _, entry := range jobs {
+			job, ok := pycompat.AsMap(entry)
+			if !ok || !slices.Contains(operations, job.Value("operation")) {
+				continue
+			}
+			finished := when(job, "completed_at")
+			if finished.IsZero() || !copying.IsZero() && when(job, "created_at").After(copying) {
+				continue // not finished: its copies are still on their way
+			}
+			if len(pycompat.ListEntries(asMapOr(job.Value("result")), "deferred_components")) > 0 {
+				continue // the maintenance window closed first
+			}
+			completed := pycompat.StrOrEmpty(job.Value("status")) == "completed"
+			if finished.After(newest) {
+				newest = finished
+				lastFailed.Set(kind, !completed)
+			}
+			if completed && finished.After(newestSuccess) {
+				newestSuccess = finished
+				lastSuccess.Set(kind, finished.Unix())
 			}
 		}
 	}
 	backup, err := JSONLineRequest(deps.backupdSocketPath(),
-		pycompat.NewMap("action", "status"), "full-backup", 5*time.Second, 64*1024, 4*1024*1024)
+		pycompat.NewMap("action", "status", "operations", promBackupJobs), "full-backup", 5*time.Second, 64*1024, 4*1024*1024)
 	if err != nil {
 		return nil, err
 	}
-	absorb("backup", backup)
+	absorb("backup", promBackupJobs, backup)
 	update, err := JSONLineRequest(deps.updatedSocketPath(),
-		pycompat.NewMap("action", "status"), "software-update", 10*time.Second, 64*1024, 4*1024*1024)
+		pycompat.NewMap("action", "status", "operations", promUpdateJobs), "software-update", 10*time.Second, 64*1024, 4*1024*1024)
 	if err != nil {
 		return nil, err
 	}
-	absorb("update", update)
+	absorb("update", promUpdateJobs, update)
 	return pycompat.NewMap("last_success", lastSuccess, "last_failed", lastFailed), nil
 }
 
@@ -259,21 +293,17 @@ func (deps *Deps) promCollect() string {
 		exp.family("easy_ha_proxy_monitoring_storage_state", "gauge", "1 for the storage state the collector is in.", states)
 		exp.family("easy_ha_proxy_monitoring_paused", "gauge", "1 while historical monitoring has stopped writing.", one(flag(truthy(storage.Value("writes_paused")))))
 		exp.family("easy_ha_proxy_monitoring_database_bytes", "gauge", "Size of the metrics database on disk.", one(storage.Value("total_bytes")))
-		exp.family("easy_ha_proxy_monitoring_filesystem_free_bytes", "gauge", "Free space on the filesystem holding the metrics database.", one(storage.Value("filesystem_free_bytes")))
+		exp.family("easy_ha_proxy_monitoring_filesystem_free_bytes", "gauge", "Free space on the filesystem holding the metrics database.", one(pycompat.Get(storage.Value("filesystem"), "free_bytes")))
 	}
 
 	if guard := read("guard", deps.promGuard); guard != nil {
-		database := asMapOr(pycompat.OrValue(guard.Value("database"), pycompat.NewMap()))
-		exp.family("easy_ha_proxy_guard_addresses", "gauge", "Addresses the engine is tracking, by state. No address is exposed.",
-			labelled("state", asMapOr(pycompat.OrValue(guard.Value("states"), pycompat.NewMap()))))
-		bans, found := guard.Get("bans_active")
-		if !found {
-			bans = database.Value("bans_active")
-		}
-		exp.family("easy_ha_proxy_guard_bans_active", "gauge", "Bans the engine currently holds.", one(bans))
-		exp.family("easy_ha_proxy_guard_events_total", "counter", "Security events recorded since the database was created.", one(database.Value("events")))
+		engine := unwrapGuard(guard, "engine")
+		exp.family("easy_ha_proxy_guard_addresses", "gauge", "Addresses the engine is tracking. No address is exposed.",
+			one(pycompat.Get(engine.Value("memory"), "tracked_ips")))
+		exp.family("easy_ha_proxy_guard_bans_active", "gauge", "Bans the engine currently holds.", one(engine.Value("bans_active")))
+		exp.family("easy_ha_proxy_guard_events_total", "counter", "Security events recorded since the engine started.", one(engine.Value("events_recorded")))
 		exp.family("easy_ha_proxy_guard_enforcing", "gauge", "1 when the engine is allowed to ban, 0 while it only observes.",
-			one(flag(pycompat.StrOrEmpty(guard.Value("mode")) == "enforce")))
+			one(flag(pycompat.StrOrEmpty(engine.Value("mode")) == "enforce")))
 	}
 
 	if alerts := read("alerts", deps.promAlerts); alerts != nil {
@@ -298,7 +328,7 @@ func (deps *Deps) promCollect() string {
 		for i := range failed {
 			failed[i].value = flag(truthy(failed[i].value))
 		}
-		exp.family("easy_ha_proxy_job_last_failed", "gauge", "1 when the most recent job of that kind failed.", failed)
+		exp.family("easy_ha_proxy_job_last_failed", "gauge", "1 when the most recent job of that kind failed or was cut short.", failed)
 	}
 
 	exp.family("easy_ha_proxy_source_up", "gauge", "1 when the daemon behind a group of metrics answered this scrape.", availability)

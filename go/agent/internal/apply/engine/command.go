@@ -19,6 +19,9 @@ type Command struct {
 	// Retries and Delay are retries/delay/until: succeeded.
 	Retries int
 	Delay   time.Duration
+	// Limit replaces the usual time limit for a command that works longer. At
+	// its end the command is asked to stop and may still clean up.
+	Limit time.Duration
 	// Probe marks a read-only command: it runs in plan mode too, and its
 	// output is kept for later steps' conditions.
 	Probe bool
@@ -88,7 +91,7 @@ func (c *Command) run(sys *System) error {
 			time.Sleep(c.Delay)
 		}
 		argv := c.argv()
-		out, code, err := sys.Exec(argv[0], argv[1:]...)
+		out, code, err := sys.execLimit(c.Limit, argv[0], argv[1:]...)
 		c.Output, c.Code = out, code
 		switch {
 		case err != nil:

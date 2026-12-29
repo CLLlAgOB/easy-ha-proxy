@@ -425,13 +425,14 @@ func (d *Daemon) dnsChallengeFlags(profile string, propagation any) ([]string, e
 	if !d.installedDNSPlugins()[spec.Plugin] {
 		return nil, vErr("the %s certbot plugin is not installed; install and connect the %s snap first", spec.Plugin, spec.Snap)
 	}
-	seconds := propagationSeconds(propagation)
 	flags := []string{"--" + spec.Plugin, "--preferred-challenges", "dns-01"}
-	if provider != "route53" {
-		path, _ := d.dnsProfilePath(profile)
-		flags = append(flags, "--"+spec.Plugin+"-credentials", path)
+	if provider == "route53" {
+		// The plugin waits for Route 53 itself; Certbot 3 refuses the option.
+		return flags, nil
 	}
-	return append(flags, "--"+spec.Plugin+"-propagation-seconds", strconv.Itoa(seconds)), nil
+	path, _ := d.dnsProfilePath(profile)
+	return append(flags, "--"+spec.Plugin+"-credentials", path,
+		"--"+spec.Plugin+"-propagation-seconds", strconv.Itoa(propagationSeconds(propagation))), nil
 }
 
 type issuanceSettings struct {

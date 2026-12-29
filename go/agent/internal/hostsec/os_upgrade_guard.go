@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -78,8 +79,8 @@ var guardRun = func(argv []string) (string, error) {
 	return stdout.buf.String(), nil
 }
 
-var guardRunUpgrade = func(argv []string, stdout io.Writer) error {
-	rc, output, err := runCommand(argv, cmdOpts{timeout: 90 * time.Minute})
+var guardRunUpgrade = func(ctx context.Context, argv []string, stdout io.Writer) error {
+	rc, output, err := runCommand(argv, cmdOpts{timeout: 90 * time.Minute, ctx: ctx})
 	if stdout != nil && output != "" {
 		_, _ = fmt.Fprintln(stdout, output)
 	}
@@ -361,7 +362,37 @@ var restoreContainers = func(containers []containerInfo) error {
 	}
 }
 
-func performRuntimeMaintenance(root, revision string, deadline float64, allowRuntimeChange bool, stdout io.Writer) error {
+// awaitStopped follows a "docker stop" that was cut short: Docker still stops
+// the containers it was asked to, and one that is only on its way down must
+// not pass for one that keeps running.
+func awaitStopped(containers []containerInfo) {
+	deadline := nowFunc().Add(75 * time.Second)
+	for _, item := range containers {
+		for nowFunc().Before(deadline) {
+			cur, err := inspectContainerState(item.ID)
+			if err == nil && cur.Status != "running" {
+				break
+			}
+			guardSleep(time.Second)
+		}
+	}
+}
+
+// maintenanceContext ends when the guard is asked to stop. The guard itself
+// lives on to start the containers it stopped: the installer that ran it may
+// be gone by then, so writing to its closed pipe must not kill the guard
+// either.
+func maintenanceContext() (context.Context, context.CancelFunc) {
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	return ctx, func() {
+		stop()
+		signal.Stop(pipe)
+	}
+}
+
+func performRuntimeMaintenance(ctx context.Context, root, revision string, deadline float64, allowRuntimeChange bool, stdout io.Writer) error {
 	journal := filepath.Join(root, "runtime-maintenance.json")
 	if lexists(journal) {
 		raw, err := os.ReadFile(journal)
@@ -426,7 +457,7 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 			return refusef("Automatic runtime maintenance does not support Docker Swarm")
 		}
 	}
-	if err := guardRunUpgrade([]string{"/usr/bin/apt-get", "-y", "--download-only", "--with-new-pkgs", "upgrade"}, stdout); err != nil {
+	if err := guardRunUpgrade(ctx, []string{"/usr/bin/apt-get", "-y", "--download-only", "--with-new-pkgs", "upgrade"}, stdout); err != nil {
 		return err
 	}
 	reserve := 0.0
@@ -509,6 +540,10 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 			}
 			_ = AtomicWrite(journal, record, 0o600)
 		}()
+		if ctx.Err() != nil {
+			failure = refusef("Runtime maintenance was stopped before the installation")
+			return
+		}
 		if hasChanges {
 			record["phase"] = "stopping"
 			if err := AtomicWrite(journal, record, 0o600); err != nil {
@@ -522,6 +557,7 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 				}
 				if _, err := guardRun(argv); err != nil {
 					failure = err
+					awaitStopped(containers)
 					return
 				}
 			}
@@ -543,6 +579,10 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 			failure = err
 			return
 		}
+		if ctx.Err() != nil {
+			failure = refusef("Runtime maintenance was stopped before the installation")
+			return
+		}
 		if err := recordUpgradeAttempt(root); err != nil {
 			failure = err
 			return
@@ -555,7 +595,7 @@ func performRuntimeMaintenance(root, revision string, deadline float64, allowRun
 			}
 		}
 		installStarted = true
-		if err := guardRunUpgrade([]string{"/usr/bin/apt-get", "-y", "--no-remove", "--with-new-pkgs",
+		if err := guardRunUpgrade(ctx, []string{"/usr/bin/apt-get", "-y", "--no-remove", "--with-new-pkgs",
 			"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "upgrade"}, stdout); err != nil {
 			failure = err
 		}
@@ -706,7 +746,9 @@ func RunOSUpgradeGuardCLI(args []string, stdout, stderr io.Writer) int {
 		if !*automatic || !hex32Re.MatchString(rev) || *maintUntil < 0 {
 			err = refusef("Runtime maintenance requires a valid automatic window lease")
 		} else {
-			err = performRuntimeMaintenance(*stateRoot, rev, *maintUntil, *runtimeMaint != "", stdout)
+			ctx, stop := maintenanceContext()
+			defer stop()
+			err = performRuntimeMaintenance(ctx, *stateRoot, rev, *maintUntil, *runtimeMaint != "", stdout)
 		}
 	default:
 		err = prepareOSUpgrade(*automatic, *stateRoot)

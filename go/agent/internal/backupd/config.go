@@ -70,7 +70,7 @@ func setOf(items ...string) map[string]struct{} {
 
 // RequestFields is REQUEST_FIELDS: the exact fields each action accepts.
 var RequestFields = map[string]map[string]struct{}{
-	"status":        setOf("action", "job_id"),
+	"status":        setOf("action", "job_id", "operations"),
 	"stage_backup":  setOf("action", "backup_id"),
 	"start_backup":  setOf("action", "passphrase", "include_ssh", "quiesce"),
 	"start_inspect": setOf("action", "upload_id", "passphrase"),

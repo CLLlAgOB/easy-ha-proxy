@@ -1411,7 +1411,12 @@ func (d *Daemon) s3Request(record map[string]any, method, key string, query map[
 		if errors.As(err, &be) {
 			return 0, nil, be
 		}
-		return 0, nil, err
+		// The reason alone: the URL around it names the bucket and the object.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return 0, nil, bErr("upstream", "the storage service could not be reached: %v", err)
 	}
 	defer resp.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
@@ -1560,6 +1565,16 @@ func (d *Daemon) publishSFTPFile(record map[string]any, staging, final, expected
 	return false, bErr("upstream", "the copy could not be published safely; an existing file was kept: %s", detail)
 }
 
+// reportedError is an upload error the alert engine has been told about.
+type reportedError struct{ error }
+
+func (e *reportedError) Unwrap() error { return e.error }
+
+func (d *Daemon) copyFailed(label, detail string, err error) error {
+	d.reportAlert("backup.failed", label, "The off-host copy of the backup failed", detail)
+	return &reportedError{err}
+}
+
 func (d *Daemon) uploadSFTPBackup(record map[string]any, backupID, archive, remoteName, expected string, size int64) (response map[string]any, retErr error) {
 	remoteDir := pyStr(record["path"])
 	remoteFile := remoteJoin(remoteDir, remoteName)
@@ -1594,8 +1609,7 @@ func (d *Daemon) uploadSFTPBackup(record map[string]any, backupID, archive, remo
 	}()
 	failed := func(err error) (map[string]any, error) {
 		detail := truncRunes(err.Error(), 500)
-		d.reportAlert("backup.failed", destLabel, "The off-host copy of the backup failed", detail)
-		return nil, bErr("upstream", "the upload failed: %s", detail)
+		return nil, d.copyFailed(destLabel, detail, bErr("upstream", "the upload failed: %s", detail))
 	}
 	work, err := os.MkdirTemp("", "backupd-upload-")
 	if err != nil {
@@ -1729,9 +1743,7 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 	if record["type"] == "s3" {
 		outcome, err := d.s3Upload(record, io.NewSectionReader(file, 0, size), remoteName, expected, size)
 		if err != nil {
-			d.reportAlert("backup.failed", backupID+"@"+pyStr(record["name"]),
-				"The off-host copy of the backup failed", truncRunes(err.Error(), 500))
-			return nil, err
+			return nil, d.copyFailed(backupID+"@"+pyStr(record["name"]), truncRunes(err.Error(), 500), err)
 		}
 		response := map[string]any{"ok": true, "backup_id": backupID, "destination": record["name"], "pruned": []string{}}
 		for k, v := range outcome {

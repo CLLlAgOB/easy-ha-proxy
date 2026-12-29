@@ -358,3 +358,23 @@ func TestNativePanelFor(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusListsTheAskedOperationsOnly(t *testing.T) {
+	d := newTestDaemon(t)
+	d.Opts.ListLimit = 2
+	for _, operation := range []string{"apply", "security-check", "security-check", "security-check"} {
+		if _, err := d.newJob(operation, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(d.Opts.BootIDPath, []byte("0f7ad5c2-1d1e-4f8e-9a53-2f6a5f6f7a10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := d.Dispatch(t.Context(), map[string]any{"action": "status", "operations": []any{"apply"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobs := status["jobs"].([]map[string]any); len(jobs) != 1 || jobs[0]["operation"] != "apply" {
+		t.Fatalf("got %v", jobs)
+	}
+}

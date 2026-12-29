@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -642,6 +643,18 @@ type jobCacheEntry struct {
 
 func (d *Daemon) listJobs() []map[string]any {
 	return d.scanJobs(d.Opts.ListLimit)
+}
+
+// listJobsOf is listJobs for some operations only: frequent jobs of other
+// kinds do not push them out of the list.
+func (d *Daemon) listJobsOf(operations []any) []map[string]any {
+	jobs := []map[string]any{}
+	for _, job := range d.scanJobs(0) {
+		if slices.Contains(operations, job["operation"]) && len(jobs) < d.Opts.ListLimit {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
 }
 
 func (d *Daemon) scanJobs(limit int) []map[string]any {

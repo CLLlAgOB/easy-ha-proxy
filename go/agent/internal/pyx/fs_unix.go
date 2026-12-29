@@ -81,6 +81,19 @@ func GroupCommandContext(ctx context.Context, name string, args ...string) *exec
 	return cmd
 }
 
+// StopGroupFirst makes the end of a GroupCommandContext's context a SIGTERM to
+// its group. The command is killed when it is still there after grace.
+func StopGroupFirst(cmd *exec.Cmd, grace time.Duration) {
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = grace
+}
+
 // FsyncDir fsyncs a directory.
 func FsyncDir(path string) error {
 	d, err := os.Open(path)

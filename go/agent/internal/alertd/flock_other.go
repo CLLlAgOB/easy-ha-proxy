@@ -2,7 +2,10 @@
 
 package alertd
 
-import "os"
+import (
+	"context"
+	"os"
+)
 
-func lockFileShared(_ *os.File) error { return nil }
-func unlockFile(_ *os.File)           {}
+func lockFileShared(_ context.Context, _ *os.File) error { return nil }
+func unlockFile(_ *os.File)                              {}

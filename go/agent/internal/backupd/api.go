@@ -426,11 +426,12 @@ func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[
 	for _, name := range schedule["destinations"].([]string) {
 		outcome, err := d.uploadBackup(map[string]any{"action": "upload", "backup_id": backupID, "destination": name})
 		if err != nil {
-			var be *Error
-			if !errors.As(err, &be) {
-				return nil, err
+			// Whatever went wrong here, the other destinations get their copy.
+			failures = append(failures, name+": "+err.Error())
+			var reported *reportedError
+			if !errors.As(err, &reported) {
+				d.reportAlert("backup.failed", backupID+"@"+name, "The off-host copy of the backup did not finish", truncRunes(err.Error(), 500))
 			}
-			failures = append(failures, name+": "+be.Msg)
 			continue
 		}
 		uploads = append(uploads, outcome)

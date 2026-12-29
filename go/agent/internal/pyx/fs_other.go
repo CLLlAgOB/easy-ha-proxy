@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 type StatInfo struct {
@@ -46,6 +47,8 @@ func FlockRelease(_ *os.File)           {}
 func SessionAttr() *syscall.SysProcAttr { return nil }
 func KillGroup(_ int, _ syscall.Signal) {}
 func FsyncDir(_ string) error           { return nil }
+
+func StopGroupFirst(cmd *exec.Cmd, grace time.Duration) { cmd.WaitDelay = grace }
 
 func GroupCommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, name, args...)

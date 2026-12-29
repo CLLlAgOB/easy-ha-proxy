@@ -1249,7 +1249,21 @@ func toIntLoose(s string) int64 {
 }
 
 func (service *Service) ListRuntimeBackends() []any {
-	rows := parseShowStat(showStat(service.config.Socket))
+	return service.runtimeBackends(showStat(service.config.Socket))
+}
+
+// RuntimeBackends is ListRuntimeBackends for a caller that must know whether
+// HAProxy answered.
+func (service *Service) RuntimeBackends() ([]any, error) {
+	out, err := haproxy.HAProxyRuntimeCommand("show stat", service.config.Socket, 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return service.runtimeBackends(out), nil
+}
+
+func (service *Service) runtimeBackends(stat string) []any {
+	rows := parseShowStat(stat)
 	names := service.config.DisplayNames()
 	grouped := map[string][]*pycompat.Map{}
 	for _, r := range rows {

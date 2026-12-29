@@ -807,6 +807,8 @@ func (d *Daemon) statusResponse(req map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		jobs = []map[string]any{job}
+	} else if operations, ok := req["operations"].([]any); ok {
+		jobs = d.listJobsOf(operations)
 	} else {
 		jobs = d.listJobs()
 	}

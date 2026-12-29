@@ -285,11 +285,9 @@ func (b *Boundary) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
-		// 4. Reject forged healthcheck/metrics identities on any other path.
-		if username == ControlPlaneHealthUser ||
-			hasGroup(groups, ControlPlaneHealthGroup) ||
-			username == MetricsScrapeUser ||
-			hasGroup(groups, MetricsScrapeGroup) {
+		// 4. Refuse these two identities on any other path. Their user names
+		// decide: a person may well be in a group named "metrics".
+		if username == ControlPlaneHealthUser || username == MetricsScrapeUser {
 			b.writeError(sw, r, http.StatusForbidden, "authenticated administrator required")
 			return
 		}

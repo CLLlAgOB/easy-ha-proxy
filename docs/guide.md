@@ -858,9 +858,18 @@ rather than quietly publishing the metrics. The request is marked with a
 least-privilege identity that the application accepts for that single GET and
 refuses everywhere else.
 
-No visitor address appears anywhere in the output. Reputation is exported as
-counts per state, not per address, and every label is bounded and stripped of
-anything that could end a line.
+No visitor address appears anywhere in the output. Adaptive protection is
+exported as counts -- the addresses it tracks, the bans it holds, the events
+recorded since it started -- and every label is bounded and stripped of anything
+that could end a line.
+
+`easy_ha_proxy_job_last_failed{job="backup"}` is 1 when the backup that finished
+last failed or was cut short, or when its copy did not reach every destination.
+`{job="update"}` says the same of the last installation; checks for updates do
+not count. `easy_ha_proxy_job_last_success_timestamp_seconds` is when each last
+succeeded; for a backup that is the archive on this gateway, copied elsewhere or
+not. OS security updates are installed by jobs of their own and are not counted
+here: their failures raise an alert. A kind of job that has never run is left out.
 
 A daemon that is not answering costs its own metrics and nothing else;
 `easy_ha_proxy_source_up` says which one it was.

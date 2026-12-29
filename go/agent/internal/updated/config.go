@@ -43,7 +43,7 @@ const (
 	completedJobRetention  = 90 * 24 * time.Hour
 	systemdRunPath         = "/usr/bin/systemd-run"
 	systemctlPath          = "/usr/bin/systemctl"
-	transientStopTimeout   = 30
+	transientStopTimeout   = 330 // a stopped OS upgrade starts its containers again, for up to three minutes
 	rebootUnitPrefix       = "easy-ha-proxy-web-reboot"
 	rebootConfirmation     = "REBOOT"
 	availableRule          = "update.available"
@@ -110,7 +110,7 @@ func fields(items ...string) map[string]bool { return setOf(append([]string{"act
 
 // RequestFields is REQUEST_FIELDS.
 var RequestFields = map[string]map[string]bool{
-	"status":                    fields("job_id"),
+	"status":                    fields("job_id", "operations"),
 	"set_settings":              fields("auto_check_hours"),
 	"set_auto_install":          fields("enabled", "start", "end", "os", "unified", "runtime"),
 	"summary":                   fields(),

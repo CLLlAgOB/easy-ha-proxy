@@ -175,7 +175,11 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePostAuth(w, r) {
 		return
 	}
-	res, err := s.Engine.Observe(r.Context(), decodeJSONBody(r))
+	// A producer waits a few seconds and hangs up; a slow webhook or mail
+	// relay still gets the message.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), notifyDeliverySec*time.Second)
+	defer cancel()
+	res, err := s.Engine.Observe(ctx, decodeJSONBody(r))
 	if err != nil {
 		writeErr(w, err)
 		return

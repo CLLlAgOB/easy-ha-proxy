@@ -147,6 +147,16 @@ func (clients Clients) CertdSetRenewalPauses(domains []string) (*pycompat.Map, e
 
 // CertdStatusForDomains is get_certs_status_for_domains.
 func (clients Clients) CertdStatusForDomains(domains []string) *pycompat.Map {
+	items, err := clients.CertdStatuses(domains)
+	if err != nil {
+		return pyyaml.NewMap()
+	}
+	return items
+}
+
+// CertdStatuses is CertdStatusForDomains for a caller that must know whether
+// certd answered.
+func (clients Clients) CertdStatuses(domains []string) (*pycompat.Map, error) {
 	set := map[string]bool{}
 	for _, d := range domains {
 		if d != "" {
@@ -155,21 +165,21 @@ func (clients Clients) CertdStatusForDomains(domains []string) *pycompat.Map {
 	}
 	uniq := slices.Sorted(maps.Keys(set))
 	if len(uniq) == 0 {
-		return pyyaml.NewMap()
+		return pyyaml.NewMap(), nil
 	}
 	resp, err := clients.certdPostJSON("/certs/status", pycompat.NewMap("domains", pycompat.StrList(uniq...)), 2*time.Second)
-	if err != nil || resp.status >= 400 {
-		return pyyaml.NewMap()
+	if err != nil {
+		return nil, err
 	}
 	v, ok := resp.json()
-	if !ok {
-		return pyyaml.NewMap()
+	if resp.status >= 400 || !ok {
+		return nil, &CertdUnavailable{fmt.Sprintf("certd answered HTTP %d", resp.status)}
 	}
 	items, ok := pycompat.AsMap(pycompat.OrValue(pycompat.Get(v, "items"), pyyaml.NewMap()))
 	if !ok {
-		return pyyaml.NewMap()
+		return nil, &CertdUnavailable{"certd returned an unexpected payload"}
 	}
-	return items
+	return items, nil
 }
 
 // CertdStatusForDomain is get_cert_status_for_domain.

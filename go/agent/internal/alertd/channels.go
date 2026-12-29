@@ -294,6 +294,8 @@ func (e *EmailChannel) Send(ctx context.Context, cfg Config, subject, body strin
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
 		sender, recipient, oneLine, normBody)
 
+	cmdCtx, cancel := context.WithTimeout(ctx, EmailTimeoutSec*time.Second)
+	defer cancel()
 	if e.MailLockPath != "" {
 		_ = os.MkdirAll(filepath.Dir(e.MailLockPath), 0o750)
 		lf, err := os.OpenFile(e.MailLockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o640)
@@ -301,14 +303,12 @@ func (e *EmailChannel) Send(ctx context.Context, cfg Config, subject, body strin
 			return false, fmt.Sprintf("mail delivery failed: %v", err)
 		}
 		defer lf.Close()
-		if err := lockFileShared(lf); err != nil {
+		if err := lockFileShared(cmdCtx, lf); err != nil {
 			return false, fmt.Sprintf("mail delivery failed: %v", err)
 		}
 		defer unlockFile(lf)
 	}
 
-	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	cmd := exec.CommandContext(
 		cmdCtx, e.DockerBin, "exec", "-i", e.MailRelayContainer,
 		"/usr/sbin/sendmail", "-i", "-f", sender, "--", recipient,
