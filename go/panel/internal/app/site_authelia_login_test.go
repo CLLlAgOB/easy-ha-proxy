@@ -23,6 +23,7 @@ func newLoginFixture(t *testing.T, rules string, cookies ...string) *loginFixtur
 	for _, c := range cookies {
 		f.cookies = append(f.cookies, pycompat.NewMap("domain", c))
 	}
+	useApplied(t)
 	load, save, configd, view := testDeps.autheliaLoadRulesYAML, testDeps.autheliaSaveRulesFromYAML, testDeps.autheliaConfigdRequest, testDeps.autheliaConfigView
 	testDeps.autheliaLoadRulesYAML = func() (string, error) { return f.rules, nil }
 	testDeps.autheliaSaveRulesFromYAML = func(op *Op, text string, expected []any) (bool, string) {

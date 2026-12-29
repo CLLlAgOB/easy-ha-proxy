@@ -55,6 +55,7 @@ func runServe() error {
 	srv := server.New(cfg, nil)
 	srv.App.Deps.EnsureWhitelistFile()
 	srv.App.Deps.StartTrashPurger(ctx)
+	srv.App.Deps.StartLoginRuleSettler(ctx)
 
 	log.Printf("easy-ha-proxy-panel %s listening on %s", config.Version, cfg.ListenAddr)
 	return srv.ListenAndServe(ctx)

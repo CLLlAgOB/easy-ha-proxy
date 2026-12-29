@@ -121,6 +121,10 @@ func (a *App) registerSitesPage() {
 					}
 					c.RecordRequest("site.create", AuditEntry{ObjectType: "site", ObjectID: domain, Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, msg)})
 					if ok {
+						if note := a.Deps.syncNewSite(op, domain); note != "" && !isGate {
+							c.RecordRequest("site.authelia_rule", AuditEntry{ObjectType: "site", ObjectID: domain,
+								Result: recordResult(loginNoteOK(note)), Detail: pycompat.TruncateRunes(note, 500)})
+						}
 						return c.Redirect(c.URLFor("routes.haproxy_site_edit", "name", domain), 302)
 					}
 					errMsg = msg

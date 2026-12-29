@@ -726,6 +726,19 @@ Existing Authelia MFA/access rules are preserved; a missing login rule is added
 using the existing gate mechanism. Creating a gate or changing its DNS name
 may restart Authelia immediately, before the HAProxy configuration is applied.
 
+When a site or a service site gets a new name, its Authelia access rules go
+along: the same level, groups, users, networks and paths. Rules for the new name
+are added at once, and the ones the running site goes by stay as they are until
+the configuration is applied. If another running site still uses the new name,
+its rule waits for the apply as well. After an apply the panel removes the rule
+of the name that is gone; rules it does not own stay on the access rules page.
+**Discard changes** removes what was added. Turning Authelia off for a site works
+the same way. A change of the sign-in level or the groups alone takes effect at
+once and is not undone by a discard. When the rules cannot be copied, for example
+because the site's names have different ones, the new name gets a deny rule and
+the save says so. Rules for a new name that are edited on the access rules page
+before the apply stay as edited, and a discard leaves them there.
+
 Their compact editor offers DNS name, publication pause, language, optional
 plain-text instructions, and up to ten files with separate titles/descriptions.
 Certificate status links to the existing certificate management page. Backend,

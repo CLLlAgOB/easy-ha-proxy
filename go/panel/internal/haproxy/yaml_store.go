@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -812,6 +814,41 @@ func (service *Service) GetHAProxyConfigurationState(op *Op, requestGeneration s
 		"rendered_differs", renderedDiffers, "transaction_state", publicState,
 		"changes", pycompat.NewMap("sites", siteChanges, "tcp", tcpChanges, "global", globalChanges, "total", siteChanges+tcpChanges+globalChanges)), nil
 }
+
+// NoticeLoadedConfiguration moves the applied snapshot to the current sources
+// when an update has loaded them, for a panel nobody has open: a page sends the
+// generation of the worker that serves it. Here the proof is a worker younger
+// than the active haproxy.cfg.
+func (service *Service) NoticeLoadedConfiguration(op *Op, socket string) error {
+	info, err := os.Stat(service.HAProxyCfgPath)
+	if err != nil {
+		return err
+	}
+	reply, err := HAProxyRuntimeCommand("show info", socket, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	uptime := workerUptimeRe.FindStringSubmatch(reply)
+	if uptime == nil {
+		return nil
+	}
+	seconds, err := strconv.ParseInt(uptime[1], 10, 64)
+	if err != nil || time.Now().Add(-time.Duration(seconds)*time.Second).Before(info.ModTime()) {
+		return err
+	}
+	current, err := ReadConfigSourceBundle(service.CurrentConfigSourcePaths(), "current")
+	if err != nil {
+		return err
+	}
+	generation, err := ConfigSourceGeneration(current)
+	if err != nil {
+		return err
+	}
+	_, err = service.GetHAProxyConfigurationState(op, generation)
+	return err
+}
+
+var workerUptimeRe = regexp.MustCompile(`(?m)^Uptime_sec:\s*(\d+)`)
 
 // RevertToLastAppliedState is revert_to_last_applied_state.
 func (service *Service) RevertToLastAppliedState(op *Op) (bool, string) {

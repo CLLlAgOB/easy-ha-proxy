@@ -66,6 +66,7 @@ type Deps struct {
 	issueSignInPortalCert     func(signInDomain, *pycompat.Map, bool) *pycompat.Map
 	signInDNSProfileKnown     func(string) bool
 	signInDomainsMu           sync.Mutex
+	loginRulesMu              sync.Mutex
 	signInPending             func(*Op) (bool, string)
 	autheliaConfigView        func() *pycompat.Map
 	autheliaLoadRulesYAML     func() (string, error)
@@ -181,11 +182,24 @@ func (deps *Deps) sitesService() *websites.Service {
 		SignInCertificates: deps.signInPortalCertsBeforeApply,
 		AutheliaLoadRules:  deps.autheliaLoadRulesYAML, AutheliaSaveRules: deps.autheliaSaveRulesFromYAML,
 		AutheliaRequest: deps.autheliaConfigdRequest,
+		AutheliaCarryRules: func(op *Op, before, after *pycompat.Map) (bool, string) {
+			note := deps.SyncSiteLoginAfterSave(op, before, after, nil)
+			if note == loginRuleAdded {
+				return true, websites.GateRuleAdded
+			}
+			return note == "" || note == loginRuleNoRestart || note == loginRuleClosed || loginNoteOK(note), note
+		},
 	})
 }
 
 func (deps *Deps) restoreSite(op *Op, entry, extra *pycompat.Map) (bool, string, *pycompat.Map) {
-	return deps.sitesService().RestoreSite(op, entry, extra)
+	ok, message, info := deps.sitesService().RestoreSite(op, entry, extra)
+	if ok && entry.Value("access_gate") != true { // a service site has got its rule already
+		if note := deps.syncNewSite(op, pycompat.StrOrEmpty(entry.Value("name"))); note != "" && !loginNoteOK(note) {
+			info.Set("warning", note)
+		}
+	}
+	return ok, message, info
 }
 
 func (deps *Deps) forwardsService() *forwards.Service {

@@ -6,7 +6,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"easy-ha-proxy/panel/shared/pycompat"
 )
@@ -222,5 +224,66 @@ func TestExternallyAppliedSiteRequiresTheRunningConfiguration(t *testing.T) {
 	applied, err := os.ReadFile(service.StateWebsites)
 	if err != nil || string(applied) != edited {
 		t.Fatalf("snapshot must include the installed site: %q, %v", applied, err)
+	}
+}
+
+// An update renders the draft and loads it while nobody has the panel open.
+func TestAConfigurationAnUpdateLoadedIsNoticed(t *testing.T) {
+	service := stateTestService(t)
+	service.applyAllForTest(t)
+	before, _ := os.ReadFile(service.StateWebsites)
+	draft := "sites:\n  - name: app\n  - name: other\n"
+	os.WriteFile(service.WebsitesYAML, []byte(draft), 0o644)
+
+	socket := filepath.Join(service.BaseDir, "admin.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Skipf("no unix sockets here: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(conn).ReadString('\n')
+			conn.Write([]byte("Name: HAProxy\nUptime: 0d 0h10m00s\nUptime_sec: 600\n"))
+			conn.Close()
+		}
+	}()
+	applied := func() string {
+		t.Helper()
+		if err := service.NoticeLoadedConfiguration(service.NewOp(), socket); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(service.StateWebsites)
+		return string(raw)
+	}
+	loaded := func(age time.Duration) {
+		t.Helper()
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(service.HAProxyCfgPath, when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded(time.Hour)
+	if got := applied(); got != string(before) {
+		t.Fatalf("a draft nobody applied counts as applied: %q", got)
+	}
+	rendered, err := service.RenderHAProxyCfg(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(service.HAProxyCfgPath, []byte(rendered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded(time.Minute) // written, but the worker is older
+	if got := applied(); got != string(before) {
+		t.Fatalf("a configuration nothing loaded counts as applied: %q", got)
+	}
+	loaded(time.Hour)
+	if got := applied(); !strings.Contains(got, "other") {
+		t.Fatalf("the loaded configuration went unnoticed: %q", got)
 	}
 }

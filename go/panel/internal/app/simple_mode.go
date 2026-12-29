@@ -431,8 +431,8 @@ func (deps *Deps) simpleSites(withLogin bool) ([]any, error) {
 	}
 	certs := deps.clients.CertdStatusForDomains(domains)
 	// The access rules are read once for the whole list, not once per site.
-	var rules []any
-	rulesOK := false
+	var rules *siteRules
+	var rulesErr error
 	out := []any{}
 	for _, s := range sites {
 		raw, _ := pycompat.AsMap(pycompat.Get(s, "raw"))
@@ -442,17 +442,12 @@ func (deps *Deps) simpleSites(withLogin bool) ([]any, error) {
 		}
 		var login *siteLogin
 		if withLogin && siteLoginApplies(eff) {
-			if rules == nil {
-				var err error
-				rules, err = deps.loadAutheliaRuleList()
-				rulesOK = err == nil
-				if rules == nil {
-					rules = []any{}
-				}
+			if rules == nil && rulesErr == nil {
+				rules, rulesErr = deps.loadSiteRules()
 			}
 			// Left nil when the rules cannot be read: the view says so.
-			if rulesOK {
-				l := analyzeSiteLogin(rules, siteLoginNames(eff))
+			if rulesErr == nil {
+				l := rules.login(siteKey(eff), siteLoginNames(eff))
 				login = &l
 			}
 		}
@@ -656,10 +651,8 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 		return false, msg, ""
 	}
 	note := ""
-	if req.Access == "signin" {
-		if _, _, eff, err := deps.sitesService().SiteRawAndEffective(req.Domain); err == nil && eff != nil {
-			note = deps.simpleSyncLogin(op, nil, eff, req)
-		}
+	if _, _, eff, err := deps.sitesService().SiteRawAndEffective(req.Domain); err == nil && eff != nil {
+		note = deps.simpleSyncLogin(op, nil, eff, req)
 	}
 	return true, msg, note
 }

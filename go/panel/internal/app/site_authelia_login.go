@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -146,8 +145,11 @@ func ruleCoversHost(rule *pycompat.Map, host string) bool {
 		if d == host {
 			return true
 		}
-		if strings.HasPrefix(d, "*.") && strings.HasSuffix(host, d[1:]) {
-			return true
+		// {user}. and {group}. stand for the visitor's own name and groups.
+		for _, prefix := range []string{"*", "{user}", "{group}"} {
+			if rest, ok := strings.CutPrefix(d, prefix); ok && strings.HasPrefix(rest, ".") && strings.HasSuffix(host, rest) {
+				return true
+			}
 		}
 	}
 	if v, has := rule.Get("domain_regex"); has {
@@ -271,11 +273,11 @@ func (deps *Deps) loadAutheliaRuleList() ([]any, error) {
 func (deps *Deps) LoadSiteLogin(eff *pycompat.Map) siteLogin {
 	names := siteLoginNames(eff)
 	res := siteLogin{Names: names, Index: -1}
-	rules, err := deps.loadAutheliaRuleList()
+	rules, err := deps.loadSiteRules()
 	if err != nil {
 		res.State = loginStateUnavailable
 	} else {
-		res = analyzeSiteLogin(rules, names)
+		res = rules.login(siteKey(eff), names)
 	}
 	res.CookieDomains, res.CookiesKnown = deps.AutheliaCookieDomains()
 	if res.CookiesKnown {
@@ -366,79 +368,33 @@ const (
 	loginRuleAdded     = "An Authelia access rule now lets this site's users sign in; Authelia was restarted to load it."
 	loginRuleUpdated   = "The site's Authelia access rule was updated; Authelia was restarted to load it."
 	loginRuleRemoved   = "The site's Authelia access rule was removed; Authelia was restarted to load the change."
+	loginRuleKept      = "The site's Authelia access rule stays in force until the configuration is applied and is removed then."
+	loginRuleCarried   = "The site's Authelia access rule now covers its new names; Authelia was restarted to load it. The rule for the old names stays in force until the configuration is applied."
+	loginRuleCopied    = "The site's Authelia access rules were copied for its new names; Authelia was restarted to load them. The rules for the old names were left as they are on the Authelia access rules page."
+	loginRuleClosed    = "The site's Authelia access rules could not be copied for its new names, so Authelia refuses everyone there. Set the rules for these names on the Authelia access rules page."
+	loginRuleWaits     = "The site's Authelia access rule for its new names takes effect when the configuration is applied: until then another running site uses them."
 	loginRuleManaged   = "The site's Authelia access rule is managed on the Authelia access rules page and was left as it is."
 	loginRuleNoRestart = "The site's Authelia access rule was saved, but Authelia could not be restarted to load it; restart it on the Authelia settings page."
 )
 
-func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, original, rules []any, done string) string {
+// saveAutheliaRulesAndRestart: problem is "" when the rules are saved and
+// loaded; saved tells whether they were replaced at all.
+func (deps *Deps) saveAutheliaRulesAndRestart(op *Op, original, rules []any) (problem string, saved bool) {
 	if deps.autheliaSaveRulesFromYAML == nil || deps.autheliaConfigdRequest == nil {
-		return "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable."
+		return "The site's Authelia access rule could not be changed: the Authelia rules helper is unavailable.", false
 	}
 	dumped, err := dumpYAML(rules)
 	if err != nil {
-		return "The site's Authelia access rule could not be changed: " + err.Error()
+		return "The site's Authelia access rule could not be changed: " + err.Error(), false
 	}
 	if ok, msg := deps.autheliaSaveRulesFromYAML(op, dumped, original); !ok {
-		return "The site's Authelia access rule could not be changed: " + msg
+		return "The site's Authelia access rule could not be changed: " + msg, false
 	}
 	restart, err := deps.autheliaConfigdRequest(pycompat.NewMap("action", "restart"))
 	if err != nil || !truthy(restart.Value("ok")) {
-		return loginRuleNoRestart
+		return loginRuleNoRestart, true
 	}
-	return done
-}
-
-// EnsureSiteLoginRule gives the site the rule req asks for; with req nil it
-// keeps a rule the site already has and otherwise adds one_factor for every
-// user. A managed rule is never touched. "" means nothing had to change.
-func (deps *Deps) EnsureSiteLoginRule(op *Op, names []string, req *siteLoginRequest) string {
-	if len(names) == 0 {
-		return ""
-	}
-	rules, err := deps.loadAutheliaRuleList()
-	if err != nil {
-		return "The site's Authelia access rule could not be read: " + err.Error()
-	}
-	state := analyzeSiteLogin(rules, names)
-	switch state.State {
-	case loginStateManaged:
-		if req != nil && (req.Policy != state.Policy || len(req.Groups) > 0) {
-			return loginRuleManaged
-		}
-		return ""
-	case loginStateSimple:
-		if req == nil || (req.Policy == state.Policy && sameNameSet(req.Groups, state.Groups)) {
-			return ""
-		}
-		updated := append([]any{}, rules...)
-		updated[state.Index] = buildSiteLoginRule(names, *req)
-		return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleUpdated)
-	default:
-		want := siteLoginRequest{Policy: "one_factor"}
-		if req != nil {
-			want = *req
-		}
-		updated := append(append([]any{}, rules...), buildSiteLoginRule(names, want))
-		return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleAdded)
-	}
-}
-
-// RemoveSiteLoginRule drops the site's rule when it is of the editor's own
-// shape; a rule edited into anything else stays.
-func (deps *Deps) RemoveSiteLoginRule(op *Op, names []string) string {
-	if len(names) == 0 {
-		return ""
-	}
-	rules, err := deps.loadAutheliaRuleList()
-	if err != nil {
-		return "The site's Authelia access rule could not be read: " + err.Error()
-	}
-	state := analyzeSiteLogin(rules, names)
-	if state.State != loginStateSimple {
-		return ""
-	}
-	updated := append(append([]any{}, rules[:state.Index]...), rules[state.Index+1:]...)
-	return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleRemoved)
+	return "", true
 }
 
 // loginRefusal is the save's answer when Authelia would be turned on for a
@@ -501,39 +457,6 @@ func loginRefusalForCookies(before, after *pycompat.Map, cookies []string, known
 	return loginUncoveredError
 }
 
-// SyncSiteLoginAfterSave changes the access rule to match a saved site:
-// before and after are the site's effective settings (before nil for a new
-// site), req the editor's authelia_login. The result is a sentence for the
-// answer's detail, "" when no rule changed.
-func (deps *Deps) SyncSiteLoginAfterSave(op *Op, before, after *pycompat.Map, req *siteLoginRequest) string {
-	wasOn, isOn := siteLoginApplies(before), siteLoginApplies(after)
-	switch {
-	case !wasOn && !isOn:
-		return ""
-	case !isOn:
-		return deps.RemoveSiteLoginRule(op, siteLoginNames(before))
-	}
-	oldNames, newNames := siteLoginNames(before), siteLoginNames(after)
-	if wasOn && !sameNameSet(oldNames, newNames) {
-		// Renamed: carry the site's own rule over to the new names where it
-		// stands, keeping its level and groups unless the editor sent others.
-		rules, err := deps.loadAutheliaRuleList()
-		if err != nil {
-			return "The site's Authelia access rule could not be read: " + err.Error()
-		}
-		if old := analyzeSiteLogin(rules, oldNames); old.State == loginStateSimple {
-			want := siteLoginRequest{Policy: old.Policy, Groups: old.Groups}
-			if req != nil {
-				want = *req
-			}
-			updated := append([]any{}, rules...)
-			updated[old.Index] = buildSiteLoginRule(newNames, want)
-			return deps.saveAutheliaRulesAndRestart(op, rules, updated, loginRuleUpdated)
-		}
-	}
-	return deps.EnsureSiteLoginRule(op, newNames, req)
-}
-
 // siteLoginView is what templates get.
 func (s siteLogin) view(mailRelay bool, knownGroups []any) map[string]any {
 	groups := make([]any, len(s.Groups))
@@ -576,24 +499,16 @@ func (deps *Deps) EffectiveSiteSettings(site *pycompat.Map) (*pycompat.Map, erro
 	if err != nil {
 		return nil, err
 	}
-	defaults, ok := pycompat.AsMap(pycompat.OrValue(cv.Value("site_defaults"), pyyaml.NewMap()))
-	if !ok {
-		defaults = pyyaml.NewMap()
-	}
-	effV, err := jinja.CombineFilter(nil, defaults, []any{site}, pycompat.NewMap("recursive", true))
-	if err != nil {
-		return nil, err
-	}
-	eff, ok := effV.(*pycompat.Map)
-	if !ok {
-		return nil, &ValueError{Msg: "the site's effective settings are not a mapping"}
-	}
-	return eff, nil
+	return effectiveSite(cv, site)
 }
 
 // loginNoteOK: the note reports a rule change that went through.
 func loginNoteOK(note string) bool {
-	return note == loginRuleAdded || note == loginRuleUpdated || note == loginRuleRemoved
+	switch note {
+	case loginRuleAdded, loginRuleUpdated, loginRuleRemoved, loginRuleKept, loginRuleCarried, loginRuleCopied, loginRuleWaits:
+		return true
+	}
+	return false
 }
 
 // siteLoginForEditor is the editor's sign-in block: the rule, the cookie
@@ -623,7 +538,7 @@ func splitRuleDomains(text string) []string {
 // (no session cookie domain covers it) or "no_rule" (no access rule names
 // it). configd is asked only when some site uses Authelia.
 func (deps *Deps) annotateSiteLoginIssues(items []any) {
-	var rules []any
+	var rules *siteRules
 	var rulesErr error
 	var cookies []string
 	var cookiesKnown, asked bool
@@ -638,14 +553,14 @@ func (deps *Deps) annotateSiteLoginIssues(items []any) {
 		}
 		if !asked {
 			asked = true
-			rules, rulesErr = deps.loadAutheliaRuleList()
+			rules, rulesErr = deps.loadSiteRules()
 			cookies, cookiesKnown = deps.AutheliaCookieDomains()
 		}
 		names := siteLoginNames(eff)
 		switch {
 		case cookiesKnown && len(UncoveredNames(names, cookies)) > 0:
 			item.Set("login_issue", "uncovered")
-		case rulesErr == nil && analyzeSiteLogin(rules, names).State == loginStateNone:
+		case rulesErr == nil && rules.login(siteKey(eff), names).State == loginStateNone:
 			item.Set("login_issue", "no_rule")
 		}
 	}

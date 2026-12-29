@@ -34,6 +34,9 @@ type Config struct {
 	AutheliaLoadRules    func() (string, error)
 	AutheliaSaveRules    func(*haproxy.Op, string, []any) (bool, string)
 	AutheliaRequest      func(*pycompat.Map) (*pycompat.Map, error)
+	// AutheliaCarryRules gives a new access page its rule (before is nil) or takes
+	// the rules over to its new address.
+	AutheliaCarryRules func(op *haproxy.Op, before, after *pycompat.Map) (ok bool, note string)
 }
 
 type Service struct {
@@ -411,8 +414,8 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 		ok, msg := service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 		if ok {
 			release()
-			ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{domain})
-			return true, withGateRuleOutcome(domain, ruleOK, ruleMsg)
+			_, message := service.syncGateRule(op, name, nil, []string{domain})
+			return true, message
 		}
 		return ok, msg
 	}
@@ -681,8 +684,7 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 				}
 			}
 		}
-		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, names)
-		message := withGateRuleOutcome(domain, ruleOK, ruleMsg)
+		ruleOK, message := service.syncGateRule(op, pycompat.StrOrEmpty(entry.Value("name")), nil, names)
 		if !ruleOK {
 			info.Set("warning", gateRuleWarning)
 		}
@@ -1061,6 +1063,26 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 	return ok, msg, nil
 }
 
+// GateRuleAdded is AutheliaCarryRules' note for a new one_factor rule.
+const GateRuleAdded = "rule added"
+
+// syncGateRule brings the access rules in line with a saved access page.
+func (service *Service) syncGateRule(op *haproxy.Op, name string, before *pycompat.Map, names []string) (bool, string) {
+	if service.config.AutheliaCarryRules == nil {
+		ok, msg := service.ensureAccessGateAutheliaRule(op, names)
+		return ok, withGateRuleOutcome(names[0], ok, msg)
+	}
+	_, _, saved, err := service.SiteRawAndEffective(name)
+	if err != nil || saved == nil {
+		return false, withGateRuleOutcome(names[0], false, "the saved page could not be read")
+	}
+	ok, note := service.config.AutheliaCarryRules(op, before, saved)
+	if !ok || note == "" || note == GateRuleAdded {
+		return ok, withGateRuleOutcome(names[0], ok, note)
+	}
+	return true, siteConfigurationSaved + " " + note
+}
+
 const siteConfigurationSaved = "The site configuration was saved."
 
 func withGateRuleOutcome(domain string, ruleOK bool, ruleMsg string) string {
@@ -1221,8 +1243,7 @@ func (service *Service) SaveAccessSiteIdentity(op *haproxy.Op, name string, doma
 	ok, message := service.SaveSiteRawLocked(op, name, updated)
 	if ok && !validation.PyEqual(d, raw.Value("domain")) {
 		release()
-		ruleOK, ruleMsg := service.ensureAccessGateAutheliaRule(op, []string{d})
-		message = withGateRuleOutcome(d, ruleOK, ruleMsg)
+		_, message = service.syncGateRule(op, name, eff, []string{d})
 	}
 	return ok, message, nil
 }

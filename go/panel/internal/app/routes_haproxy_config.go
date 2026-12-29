@@ -360,6 +360,7 @@ func (a *App) registerConfigRoutes() {
 			log.Printf("Unhandled exception in route: %v", err)
 			warnings = append(warnings, "The configuration is confirmed and remains active, but its applied-state snapshot could not be saved: "+err.Error())
 		} else {
+			ruleWarning := settleRules(c, op, false)
 			sync := a.Deps.sitesService().SyncRenewalPauses()
 			if truthy(sync.Value("site_certificate_error")) {
 				warnings = append(warnings, pycompat.StrOrEmpty(sync.Value("site_certificate_error")))
@@ -368,6 +369,9 @@ func (a *App) registerConfigRoutes() {
 			held, _ := pycompat.AsList(sync.Value("site_certificate_warnings"))
 			for _, w := range held {
 				warnings = append(warnings, pycompat.StrOrEmpty(w))
+			}
+			if ruleWarning != "" {
+				warnings = append(warnings, ruleWarning)
 			}
 		}
 		summary := ""
@@ -456,7 +460,11 @@ func (a *App) registerConfigRoutes() {
 		return c.JSON(varsStatus(result), result)
 	})
 	a.Handle("routes.haproxy_config_revert", func(c *Ctx) error {
-		ok, msg := a.Deps.haproxyService().RevertToLastAppliedState(c.op())
+		op := c.op()
+		ok, msg := a.Deps.haproxyService().RevertToLastAppliedState(op)
+		if ok {
+			settleRules(c, op, true)
+		}
 		c.RecordRequest("config.revert", AuditEntry{ObjectType: "haproxy", Result: recordResult(ok),
 			Summary: "restored the last applied websites/tcp/vars", Detail: detailIfFailed(ok, msg)})
 		return c.JSON(200, pycompat.NewMap("ok", ok, okKey(ok), msg))
@@ -477,6 +485,16 @@ func (a *App) registerConfigRoutes() {
 		}
 		return c.sendBytes(raw, "text/yaml", filepath.Base(path))
 	})
+}
+
+// settleRules cleans up the access rules after an apply or a discard.
+func settleRules(c *Ctx, op *Op, discarded bool) string {
+	changed, warning := c.App.Deps.SettleSiteLoginRules(op, discarded)
+	if changed || warning != "" {
+		c.RecordRequest("site.authelia_rule", AuditEntry{ObjectType: "site", Result: recordResult(warning == ""),
+			Summary: "rules of the previous or discarded site names removed", Detail: pycompat.TruncateRunes(warning, 500)})
+	}
+	return warning
 }
 
 func varsStatus(result *pycompat.Map) int {
