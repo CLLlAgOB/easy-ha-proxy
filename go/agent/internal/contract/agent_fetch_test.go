@@ -586,3 +586,132 @@ func TestALocalBundleWithoutTheAgentIsRefused(t *testing.T) {
 		t.Fatal("the agent was installed")
 	}
 }
+
+func writeExecutable(path, text string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(text), 0o755)
+}
+
+// An older release moved the source and could not get the agent for it: the
+// launcher puts the source back to what the host runs.
+func TestTheLauncherReturnsTheSourceWhenItsAgentIsNotPublished(t *testing.T) {
+	f := newFetchFixture(t)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", f.source, "-c", "user.name=t", "-c", "user.email=t@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.Remove(filepath.Join(f.source, ".easy-ha-proxy-source-revision")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.source, "installer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(f.source, "installer", "easy-ha-proxy")
+	for _, name := range []string{"easy-ha-proxy", "agent-fetch.sh"} {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(t), "installer", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The launcher refuses to fetch as an ordinary user.
+		raw = bytes.Replace(raw, []byte(`[[ "${EUID}" -ne 0 ]]`), []byte("false"), 1)
+		if err := os.WriteFile(filepath.Join(f.source, "installer", name), raw, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-qm", "installed")
+	installed := git("rev-parse", "HEAD")
+	git("commit", "-qm", "next", "--allow-empty")
+	next := git("rev-parse", "HEAD")
+	agent := filepath.Join(f.root, "agent")
+	agentOf := func(path, revision, said string) {
+		t.Helper()
+		if err := writeExecutable(path, "#!/bin/sh\ncase \"$2\" in --probe) ;; --revision) echo "+revision+" ;; *) echo \""+said+" $*\" ;; esac\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agentOf(agent, installed, "ran")
+	lock := filepath.Join(f.root, "run", "op.lock")
+	edited := filepath.Join(f.source, "installer", "agent-fetch.sh")
+	dirty := false
+	run := func(env ...string) (string, int) {
+		t.Helper()
+		git("reset", "-q", "--hard", installed)
+		git("reset", "-q", "--hard", next)
+		if dirty {
+			raw, _ := os.ReadFile(edited)
+			if err := os.WriteFile(edited, append(raw, "# mine\n"...), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(launcher, "plan")
+		cmd.Env = append([]string{"PATH=" + f.bin + ":/usr/bin:/bin", "RELEASE=" + f.release, "CALLS=" + f.calls,
+			"EASY_HA_PROXY_CONFIG_DIR=" + f.config, "EASY_HA_PROXY_SOURCE_DIR=" + f.source, "EASY_HA_PROXY_AGENT_BIN=" + agent,
+			"EASY_HA_PROXY_STAGED_AGENT=" + f.destination, "EASY_HA_PROXY_MAINTENANCE_LOCK=" + lock}, env...)
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+
+	out, code := run()
+	if code != 0 || !strings.Contains(out, "ran cli plan") || git("rev-parse", "HEAD") != installed {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	out, code = run("EASY_HA_PROXY_UPDATE_SOURCE_REFRESHED=1", "EASY_HA_PROXY_MAINTENANCE_LOCK_HELD=cli")
+	if code != 1 || strings.Contains(out, "ran cli") || git("rev-parse", "HEAD") != installed {
+		t.Fatalf("the interrupted update: exit %d: %s", code, out)
+	}
+	// The last update changed no binary: the staged agent runs that version, the
+	// installed one is older.
+	agentOf(agent, strings.Repeat("0", 40), "old")
+	agentOf(f.destination, installed, "staged")
+	if out, code = run(); code != 0 || !strings.Contains(out, "staged cli plan") || git("rev-parse", "HEAD") != installed {
+		t.Fatalf("with a staged agent: exit %d: %s", code, out)
+	}
+	// Neither agent runs the previous version.
+	agentOf(f.destination, strings.Repeat("1", 40), "other")
+	if out, code = run(); code != 1 || git("rev-parse", "HEAD") != next {
+		t.Fatalf("without a matching agent: exit %d: %s", code, out)
+	}
+	agentOf(agent, installed, "ran")
+	// The newer source is what the host runs.
+	record := filepath.Join(f.config, "applied-source.json")
+	if err := os.WriteFile(record, []byte(`{"revision":"`+next+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code = run(); code != 1 || git("rev-parse", "HEAD") != next {
+		t.Fatalf("an applied source: exit %d: %s", code, out)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	// Another operation is running: the source is not touched under it.
+	holder := exec.Command("flock", lock, "sh", "-c", "echo; exec sleep 30")
+	ready, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Process.Kill(); _ = holder.Wait() }()
+	_, _ = ready.Read(make([]byte, 1))
+	if out, code = run(); code != 1 || git("rev-parse", "HEAD") != next {
+		t.Fatalf("during another operation: exit %d: %s", code, out)
+	}
+	_ = holder.Process.Kill()
+	_ = holder.Wait()
+	// Local changes are never dropped.
+	dirty = true
+	out, code = run()
+	if raw, _ := os.ReadFile(edited); code != 1 || git("rev-parse", "HEAD") != next || !bytes.HasSuffix(raw, []byte("# mine\n")) {
+		t.Fatalf("with local changes: exit %d: %s", code, out)
+	}
+}

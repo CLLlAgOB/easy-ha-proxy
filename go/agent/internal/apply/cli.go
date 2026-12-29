@@ -19,6 +19,7 @@ import (
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/facts"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/stages"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/vars"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // Run is "easy-ha-proxy-agent apply <command>".
@@ -108,6 +109,10 @@ func runStage(mode engine.Mode, args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil || (*stage == "") == (len(partNames) == 0) {
 		fmt.Fprintf(stderr, "usage: easy-ha-proxy-agent %s (--stage NAME | --part NAME) ...\n", name)
 		return 2
+	}
+	if mode == engine.Apply {
+		pyx.InheritedFD(pyx.OperationLockFDEnv)
+		pyx.OutliveTerminal()
 	}
 	hostFacts, err := facts.Setup(facts.Options{})
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -201,6 +202,13 @@ func projectSelection(plan map[string]any) []string {
 			actionable = append(actionable, id)
 		}
 	}
+	if source := available["all"]; versionUnverified(source) ||
+		(source["state"] == "blocked" && pyx.Truthy(source["available"]) && source["available"] != source["installed"]) {
+		// The complete update is held back. Its parts alone would leave the
+		// gateway between two versions.
+		actionable = slices.DeleteFunc(actionable, func(id string) bool { return sourceComponents[id] })
+		actionable = slices.DeleteFunc(actionable, func(id string) bool { return validateRequirements(available, []string{id}) != nil })
+	}
 	has := setOf(actionable...)
 	if has["all"] && changesScope(available["all"]) != nil {
 		out := []string{changesComponent}
@@ -214,8 +222,18 @@ func projectSelection(plan map[string]any) []string {
 	if has["all"] {
 		return []string{"all"}
 	}
-	sort.Strings(actionable)
+	sort.Slice(actionable, func(i, j int) bool { return componentOrder[actionable[i]] < componentOrder[actionable[j]] })
 	return actionable
+}
+
+// versionUnverified: GitHub or the image registry did not answer, so nobody
+// knows whether the complete update can be installed.
+func versionUnverified(source map[string]any) bool {
+	switch pyx.Map(source["details"])["reason"] {
+	case "container-candidate-unavailable", "candidate-unavailable", "remote-revision-unavailable":
+		return source["state"] == "blocked" || source["state"] == "unknown"
+	}
+	return false
 }
 
 func autoInstallSelection(plan map[string]any, withOS bool) []string {
@@ -371,9 +389,18 @@ func (d *Daemon) autoInstallAttempt(recheck bool) (string, bool, error) {
 			return "check-failed", false, nil
 		}
 	}
+	note := map[string]any{}
+	if checked, _ := planComponentMap(plan); versionUnverified(checked["all"]) {
+		if !recheck {
+			return "check-failed", true, nil // it may answer in a minute
+		}
+		const held = "GitHub or the image registry did not answer, so the new version was not installed"
+		note["error"] = held
+		// After what is installed below: its success would close the alert.
+		defer d.reportAlert("update.failed", "auto-install", "The automatic installation could not check for updates", held)
+	}
 	options := d.autoInstallSettings()
 	var components []string
-	note := map[string]any{}
 	if options["unified"] == true {
 		var osSkipped bool
 		components, osSkipped = unifiedAutoSelection(plan)

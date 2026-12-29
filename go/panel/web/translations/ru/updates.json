@@ -164,6 +164,7 @@
     "HAProxy update failed; review its recovery status and job log": "Обновление HAProxy не завершено. Проверьте состояние восстановления и журнал задания",
     "APT metadata refresh helper could not complete": "Не удалось завершить обновление сведений APT",
     "An interrupted HAProxy update requires recovery before other maintenance": "Перед остальным обслуживанием нужно восстановить прерванное обновление HAProxy",
+    "The last update did not finish. Install it again to apply the rest.": "Последнее обновление не завершилось. Установите его ещё раз, чтобы применить остальное.",
     "Another maintenance operation is active": "Выполняется другая операция обслуживания",
     "Update the host services before using controlled HAProxy updates": "Обновите службы хоста, чтобы использовать управляемые обновления HAProxy"
   }

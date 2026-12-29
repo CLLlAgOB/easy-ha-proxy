@@ -344,7 +344,9 @@ func TestUpdateManagedSourceAndReexec(t *testing.T) {
 	origGitRev := gitRevisionFn
 	origRunCmd := runCommandFn
 	origExec := execveFn
+	origSubprocess, origStageAgent := runSubprocessFn, stageAgentForFn
 	t.Cleanup(func() {
+		runSubprocessFn, stageAgentForFn = origSubprocess, origStageAgent
 		installHomeOverride = origHome
 		sourceDirOverride = origSrc
 		gitRevisionFn = origGitRev
@@ -363,6 +365,13 @@ func TestUpdateManagedSourceAndReexec(t *testing.T) {
 	var cmds [][]string
 	runCommandFn = func(_ ioWriter, cmd []string, _ []string) error {
 		cmds = append(cmds, cmd)
+		return nil
+	}
+	runSubprocessFn = func(string, ...string) subprocessResult { return subprocessResult{Stdout: "the fetcher"} }
+	stageAgentForFn = func(_ ioWriter, revision string, fetcher []byte) error {
+		if revision != expected || string(fetcher) != "the fetcher" || len(cmds) != 1 {
+			t.Errorf("agent asked for %s with %q after %v", revision, fetcher, cmds)
+		}
 		return nil
 	}
 	var out bytes.Buffer
@@ -445,6 +454,20 @@ func TestEveryUpdateThatBringsSourceInstallsTheCertificateHooks(t *testing.T) {
 		}
 		if tags := splitTags(UpdateComponentTags[component]); !containsString(tags, "crt-hooks") {
 			t.Errorf("%s: %v", component, tags)
+		}
+	}
+}
+
+// The new proxy configuration goes together with the panel that renders it.
+func TestEveryRunThatRendersTheProxyDeliversThePanelConfiguration(t *testing.T) {
+	lists := map[string]string{"update": UpdateTags, "install": InstallTags, "configure": ConfigureTags, "internal CA": InternalCAInstallTags,
+		"migration": DomainMigrationTags, "internal CA migration": InternalCADomainMigration, "restored": RestoreConfigTags}
+	for name, tags := range UpdateComponentTags {
+		lists["component "+name] = tags
+	}
+	for name, tags := range lists {
+		if list := splitTags(tags); containsString(list, "ha-cfg") && !containsString(list, "ha-adm-cfg") {
+			t.Errorf("%s: %s", name, tags)
 		}
 	}
 }

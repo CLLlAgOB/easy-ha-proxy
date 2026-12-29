@@ -35,7 +35,15 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 [[ -r "${source_dir}/installer/agent-fetch.sh" ]] || exit 1
-easy_ha_proxy_fetch_agent "${source_dir}" "${staged_agent}"
+if ! easy_ha_proxy_fetch_agent "${source_dir}" "${staged_agent}"; then
+  easy_ha_proxy_return_to_installed_source "${source_dir}" "${agent_bin}" "${staged_agent}" || exit 1
+  # The update that brought the source here ends; any other command goes on.
+  [[ "${EASY_HA_PROXY_UPDATE_SOURCE_REFRESHED:-}" != 1 ]] || exit 1
+  if easy_ha_proxy_agent_matches_source "${agent_bin}" "$(easy_ha_proxy_source_revision "${source_dir}")"; then
+    exec "${agent_bin}" cli "$@"
+  fi
+  exec "${staged_agent}" cli "$@"
+fi
 if ! easy_ha_proxy_agent_runs_cli "${staged_agent}"; then
   echo "easy-ha-proxy: the fetched host agent cannot run the installer; it is older than this source." >&2
   exit 1

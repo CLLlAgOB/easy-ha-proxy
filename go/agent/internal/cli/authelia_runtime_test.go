@@ -175,7 +175,7 @@ func TestCommandsKeepAutheliaRulesAndSettingsFromThePanel(t *testing.T) {
 			var rendered, vars *pyyaml.Map
 			var extra map[string]any
 			runPlaybookFn = func(_ *Context, tags string, opts PlaybookOptions) error {
-				if opts.CheckMode {
+				if opts.CheckMode || tags == "status" {
 					return nil
 				}
 				if !strings.Contains(tags, "aut-install") && !strings.Contains(tags, "aut-cfg") {

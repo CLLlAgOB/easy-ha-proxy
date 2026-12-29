@@ -75,13 +75,33 @@ type runResult struct {
 	Stdout, Stderr string
 }
 
+// terminalOutput takes what a command prints even when the terminal is gone:
+// a shell script on a dead terminal fails at its first line, and with it a
+// restore that is already changing the host.
+type terminalOutput struct{ file *os.File }
+
+func (t terminalOutput) Write(p []byte) (int, error) {
+	_, _ = t.file.Write(p)
+	return len(p), nil
+}
+
+// installedCLI applies what a restore put back.
+var installedCLI = "/usr/local/bin/easy-ha-proxy"
+
+// operationLockFD is the maintenance lock the installer handed over, or -1.
+var operationLockFD = -1
+
 // runCommand runs argv; the tests replace it. Without capture the command
 // writes to this process's output, as the Python helper's did.
 var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	timeout := 5 * time.Minute
+	reconciling := argv[0] == installedCLI
 	switch argv[0] {
 	case "tar", "chown", "rsync", "openssl", "easy-ha-proxy", "/usr/local/sbin/easy-ha-proxy":
 		timeout = 2 * time.Hour
+	}
+	if reconciling {
+		timeout = 5 * time.Hour // above the installer's own limit for its stages
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -90,7 +110,7 @@ var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	if o.capture {
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	} else {
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Stdout, cmd.Stderr = terminalOutput{os.Stdout}, terminalOutput{os.Stderr}
 	}
 	if o.input != "" {
 		cmd.Stdin = strings.NewReader(o.input)
@@ -98,7 +118,20 @@ var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	if o.env != nil {
 		cmd.Env = o.env
 	}
+	if reconciling {
+		// It ends its stages before it ends itself: a rollback must not
+		// start beside them. They keep the lock when this process is killed.
+		pyx.StopGroupFirst(cmd, 10*time.Minute)
+		started, err := pyx.HandOverLock(cmd, operationLockFD)
+		if err != nil {
+			return runResult{}, err
+		}
+		defer started()
+	}
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // it succeeded; something it left behind keeps its output open
+	}
 	result := runResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	if ctx.Err() == context.DeadlineExceeded {
 		result.Code = 124

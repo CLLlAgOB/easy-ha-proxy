@@ -2,10 +2,18 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
+	"golang.org/x/sys/unix"
 )
 
 func resetRunnerHooks(t *testing.T) {
@@ -29,6 +37,8 @@ func resetRunnerHooks(t *testing.T) {
 	origBackup := backupConfigurationFn
 	origLockPath := maintenanceLockPath
 	origBroker := startedByUpdateBrokerFn
+	origStageAgent := stageAgentForFn
+	origRuntime := runtimeHAProxyConfigDir
 
 	t.Cleanup(func() {
 		ReleaseMaintenanceLock()
@@ -51,6 +61,8 @@ func resetRunnerHooks(t *testing.T) {
 		backupConfigurationFn = origBackup
 		maintenanceLockPath = origLockPath
 		startedByUpdateBrokerFn = origBroker
+		stageAgentForFn = origStageAgent
+		runtimeHAProxyConfigDir = origRuntime
 	})
 }
 
@@ -223,6 +235,9 @@ func TestUpdateScopeAndChangesComponent(t *testing.T) {
 	var appliedTags string
 	var appliedExtra map[string]any
 	runPlaybookFn = func(_ *Context, tags string, opts PlaybookOptions) error {
+		if appliedTags != "" {
+			tags = appliedTags + "," + tags
+		}
 		appliedTags = tags
 		appliedExtra = opts.ExtraVars
 		return nil
@@ -242,6 +257,7 @@ func TestUpdateScopeAndChangesComponent(t *testing.T) {
 	}
 
 	// Full fallback refused when NoFullFallback is set.
+	appliedTags = ""
 	ReleaseMaintenanceLock()
 	t.Setenv(UpdateSourceRefreshedEnv, "1")
 	changesScopeFn = func(_ ioWriter, _ string) map[string]any {
@@ -250,6 +266,26 @@ func TestUpdateScopeAndChangesComponent(t *testing.T) {
 	if err := CommandUpdate(ctx, UpdateArgs{Component: "changes", SourceChannel: "github", NoFullFallback: true}); err == nil {
 		t.Fatal("expected error when full fallback is forbidden")
 	}
+
+	// A targeted update that covered everything the version changes is recorded.
+	for _, c := range []struct {
+		needs  string
+		record int
+	}{{"ha-adm-native", 1}, {"docker", 0}} {
+		ReleaseMaintenanceLock()
+		appliedTags, recordCalled = "", 0
+		t.Setenv(UpdateSourceRefreshedEnv, "1")
+		changesScopeFn = func(_ ioWriter, _ string) map[string]any {
+			return map[string]any{"full": false, "ready": true, "tags": []string{c.needs, "status"}}
+		}
+		if err := CommandUpdate(ctx, UpdateArgs{Component: "services", SourceChannel: "github"}); err != nil {
+			t.Fatal(err)
+		}
+		if recordCalled != c.record {
+			t.Fatalf("services when the version needs %s: recorded %d times", c.needs, recordCalled)
+		}
+	}
+	appliedTags = ""
 
 	// Automatic OS passes easy_ha_proxy_automatic_os_upgrade=true and rejects non-os.
 	ReleaseMaintenanceLock()
@@ -376,5 +412,220 @@ func TestCommandLanguageAndCLIHelp(t *testing.T) {
 		if !strings.Contains(out.String(), token) {
 			t.Fatalf("update --help missing %q: %s", token, out.String())
 		}
+	}
+}
+
+// The closing check judges a host where the update is in place and recorded,
+// so a check that fails does not make the next update replace the panel's
+// files with older ones.
+func TestAFailedStatusCheckLeavesTheUpdateRecorded(t *testing.T) {
+	resetRunnerHooks(t)
+	root := t.TempDir()
+	configDirOverride = filepath.Join(root, "config")
+	runtimeHAProxyConfigDir = filepath.Join(root, "runtime")
+	for path, text := range map[string]string{
+		filepath.Join(configDirOverride, "vars.yml"):           "haproxy_admin_image: repo:latest\n",
+		filepath.Join(configDirOverride, "metadata.yml"):       "source_channel: local\nconfiguration_pending: true\n",
+		filepath.Join(configDirOverride, "secrets.yml"):        "haproxy_admin_proxy_secret: x\n",
+		filepath.Join(runtimeHAProxyConfigDir, "websites.yml"): "sites: [] # edited in the panel\n",
+	} {
+		if err := WriteText(path, text, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(MaintenanceLockHeldEnv, "test")
+	t.Setenv(ProgressEnv, "1")
+	requireRootFn = func() error { return nil }
+	syncRuntimeDepsFn = func(ioWriter) error { return nil }
+	var events []string
+	recordAppliedSourceFn = func(ioWriter, string) { events = append(events, "record") }
+	failing := "ha-cfg"
+	runPlaybookFn = func(_ *Context, tags string, _ PlaybookOptions) error {
+		events = append(events, map[bool]string{true: "status", false: "stages"}[tags == "status"]+" progress="+os.Getenv(ProgressEnv))
+		if tags == failing || strings.Contains(tags, failing) {
+			return errors.New("failed")
+		}
+		return nil
+	}
+	update := func() error {
+		events = nil
+		return CommandUpdate(NewContext(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}), UpdateArgs{Component: "all", NoFetch: true})
+	}
+	if err := update(); err == nil || !ManagedConfigurationIsPending("") || strings.Join(events, ",") != "stages progress=1" {
+		t.Fatalf("a stage failed: %v, %v", err, events)
+	}
+	failing = "status"
+	if err := update(); err == nil || ManagedConfigurationIsPending("") ||
+		strings.Join(events, ",") != "stages progress=1,record,status progress=" || os.Getenv(ProgressEnv) != "1" {
+		t.Fatalf("the check failed: %v, %v", err, events)
+	}
+	kept, _ := filepath.Glob(filepath.Join(configDirOverride, "backups", "*", "runtime-haproxy-admin", "websites.yml"))
+	if len(kept) == 0 {
+		t.Fatal("the panel's files were replaced without a copy")
+	}
+}
+
+// The source moves only when the agent built for it is here.
+func TestTheSourceStaysWhenItsAgentIsNotAvailable(t *testing.T) {
+	resetRunnerHooks(t)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	root := t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com",
+			"-c", "commit.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	upstream, home := filepath.Join(root, "upstream"), filepath.Join(root, "home")
+	source := filepath.Join(home, "source")
+	fetcher := func(body string) string {
+		// A configured bundle may be built from another commit: running is enough.
+		return "easy_ha_proxy_agent_matches_source() { false; }\neasy_ha_proxy_agent_runs_cli() { [ -s \"$1\" ]; }\neasy_ha_proxy_fetch_agent() { " + body + "; }\n"
+	}
+	commit := func(body string) string {
+		for name, text := range map[string]string{"installer/agent-fetch.sh": fetcher(body), "installer/easy-ha-proxy": "#!/bin/sh\n",
+			"ansible/easy-ha-proxy.yml": "[]\n"} {
+			if err := WriteText(filepath.Join(upstream, name), text, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git(upstream, "add", ".")
+		git(upstream, "commit", "-qm", "x")
+		return git(upstream, "rev-parse", "HEAD")
+	}
+	if err := os.MkdirAll(upstream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(upstream, "init", "-qb", "main")
+	first := commit("false")
+	git(root, "clone", "-q", upstream, source)
+	second := commit("echo 'not published yet' >&2; return 1")
+
+	installHomeOverride, sourceDirOverride, configDirOverride = home, source, filepath.Join(root, "etc")
+	agentBinary, stagedAgent = filepath.Join(root, "missing"), filepath.Join(root, "staged")
+	moved, err := UpdateManagedSource(&bytes.Buffer{}, second)
+	if err == nil || moved || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("moved=%v err=%v", moved, err)
+	}
+	if head := git(source, "rev-parse", "HEAD"); head != first {
+		t.Fatalf("the source moved to %s without its agent", head)
+	}
+
+	third := commit("sed -n 's/^revision=//p' \"$1/.easy-ha-proxy-source-revision\" >\"$2\"")
+	if moved, err = UpdateManagedSource(&bytes.Buffer{}, third); err != nil || !moved {
+		t.Fatalf("moved=%v err=%v", moved, err)
+	}
+	if head := git(source, "rev-parse", "HEAD"); head != third {
+		t.Fatalf("the source is at %s", head)
+	}
+	if raw, _ := os.ReadFile(stagedAgent); strings.TrimSpace(string(raw)) != third {
+		t.Fatalf("staged agent: %q", raw)
+	}
+
+	// An installed agent of that revision needs no download.
+	if err := WriteText(agentBinary, "#!/bin/sh\necho "+first+"\n", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := defaultStageAgentFor(&bytes.Buffer{}, first, []byte("exit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The lock lasts as long as the command that changes the host, the terminal
+// may go away, and a request to stop reaches that command.
+func TestApplyingOutlivesTheTerminalAndHoldsTheLock(t *testing.T) {
+	resetLockHooks(t)
+	root := t.TempDir()
+	lock := filepath.Join(root, "op.lock")
+	startedByUpdateBrokerFn = func() bool { return false }
+	t.Setenv(MaintenanceLockHeldEnv, "")
+	if err := HoldMaintenanceLock(lock); err != nil {
+		t.Fatal(err)
+	}
+	started, asked := filepath.Join(root, "started"), filepath.Join(root, "asked")
+	program := filepath.Join(root, "agent")
+	if err := WriteText(program, `#!/bin/sh
+trap 'echo stop >>"`+asked+`"; exit 7' TERM
+[ -e /proc/self/fd/$EASY_HA_PROXY_MAINTENANCE_LOCK_FD ] || exit 9
+echo >"`+started+`"
+while :; do sleep 0.05; done
+`, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- defaultRunCommand(&bytes.Buffer{}, []string{program, "apply", "playbook"}, nil) }()
+	for deadline := time.Now().Add(10 * time.Second); !fileExists(started); time.Sleep(20 * time.Millisecond) {
+		select {
+		case err := <-finished:
+			t.Fatalf("ended early: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command did not start")
+		}
+	}
+	// As if this process had been killed: the command still has the lock.
+	_ = unix.Close(maintenanceLockFD)
+	maintenanceLockFD = -1
+	assertFlockBusy(t, lock)
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGPIPE, syscall.SIGINT} {
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case err := <-finished:
+		t.Fatalf("a hangup or the first Ctrl-C ended it: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if fileExists(asked) {
+		t.Fatal("the first Ctrl-C already stopped it")
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-finished:
+		var exit *CommandExitError
+		if !errors.As(err, &exit) || exit.ExitCode != 7 || !fileExists(asked) {
+			t.Fatalf("%v, asked %v", err, fileExists(asked))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request to stop did not reach the command")
+	}
+	fd, err := unix.Open(lock, unix.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("the lock outlived the command: %v", err)
+	}
+}
+
+func TestTheRestartedInstallerKeepsItsLock(t *testing.T) {
+	resetLockHooks(t)
+	root := t.TempDir()
+	lock := filepath.Join(root, "op.lock")
+	fd, err := unix.Open(lock, unix.O_RDWR|unix.O_CREAT, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(MaintenanceLockHeldEnv, "cli")
+	t.Setenv(pyx.OperationLockFDEnv, strconv.Itoa(fd))
+	if err := HoldMaintenanceLock(filepath.Join(root, "another")); err != nil || maintenanceLockFD != -1 {
+		t.Fatalf("took over a descriptor of another file: %v", err)
+	}
+	t.Setenv(pyx.OperationLockFDEnv, strconv.Itoa(fd))
+	if err := HoldMaintenanceLock(lock); err != nil || maintenanceLockFD != fd || os.Getenv(pyx.OperationLockFDEnv) != "" {
+		t.Fatalf("fd %d, want %d: %v", maintenanceLockFD, fd, err)
+	}
+	if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || flags&unix.FD_CLOEXEC == 0 {
+		t.Fatal("every program started from here would hold the lock")
 	}
 }

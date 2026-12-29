@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 	"golang.org/x/sys/unix"
 )
 
@@ -82,12 +83,17 @@ func defaultStartedByUpdateBroker() bool {
 // HoldMaintenanceLock acquires the non-blocking exclusive maintenance lock for
 // this CLI invocation, or returns an InstallerError if another operation holds it.
 func HoldMaintenanceLock(path string) error {
-	if os.Getenv(MaintenanceLockHeldEnv) != "" || startedByUpdateBrokerFn() {
-		return nil
-	}
 	target := path
 	if target == "" {
 		target = effectiveMaintenanceLockPath()
+	}
+	if os.Getenv(MaintenanceLockHeldEnv) != "" || startedByUpdateBrokerFn() {
+		// The installer that restarted itself from the refreshed source keeps
+		// its own lock.
+		if fd := pyx.InheritedFD(pyx.OperationLockFDEnv); fd >= 0 && isOpenAs(fd, target) {
+			maintenanceLockFD = fd
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return installerErrorf("Cannot open the maintenance lock %s: %v", target, err)
@@ -103,6 +109,12 @@ func HoldMaintenanceLock(path string) error {
 	maintenanceLockFD = fd
 	_ = os.Setenv(MaintenanceLockHeldEnv, "cli")
 	return nil
+}
+
+// isOpenAs reports whether the descriptor is the file at path.
+func isOpenAs(fd int, path string) bool {
+	var opened, named unix.Stat_t
+	return unix.Fstat(fd, &opened) == nil && unix.Lstat(path, &named) == nil && opened.Dev == named.Dev && opened.Ino == named.Ino
 }
 
 // RebootRequired reports whether the OS indicates a pending reboot.

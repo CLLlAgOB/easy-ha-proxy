@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 const usageText = `usage: easy-ha-proxy-agent full-backup backup [--output-dir DIR] [--include-ssh] [--no-quiesce] [--passphrase-stdin]
@@ -70,6 +72,11 @@ func (p *parsed) value(name, fallback string) string {
 // RunCLI is "easy-ha-proxy-agent full-backup": exit 2 for an expected
 // failure (and bad arguments), 130 when cancelled.
 func RunCLI(args []string, stdout, stderr io.Writer) int {
+	// A lost terminal must not leave the quiesced services stopped.
+	pyx.OutliveTerminal()
+	if fd := pyx.InheritedFD(pyx.OperationLockFDEnv); fd >= 0 {
+		operationLockFD = fd
+	}
 	bad := func(message string) int {
 		fmt.Fprintln(stderr, usageText)
 		fmt.Fprintf(stderr, "easy-ha-proxy-full-backup: error: %s\n", message)

@@ -183,6 +183,8 @@
     "Restart status could not be verified after maintenance": "После обслуживания не удалось проверить, нужен ли перезапуск",
     "Software is up to date": "Всё ПО обновлено",
     "Software updates are available: {list}": "Доступны обновления: {list}",
+    "GitHub or the image registry did not answer, so the new version was not installed": "GitHub или хранилище образов не ответили, поэтому новая версия не установлена",
+    "the rest of an unfinished update": "остаток незавершённого обновления",
     "a new source revision": "новая версия Easy HAProxy",
     "host services": "службы сервера",
     "helper daemons": "вспомогательные службы",

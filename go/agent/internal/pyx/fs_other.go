@@ -45,6 +45,10 @@ const NoFollow = 0
 func FlockTry(_ *os.File) error         { return nil }
 func FlockRelease(_ *os.File)           {}
 func SessionAttr() *syscall.SysProcAttr { return nil }
+func InheritedFD(_ string) int          { return -1 }
+
+func HandOverLock(_ *exec.Cmd, _ int) (func(), error) { return func() {}, nil }
+
 func KillGroup(_ int, _ syscall.Signal) {}
 func FsyncDir(_ string) error           { return nil }
 

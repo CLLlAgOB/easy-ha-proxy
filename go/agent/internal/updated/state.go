@@ -218,6 +218,9 @@ func availabilityReport(plan map[string]any) (bool, string, string, bool) {
 		if !ok {
 			name = id
 		}
+		if item["id"] == "all" && pyx.Map(item["details"])["reason"] == "update-incomplete" {
+			name = "the rest of an unfinished update"
+		}
 		if item["id"] == "haproxy" {
 			// The same version again: a system library HAProxy runs with was
 			// replaced, and only a restart picks it up.

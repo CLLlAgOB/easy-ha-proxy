@@ -10,11 +10,13 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,6 +39,7 @@ const (
 var (
 	agentBinary           = AgentBinaryDefault
 	stagedAgent           = StagedAgentDefault
+	stageAgentForFn       = defaultStageAgentFor
 	sourceRevisionRe      = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 	maintenanceRevRe      = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	lookPath              = exec.LookPath
@@ -103,15 +106,20 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 	fmt.Fprintf(out, "\n+ %s\n", strings.Join(command, " "))
 	var cmd *exec.Cmd
 	var ctx context.Context
+	applying, lockFD := false, -1
 	if len(command) > 1 && command[1] == "full-backup" {
 		// Its interactive passphrase prompt needs the foreground terminal.
 		// The backup's own host commands have independent deadlines.
 		cmd = exec.Command(command[0], command[1:]...)
 		cmd.Stdin = os.Stdin
+		pyx.OutliveTerminal()
+		lockFD = maintenanceLockFD
 	} else {
 		timeout := 15 * time.Minute
 		if len(command) > 1 && command[1] == "apply" {
 			timeout = 4 * time.Hour
+			lockFD = maintenanceLockFD
+			applying = !containsString(command, "--check") && !strings.Contains(strings.Join(command, " ")+" ", " --tags status ")
 		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), timeout)
@@ -127,7 +135,16 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 	}
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
-	err := cmd.Run()
+	started, err := pyx.HandOverLock(cmd, lockFD)
+	if err != nil {
+		return err
+	}
+	defer started()
+	if applying {
+		err = runApplying(cmd)
+	} else {
+		err = cmd.Run()
+	}
 	if ctx != nil && ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("%s timed out: %w", filepath.Base(command[0]), ctx.Err())
 	}
@@ -143,6 +160,50 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 		return err
 	}
 	return nil
+}
+
+// runApplying runs the command that changes the host. A lost SSH session does
+// not cut it short, and being asked to stop reaches it instead of leaving it
+// behind. It holds the maintenance lock itself, so nothing else starts while
+// it still works, even when this process is killed.
+func runApplying(cmd *exec.Cmd) error {
+	pyx.OutliveTerminal()
+	stops := make(chan os.Signal, 4)
+	signal.Notify(stops, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(stops)
+	// A single part, such as the native binaries with the restarts that pick
+	// them up, runs to its end; the run stops after it.
+	stoppable := len(cmd.Args) > 2 && cmd.Args[2] == "playbook"
+	var stopped atomic.Bool
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		warned := false
+		for {
+			select {
+			case sig := <-stops:
+				if sig == syscall.SIGINT && !warned {
+					warned = true
+					fmt.Fprintf(os.Stderr, "\n%s\n", T("Changes are being applied. Press Ctrl-C again to stop after the current stage."))
+					continue
+				}
+				stopped.Store(true)
+				if stoppable {
+					pyx.KillGroup(cmd.Process.Pid, syscall.SIGTERM)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	err := cmd.Wait()
+	if err == nil && stopped.Load() && !stoppable {
+		return installerErrorf("Stopped on request before every stage ran; run the update again to finish it.")
+	}
+	return err
 }
 
 func runCommand(out io.Writer, command []string, env []string) error {
@@ -349,6 +410,50 @@ func defaultRunPlaybook(ctx *Context, tags string, opts PlaybookOptions) error {
 	return nil
 }
 
+// runStages applies the tags, calls done once every stage has run, and only
+// then lets the closing status check judge the host. The changes are in place
+// by then: a check that fails must not leave them recorded as not applied.
+func runStages(ctx *Context, tags string, opts PlaybookOptions, done func() error) error {
+	stages := withoutTag(tags, "status")
+	if stages != "" {
+		if err := RunPlaybook(ctx, stages, opts); err != nil {
+			return err
+		}
+	}
+	if err := done(); err != nil {
+		return err
+	}
+	if stages == tags {
+		return nil
+	}
+	// The progress already stands at its end; the check does not restart it.
+	if progress := os.Getenv(ProgressEnv); progress != "" {
+		_ = os.Unsetenv(ProgressEnv)
+		defer os.Setenv(ProgressEnv, progress)
+	}
+	return RunPlaybook(ctx, "status", opts)
+}
+
+// backupReplacedPanelFiles keeps the panel's own configuration files before
+// the managed ones replace them.
+func backupReplacedPanelFiles(out io.Writer, directory string) error {
+	if !isDir(runtimeHAProxyConfigDir) {
+		return nil
+	}
+	backup, err := BackupConfiguration(out, directory)
+	if err != nil {
+		return err
+	}
+	if backup == "" {
+		return installerErrorf("Could not create the configuration backup.")
+	}
+	if err := backupRuntimeUIConfig(backup); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "The managed configuration replaces the panel's files. Their previous copies: %s\n", filepath.Join(backup, "runtime-haproxy-admin"))
+	return nil
+}
+
 // SyncRuntimeDependencies removes what the Python installer left: its
 // virtual environment, once nothing runs from it, and the Ansible scratch
 // directory.
@@ -462,6 +567,41 @@ func UpdateManagedSource(out io.Writer, expectedRevision string) (bool, error) {
 	return updateManagedSourceFn(out, expectedRevision)
 }
 
+// defaultStageAgentFor gets the agent built for a fetched revision before the
+// source moves to it: a source without its agent cannot run any command.
+// fetcher is the installer/agent-fetch.sh of that revision.
+func defaultStageAgentFor(out io.Writer, revision string, fetcher []byte) error {
+	for _, agent := range []string{agentBinary, stagedAgent} {
+		if isRegularFile(agent) {
+			if res := runSubprocess(agent, "cli", "--revision"); res.Err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == revision {
+				return nil
+			}
+		}
+	}
+	work, err := os.MkdirTemp("", "easy-ha-proxy-agent.")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	for name, text := range map[string]string{
+		"agent-fetch.sh":                 string(fetcher),
+		".easy-ha-proxy-source-revision": "revision=" + revision + "\n",
+		"fetch.sh": `set -euo pipefail
+source "$1/agent-fetch.sh"
+easy_ha_proxy_fetch_agent "$1" "$2"
+easy_ha_proxy_agent_runs_cli "$2"
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(work, name), []byte(text), 0o600); err != nil {
+			return err
+		}
+	}
+	if err := runCommand(out, []string{"bash", filepath.Join(work, "fetch.sh"), work, stagedAgent, revision}, nil); err != nil {
+		return installerErrorf("The installer agent built from %s is not available (%v). Nothing was changed; try the update again later.", revision[:12], err)
+	}
+	return nil
+}
+
 func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, error) {
 	expected, err := NormalizeSourceRevision(expectedRevision)
 	if err != nil {
@@ -493,6 +633,13 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 		}
 		if expected != "" && fetched != expected {
 			return false, installerErrorf("The fetched source revision changed after the update check; run the check again before applying.")
+		}
+		fetcher := runSubprocess("git", "-C", currentSource, "show", fetched+":installer/agent-fetch.sh")
+		if fetcher.Err != nil || fetcher.ExitCode != 0 {
+			return false, installerErrorf("Downloaded source is incomplete: %s", "installer/agent-fetch.sh")
+		}
+		if err := stageAgentForFn(out, fetched, []byte(fetcher.Stdout)); err != nil {
+			return false, err
 		}
 		if err := runCommand(out, []string{"git", "-C", currentSource, "reset", "--hard", fetched}, nil); err != nil {
 			return false, err
@@ -540,6 +687,13 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 	if expected != "" && fetched != expected {
 		return false, installerErrorf("The downloaded source revision changed after the update check; run the check again before applying.")
 	}
+	fetcher, err := os.ReadFile(filepath.Join(checkout, "installer", "agent-fetch.sh"))
+	if err != nil {
+		return false, err
+	}
+	if err := stageAgentForFn(out, fetched, fetcher); err != nil {
+		return false, err
+	}
 	if err := os.Rename(currentSource, backup); err != nil {
 		return false, err
 	}
@@ -567,6 +721,7 @@ func defaultReexecAfterSourceUpdate(out io.Writer, origArgs []string) error {
 	if maintenanceLockFD >= 0 {
 		// Clear FD_CLOEXEC so the refreshed installer inherits the flock.
 		_, _ = unix.FcntlInt(uintptr(maintenanceLockFD), unix.F_SETFD, 0)
+		env = append(env, fmt.Sprintf("%s=%d", pyx.OperationLockFDEnv, maintenanceLockFD))
 	}
 	fmt.Fprintln(out, "Restarting the updater with the refreshed installer source.")
 	argv := append([]string{entrypoint}, origArgs...)
@@ -642,6 +797,20 @@ func defaultChangesScope(out io.Writer, directory string) map[string]any {
 		return scopeUnavailable()
 	}
 	return parsed
+}
+
+// scopeWithin reports whether the tags cover everything the scope needs.
+func scopeWithin(scope map[string]any, tags string) bool {
+	if truthy(scope["full"]) {
+		return false
+	}
+	ran := splitTags(tags)
+	for _, tag := range stringSliceFromAny(scope["tags"]) {
+		if !containsString(ran, tag) {
+			return false
+		}
+	}
+	return true
 }
 
 // DescribeChangesScope prints a human-readable summary of the computed scope.
@@ -965,6 +1134,9 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 	if managedPending && component == "all" {
 		extraVars["haproxy_admin_sync_managed_config"] = "true"
 		extraVars["haproxy_apply_restored_config"] = "true"
+		if err := backupReplacedPanelFiles(ctx.Stdout, directory); err != nil {
+			return err
+		}
 	}
 	if args.AutomaticOS {
 		extraVars["easy_ha_proxy_automatic_os_upgrade"] = true
@@ -979,10 +1151,17 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 	if len(extraVars) == 0 {
 		extraVars = nil
 	}
+	if component == "all" || changesTags != "" {
+		return runStages(ctx, tags, PlaybookOptions{ExtraVars: extraVars}, func() error {
+			RecordAppliedSource(ctx.Stdout, directory)
+			return MarkInstallationComplete(directory)
+		})
+	}
 	if err := RunPlaybook(ctx, tags, PlaybookOptions{ExtraVars: extraVars}); err != nil {
 		return err
 	}
-	if component == "all" || changesTags != "" {
+	if sourceWasRefreshed && scopeWithin(ChangesScope(ctx.Stdout, directory), tags) {
+		// The parts just installed were all that this version changes.
 		RecordAppliedSource(ctx.Stdout, directory)
 	}
 	if managedPending && component != "all" {

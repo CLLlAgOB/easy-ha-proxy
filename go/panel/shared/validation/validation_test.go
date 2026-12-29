@@ -93,12 +93,25 @@ func TestUnusedHealthCheckValuesDoNotStopTheConfiguration(t *testing.T) {
 		{"no answer over a TCP default", bad + "  tcp_check:\n", "{tcp_check: true}", true},
 		{"a bad default that is used", "  tcp_check: false\n", "{tcp_check: true, health_status: 52}", true},
 		{"a bad address", "  health_uri: '/a b'\n", "", true},
+		{"paused", bad + "  paused: true\n", "", false},
+		{"paused by the defaults", bad, "{paused: true}", true},
+		{"paused by a word", bad + "  paused: 'yes'\n", "", true},
+		{"access page alone", "  health_status: 52\n  backend_ip: ''\n  access_gate: true\n", "", false},
+		{"access page with a backend", bad + "  access_gate: true\n", "", true},
+		{"CA of a plain backend", "  backend_ssl_ca: /root/ca.pem\n", "", false},
+		{"CA that is not checked", "  backend_ssl_ca: /root/ca.pem\n  backend_ssl: true\n  backend_ssl_verify: false\n", "", false},
+		{"CA that is used", "  backend_ssl_ca: /root/ca.pem\n  backend_ssl: true\n", "", true},
+		{"CA from the defaults", "  backend_ssl: true\n", "{backend_ssl_ca: /root/ca.pem}", true},
 	} {
 		vars, err := LoadHAProxyYAML("vars", []byte("site_defaults: "+tc.vars+"\n"))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		sites, err := LoadHAProxyYAML("websites", []byte(site+tc.site))
+		base := site
+		if strings.Contains(tc.site, "backend_ip") {
+			base = strings.Replace(site, "  backend_ip: 192.0.2.10\n", "", 1)
+		}
+		sites, err := LoadHAProxyYAML("websites", []byte(base+tc.site))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -110,5 +123,23 @@ func TestUnusedHealthCheckValuesDoNotStopTheConfiguration(t *testing.T) {
 	sites, _ := pyyaml.Load([]byte(site + bad))
 	if err := ValidateConfigData("websites", sites.(*pyyaml.Map)); err == nil {
 		t.Error("the panel saved a status HAProxy would get")
+	}
+}
+
+// Port 443 of one address was allowed before it was reserved. What runs keeps
+// running; the panel does not save it anew.
+func TestAnOldForwardOnPort443DoesNotStopTheConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		loads   bool
+	}{{"192.0.2.10", true}, {"0.0.0.0", false}, {"''", false}, {"'::'", false}, {"'[::]'", false}, {"'*'", false}} {
+		text := "tcp_proxies:\n- name: test\n  bind_ip: " + tc.address + "\n  bind_port: 443\n  backend_host: 192.0.2.20\n  backend_port: 443\n"
+		doc, err := LoadHAProxyYAML("tcp", []byte(text))
+		if (err == nil) != tc.loads {
+			t.Errorf("%s: loading gives %v", tc.address, err)
+		}
+		if err == nil && ValidateConfigData("tcp", doc) == nil {
+			t.Errorf("%s: saved anew", tc.address)
+		}
 	}
 }

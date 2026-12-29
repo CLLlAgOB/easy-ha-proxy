@@ -274,6 +274,7 @@
   function componentReason(component) {
     if (component.id === "changes") return String(component.reason);
     if (component.state !== "available") return t(String(component.reason));
+    if (component.details && component.details.reason === "update-incomplete") return t(String(component.reason));
     if (component.id === "all" || component.id === "source") {
       // A source update can re-pin managed images (the Authelia stack's are
       // pinned in its role). Name them here: the container row itself is not

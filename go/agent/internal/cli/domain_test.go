@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,7 +162,7 @@ func TestDomainRollbackRestoresTheManagedFilesNotTheRuntimeCopies(t *testing.T) 
 		"websites.yml": "sites: []\n",
 		"tcp.yml":      "tcp_proxies: []\n",
 		"authelia.yml": "aut_domain: aut.old.example\n",
-		"metadata.yml": "image_channel: alpha\n",
+		"metadata.yml": "image_channel: alpha\nconfiguration_pending: false\n",
 	}
 	for name, text := range managed {
 		if err := os.WriteFile(filepath.Join(backup, name), []byte(text), 0o600); err != nil {
@@ -185,8 +186,75 @@ func TestDomainRollbackRestoresTheManagedFilesNotTheRuntimeCopies(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		if name == "metadata.yml" { // nothing is applied yet
+			want = "image_channel: alpha\nconfiguration_pending: true\n"
+		}
 		if string(got) != want {
 			t.Errorf("%s restored as %q, want the managed backup %q", name, got, want)
 		}
+	}
+}
+
+// Wherever a migration breaks, the previous domain comes back, and until it is
+// applied the configuration stays marked as pending.
+func TestABrokenMigrationReturnsToThePreviousDomain(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		apply, revert error
+		certificate   bool
+		pending       bool
+	}{
+		{name: "a stage fails", apply: errors.New("stage")},
+		{name: "the certificate cannot be made", certificate: true},
+		{name: "the rollback fails too", apply: errors.New("stage"), revert: errors.New("again"), pending: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := panelEditedGateway(t, false)
+			if c.certificate {
+				text, _ := os.ReadFile(filepath.Join(cfg, "metadata.yml"))
+				if err := WriteText(filepath.Join(cfg, "metadata.yml"),
+					strings.Replace(string(text), "certificate_source: letsencrypt", "certificate_source: internal", 1), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				made := 0
+				genInternalCAFn = func(ioWriter, string) (string, error) {
+					if made++; made == 1 {
+						return "", errors.New("certificate")
+					}
+					return "", nil
+				}
+			}
+			var runs []string
+			runPlaybookFn = func(_ *Context, tags string, opts PlaybookOptions) error {
+				if opts.CheckMode {
+					return nil
+				}
+				vars, err := LoadYAMLMapping(filepath.Join(cfg, "vars.yml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				domain := strVal(vars.Value("root_domain"))
+				runs = append(runs, domain)
+				if tags != "status" && !ManagedConfigurationIsPending(cfg) {
+					t.Errorf("%s is applied without being marked as pending", domain)
+				}
+				if domain == "new.example" {
+					return c.apply
+				}
+				return c.revert
+			}
+			var out, errOut bytes.Buffer
+			if rc := RunCLI([]string{"migrate-domain", "--new-domain", "new.example", "--skip-dns-check"},
+				strings.NewReader("MIGRATE\n"), &out, &errOut); rc == 0 {
+				t.Fatalf("reported as done: %s", out.String())
+			}
+			vars, _ := LoadYAMLMapping(filepath.Join(cfg, "vars.yml"))
+			if len(runs) == 0 || runs[len(runs)-1] != "old.example" || strVal(vars.Value("root_domain")) != "old.example" {
+				t.Fatalf("applied %v, left %v\n%s", runs, vars.Value("root_domain"), errOut.String())
+			}
+			if got := ManagedConfigurationIsPending(cfg); got != c.pending {
+				t.Fatalf("pending = %v\n%s", got, errOut.String())
+			}
+		})
 	}
 }

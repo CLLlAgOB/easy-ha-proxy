@@ -144,3 +144,43 @@ func equalBools(a, b []bool) bool {
 	}
 	return true
 }
+
+// The parts of a version that is held back are not installed without it.
+func TestTheNightDoesNotInstallPartsOfAHeldBackVersion(t *testing.T) {
+	part := func(id string, requires ...any) map[string]any {
+		return map[string]any{"id": id, "state": "available", "actionable": true, "details": map[string]any{"requires": requires}}
+	}
+	source := func(state, reason, installed, available string) map[string]any {
+		return map[string]any{"id": "all", "state": state, "actionable": state == "available", "installed": installed, "available": available,
+			"details": map[string]any{"reason": reason}}
+	}
+	for _, c := range []struct {
+		name   string
+		source map[string]any
+		want   string
+	}{
+		{"an image is not verified", source("blocked", "container-candidate-unavailable", "a", "b"), "authelia-container"},
+		{"the web application is not published", source("blocked", "web-application-not-published", "a", "b"), "authelia-container"},
+		{"GitHub did not answer", source("unknown", "remote-revision-unavailable", "a", ""), "authelia-container"},
+		{"the local channel", source("blocked", "local-source-channel", "", ""), "services,daemons,authelia-container"},
+		{"the source is current", source("current", "", "a", "a"), "services,daemons,authelia-container"},
+	} {
+		got := projectSelection(planWith(part("daemons"), c.source, part("services"), part("authelia-container")))
+		if strings.Join(got, ",") != c.want {
+			t.Errorf("%s: %v, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestTheNightChecksAgainWhenTheRegistryDidNotAnswer(t *testing.T) {
+	d, _ := quietDaemon(t)
+	if _, err := d.storePlan(planWith(map[string]any{"id": "all", "state": "blocked", "installed": "a", "available": "b",
+		"details": map[string]any{"reason": "container-candidate-unavailable"}},
+		map[string]any{"id": "daemons", "state": "available", "actionable": true})); err != nil {
+		t.Fatal(err)
+	}
+	outcome, stale, err := d.autoInstallAttempt(false)
+	if outcome != "check-failed" || !stale || err != nil {
+		t.Fatalf("%q %v %v, want another check before anything is installed", outcome, stale, err)
+	}
+}

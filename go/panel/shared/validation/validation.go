@@ -484,7 +484,9 @@ func IsBool(v any) bool {
 
 func ValidateSite(siteV any, index int) error { return validateSite(siteV, index, true) }
 
-func validateSite(siteV any, index int, healthCheck bool) error {
+// validateSite: strict also judges the values whose use depends on
+// site_defaults; without it validateUsed does, on the merged site.
+func validateSite(siteV any, index int, strict bool) error {
 	site, ok := pycompat.AsMap(siteV)
 	if !ok {
 		return ValueErr("sites[%d] must be an object", index)
@@ -496,17 +498,45 @@ func validateSite(siteV any, index int, healthCheck bool) error {
 	if _, err := ValidateDomain(pycompat.OrValue(site.Value("domain"), site.Value("name")), p+".domain", false); err != nil {
 		return err
 	}
-	if healthCheck {
+	if strict {
 		if err := validateHealthCheck(site, p); err != nil {
+			return err
+		}
+		if err := validateBackendCA(site, p); err != nil {
 			return err
 		}
 	}
 	return validateSiteFields(site, p)
 }
 
+// validateUsed checks the values that HAProxy gets only from some sites. One
+// left from before where it is not used must not stop an update.
+func validateUsed(site *pycompat.Map, paused bool, p string) error {
+	given := func(key string) bool { return jinja.Truthy(site.Value(key)) }
+	gateStub := given("access_gate") && !given("servers") && !given("backend_ip") && !given("backend_host")
+	if paused || gateStub || given("tcp_passthrough") {
+		return nil
+	}
+	if err := validateHealthCheck(site, p); err != nil {
+		return err
+	}
+	if verify, set := site.Get("backend_ssl_verify"); !given("backend_ssl") || (set && !jinja.Truthy(verify)) {
+		return nil
+	}
+	return validateBackendCA(site, p)
+}
+
+func validateBackendCA(site *pycompat.Map, p string) error {
+	if v := site.Value("backend_ssl_ca"); v != nil && pycompat.Strip(v) != "" {
+		if ca, ok := v.(string); !ok || !proxyargs.BackendCAFile(ca) {
+			return ValueErr("%s.backend_ssl_ca: use an absolute file path under /etc/haproxy/ca or /etc/ssl/certs", p)
+		}
+	}
+	return nil
+}
+
 // validateHealthCheck: the address and the answer of the HTTP check. They are
-// not rendered for a TCP check or a passed-through site: a value left there
-// from before must not stop an update that never uses it.
+// not rendered for a TCP check or a passed-through site.
 func validateHealthCheck(site *pycompat.Map, p string) error {
 	if jinja.Truthy(site.Value("tcp_check")) || jinja.Truthy(site.Value("tcp_passthrough")) {
 		return nil
@@ -662,11 +692,6 @@ func validateSiteFields(site *pycompat.Map, p string) error {
 			}
 		}
 	}
-	if v := site.Value("backend_ssl_ca"); v != nil && pycompat.Strip(v) != "" {
-		if ca, ok := v.(string); !ok || !proxyargs.BackendCAFile(ca) {
-			return ValueErr("%s.backend_ssl_ca: use an absolute file path under /etc/haproxy/ca or /etc/ssl/certs", p)
-		}
-	}
 	for _, key := range []string{"err_window", "rate_window"} {
 		if t, ok := fieldText(site, key); ok && !haproxyTimeRe.MatchString(t) {
 			return ValueErr("%s.%s: must be a time such as 20s", p, key)
@@ -768,7 +793,7 @@ func validateErrorExclusions(raw any, label string, exact bool) error {
 	return nil
 }
 
-func validateSiteDefaults(defaults *pycompat.Map) error {
+func validateSiteDefaults(defaults *pycompat.Map, strict bool) error {
 	const label = "site_defaults"
 	for _, key := range []string{"name", "domain"} {
 		if v := defaults.Value(key); v != nil && v != "" {
@@ -777,6 +802,11 @@ func validateSiteDefaults(defaults *pycompat.Map) error {
 	}
 	if err := validateHealthCheck(defaults, label); err != nil {
 		return err
+	}
+	if strict {
+		if err := validateBackendCA(defaults, label); err != nil {
+			return err
+		}
 	}
 	if err := validateSiteFields(defaults, label); err != nil {
 		return err
@@ -815,7 +845,7 @@ func iterAny(v any) ([]any, error) {
 	return nil, &pycompat.TypeError{Msg: fmt.Sprintf("'%s' object is not iterable", pycompat.TypeName(v))}
 }
 
-func validateTCP(proxyV any, index int) error {
+func validateTCP(proxyV any, index int, strict bool) error {
 	proxy, ok := pycompat.AsMap(proxyV)
 	if !ok {
 		return ValueErr("tcp_proxies[%d] must be an object", index)
@@ -824,10 +854,17 @@ func validateTCP(proxyV any, index int) error {
 	if _, err := ValidateIdentifier(proxy.Value("name"), p+".name"); err != nil {
 		return err
 	}
-	if _, err := ValidateHost(pycompat.OrValue(proxy.Value("bind_ip"), "0.0.0.0"), p+".bind_ip"); err != nil {
+	bindIP, err := ValidateHost(pycompat.OrValue(proxy.Value("bind_ip"), "0.0.0.0"), p+".bind_ip")
+	if err != nil {
 		return err
 	}
-	if _, err := ValidateTCPBindPort(proxy.Value("bind_port"), p+".bind_port"); err != nil {
+	bindPort := ValidateTCPBindPort
+	if !strict && bindIP != "0.0.0.0" && bindIP != "::" && bindIP != "[::]" {
+		// Saved before the port was reserved: next to the sites' listener an
+		// address of its own works, and must not stop an update.
+		bindPort = ValidatePort
+	}
+	if _, err := bindPort(proxy.Value("bind_port"), p+".bind_port"); err != nil {
 		return err
 	}
 	balance := pycompat.Strip(pycompat.OrValue(proxy.Value("balance"), "source"))
@@ -1006,7 +1043,7 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 	if defaults == nil {
 		for i, item := range sites {
 			if site, ok := pycompat.AsMap(item); ok {
-				if err := validateHealthCheck(site, fmt.Sprintf("sites[%d]", i)); err != nil {
+				if err := validateUsed(site, site.Value("paused") == true, fmt.Sprintf("sites[%d]", i)); err != nil {
 					return err
 				}
 			}
@@ -1017,7 +1054,7 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 	if !ok {
 		return ValueErr("site_defaults must be a mapping")
 	}
-	if err := validateSiteDefaults(sd); err != nil {
+	if err := validateSiteDefaults(sd, false); err != nil {
 		return err
 	}
 	for i, site := range sites {
@@ -1025,8 +1062,15 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 		if err != nil {
 			return err
 		}
-		if err := ValidateSite(target, i); err != nil {
+		if err := validateSite(target, i, false); err != nil {
 			return err
+		}
+		if merged, ok := pycompat.AsMap(target); ok {
+			// The template drops a paused site before the defaults join it.
+			own, _ := pycompat.AsMap(site)
+			if err := validateUsed(merged, own != nil && own.Value("paused") == true, fmt.Sprintf("sites[%d]", i)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1036,7 +1080,7 @@ func ValidateConfigData(kind string, data *pycompat.Map) error {
 	return validateConfigData(kind, data, true)
 }
 
-func validateConfigData(kind string, data *pycompat.Map, healthChecks bool) error {
+func validateConfigData(kind string, data *pycompat.Map, strict bool) error {
 	if err := RejectUnsafeScalars(data); err != nil {
 		return err
 	}
@@ -1051,7 +1095,7 @@ func validateConfigData(kind string, data *pycompat.Map, healthChecks bool) erro
 			return ValueErr("sites must be a list of at most 500 items")
 		}
 		for i, s := range sites {
-			if err := validateSite(s, i, healthChecks); err != nil {
+			if err := validateSite(s, i, strict); err != nil {
 				return err
 			}
 		}
@@ -1068,7 +1112,7 @@ func validateConfigData(kind string, data *pycompat.Map, healthChecks bool) erro
 			return ValueErr("tcp_proxies must be a list of at most 500 items")
 		}
 		for i, p := range proxies {
-			if err := validateTCP(p, i); err != nil {
+			if err := validateTCP(p, i, strict); err != nil {
 				return err
 			}
 		}
@@ -1105,7 +1149,7 @@ func validateConfigData(kind string, data *pycompat.Map, healthChecks bool) erro
 			if !ok {
 				return ValueErr("site_defaults must be a mapping")
 			}
-			return validateSiteDefaults(d)
+			return validateSiteDefaults(d, strict)
 		}
 	}
 	return nil

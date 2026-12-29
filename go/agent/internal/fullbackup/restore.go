@@ -573,7 +573,7 @@ var reconcileRestoredHost = func(prepareEntrypoints bool) error {
 			return err
 		}
 	}
-	command := []string{"/usr/local/bin/easy-ha-proxy", "apply-restored"}
+	command := []string{installedCLI, "apply-restored"}
 	if os.Getenv(offlineRestoreEnv) == "1" {
 		command = append(command, "--offline")
 	}
@@ -581,7 +581,7 @@ var reconcileRestoredHost = func(prepareEntrypoints bool) error {
 }
 
 var reconcileRestoredConfiguration = func() error {
-	command := []string{"/usr/local/bin/easy-ha-proxy", "apply-restored", "--scope", "config"}
+	command := []string{installedCLI, "apply-restored", "--scope", "config"}
 	if os.Getenv(offlineRestoreEnv) == "1" {
 		command = append(command, "--offline")
 	}

@@ -7,8 +7,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // StatInfo is the subset of os.stat_result the Python checks read.
@@ -62,6 +65,40 @@ func FlockRelease(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) 
 
 // SessionAttr starts a child in its own session (start_new_session=True).
 func SessionAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
+
+// InheritedFD takes over the open descriptor whose number the parent process
+// left in the environment variable, or returns -1. The programs started from
+// here do not get it.
+func InheritedFD(variable string) int {
+	fd, err := strconv.Atoi(os.Getenv(variable))
+	_ = os.Unsetenv(variable)
+	var st syscall.Stat_t
+	if err != nil || fd < 3 || syscall.Fstat(fd, &st) != nil {
+		return -1
+	}
+	syscall.CloseOnExec(fd)
+	return fd
+}
+
+// HandOverLock gives the command its own hold on the maintenance lock open as
+// fd (InheritedFD takes it), so the lock lasts until the command ends. Call the
+// returned function once the command has started or failed.
+func HandOverLock(cmd *exec.Cmd, fd int) (func(), error) {
+	if fd < 0 {
+		return func() {}, nil
+	}
+	own, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 3)
+	if err != nil {
+		return nil, err
+	}
+	lock := os.NewFile(uintptr(own), "maintenance lock")
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.ExtraFiles = []*os.File{lock}
+	cmd.Env = append(cmd.Env, OperationLockFDEnv+"=3")
+	return func() { _ = lock.Close() }, nil
+}
 
 // KillGroup is os.killpg.
 func KillGroup(pid int, sig syscall.Signal) { _ = syscall.Kill(-pid, sig) }

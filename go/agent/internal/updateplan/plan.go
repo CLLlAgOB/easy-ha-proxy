@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -234,6 +235,17 @@ func installedCompose(current, former, notMoved string) string {
 	return current
 }
 
+// updateIncomplete: the source is already the newest one, but the last update
+// of it stopped before every stage ran. Without a record nobody can tell.
+func updateIncomplete(configDir, sourceDir string) bool {
+	scope := updatescope.PlanScope(configDir, sourceDir)
+	if scope["reason"] == "no-applied-record" {
+		return false
+	}
+	tags, _ := scope["tags"].([]string)
+	return scope["full"] == true || slices.ContainsFunc(tags, func(tag string) bool { return tag != updatescope.StatusTag })
+}
+
 // BuildUpdatePlan returns the JSON-serialisable, read-only update plan.
 func BuildUpdatePlan(o Options) (M, error) {
 	sourceDir := or(o.SourceDir, DefaultSourceDir)
@@ -289,6 +301,11 @@ func BuildUpdatePlan(o Options) (M, error) {
 		defaultRepository))
 
 	source := probeSource(sourceDir, sourceChannel, branch, repository, runner)
+	incomplete := sourceChannel == "github" && source["state"] == "current" && updateIncomplete(configDir, sourceDir)
+	if incomplete {
+		source = component("all", "available", "The last update did not finish. Install it again to apply the rest.",
+			source["current_version"], source["available_version"], M{"branch": branch, "reason": "update-incomplete"})
+	}
 	temporary, err := os.MkdirTemp("", "easy-ha-proxy-update-plan.")
 	if err != nil {
 		return nil, err
@@ -298,7 +315,9 @@ func BuildUpdatePlan(o Options) (M, error) {
 	candidateSource, candidateError := "", ""
 	localChanges, _ := source["_local_changes"].([]localChange)
 	delete(source, "_local_changes")
-	if source["state"] == "available" || (len(localChanges) > 0 && truthy(source["available_version"])) {
+	if incomplete {
+		candidateSource = sourceDir
+	} else if source["state"] == "available" || (len(localChanges) > 0 && truthy(source["available_version"])) {
 		candidateSource, candidateError = remoteCandidate(sourceDir, repository, branch, str(source["available_version"]),
 			filepath.Join(temporary, "source"), runner)
 	}
@@ -378,7 +397,9 @@ func BuildUpdatePlan(o Options) (M, error) {
 		// against the last complete update. Part of the signed details, so
 		// the apply-time recheck refuses a scope that moved.
 		details(components[0])["scope"] = updatescope.PlanScope(configDir, candidateSource)
-		if log := changelog(sourceDir, repository, branch, truthyStr(components[0]["current_version"]),
+		if incomplete {
+			// Nothing new to list: the source is already here.
+		} else if log := changelog(sourceDir, repository, branch, truthyStr(components[0]["current_version"]),
 			truthyStr(components[0]["available_version"]), filepath.Join(temporary, "history"), runner); log != nil {
 			details(components[0])["changelog"] = log
 		}

@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // DomainChange records one human-readable preview change during domain migration.
@@ -207,13 +209,25 @@ func backupRuntimeUIConfig(destination string) error {
 // managed config, so it already holds them; the raw runtime copies beside
 // it lack the host-owned keys (haproxy_admin_image, the HAProxy package
 // provider) and are writable by the panel, so they never become managed
-// files. The rollback apply syncs the runtime config from these.
+// files. The rollback apply syncs the runtime config from these; until it has,
+// the metadata keeps saying that they are not applied.
 func restoreDomainMigrationBackup(directory, backup string) error {
-	for _, name := range []string{"vars.yml", "websites.yml", "tcp.yml", "authelia.yml", "metadata.yml"} {
-		src := filepath.Join(backup, name)
-		if !isRegularFile(src) {
+	names := []string{"vars.yml", "websites.yml", "tcp.yml", "authelia.yml"}
+	for _, name := range append([]string{"metadata.yml"}, names...) {
+		if src := filepath.Join(backup, name); !isRegularFile(src) {
 			return installerErrorf("Rollback file is missing: %s", src)
 		}
+	}
+	metadata, err := LoadYAMLMapping(filepath.Join(backup, "metadata.yml"))
+	if err != nil {
+		return err
+	}
+	metadata.Set("configuration_pending", true)
+	if err := WriteYAML(filepath.Join(directory, "metadata.yml"), metadata, 0o600); err != nil {
+		return err
+	}
+	for _, name := range names {
+		src := filepath.Join(backup, name)
 		if err := copyFilePreserve(src, filepath.Join(directory, name), 0o600); err != nil {
 			return err
 		}
@@ -380,6 +394,7 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 		}
 	}
 	migrated["vars.yml"].Set("root_domain", newDomain)
+	migrated["metadata.yml"].Set("configuration_pending", true)
 	if oldDomain != newDomain {
 		migrated["metadata.yml"].Set("previous_root_domain", oldDomain)
 	}
@@ -495,8 +510,11 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	previewSignals := make(chan os.Signal, 1)
 	previewDone := make(chan struct{})
 	signal.Notify(previewSignals, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(previewSignals)
-	defer close(previewDone)
+	stopPreview := sync.OnceFunc(func() {
+		signal.Stop(previewSignals)
+		close(previewDone)
+	})
+	defer stopPreview()
 	go func() {
 		select {
 		case sig := <-previewSignals:
@@ -599,59 +617,34 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	if err := backupRuntimeUIConfig(backup); err != nil {
 		return err
 	}
-	for _, name := range sourceOrder {
-		if text, ok := migratedText[name]; ok {
-			if err := WriteText(filepath.Join(directory, name), text, 0o600); err != nil {
-				return err
+	stopPreview()
+	// From here on a lost SSH session must not leave the files of two domains.
+	pyx.OutliveTerminal()
+	apply := func() error {
+		// The metadata goes first: it says that what follows is not applied yet.
+		for _, name := range append([]string{"metadata.yml"}, sourceOrder...) {
+			target := filepath.Join(directory, name)
+			var err error
+			if text, ok := migratedText[name]; ok {
+				err = WriteText(target, text, 0o600)
+			} else {
+				err = WriteYAML(target, migrated[name], 0o600)
 			}
-		} else {
-			if err := WriteYAML(filepath.Join(directory, name), migrated[name], 0o600); err != nil {
+			if err != nil {
 				return err
 			}
 		}
-	}
-	if targetInternalCA {
-		if _, err := GenerateInternalCertificate(ctx.Stdout, directory); err != nil {
-			return err
+		if targetInternalCA {
+			if _, err := GenerateInternalCertificate(ctx.Stdout, directory); err != nil {
+				return err
+			}
 		}
+		return RunPlaybook(ctx, migrationTags, PlaybookOptions{Directory: directory, ExtraVars: migrationExtra})
 	}
-	if err := RunPlaybook(ctx, migrationTags, PlaybookOptions{
-		Directory: directory,
-		ExtraVars: migrationExtra,
-	}); err != nil {
+	if err := apply(); err != nil {
 		fmt.Fprintln(ctx.Stderr, "\nDomain migration apply failed. Restoring the previous managed configuration...")
-		if rerr := restoreDomainMigrationBackup(directory, backup); rerr != nil {
+		if rerr := rollbackDomainMigration(ctx, directory, backup, args.PromoteProduction, migrationExtra); rerr != nil {
 			fmt.Fprintf(ctx.Stderr, "Automatic rollback also failed. Protected backup: %s. Error: %v\n", backup, rerr)
-			return err
-		}
-		rollbackInternalCA := UsesInternalCA(directory)
-		var rollbackErr error
-		if rollbackInternalCA {
-			_, rollbackErr = GenerateInternalCertificate(ctx.Stdout, directory)
-		}
-		if rollbackErr == nil {
-			rbTags := DomainMigrationTags
-			if args.PromoteProduction {
-				if rollbackInternalCA {
-					rbTags = InternalCAInstallTags
-				} else {
-					rbTags = InstallTags
-				}
-			} else if rollbackInternalCA {
-				rbTags = InternalCADomainMigration
-			}
-			// The previous domain was serving with its certificates in
-			// place: the rollback only puts the configuration back and
-			// issues nothing, so one name Let's Encrypt refuses cannot
-			// keep the old configuration from coming back.
-			rbTags = withoutTag(rbTags, "crt-renew")
-			rollbackErr = RunPlaybook(ctx, rbTags, PlaybookOptions{
-				Directory: directory,
-				ExtraVars: migrationExtra,
-			})
-		}
-		if rollbackErr != nil {
-			fmt.Fprintf(ctx.Stderr, "Automatic rollback also failed. Protected backup: %s. Error: %v\n", backup, rollbackErr)
 		} else {
 			fmt.Fprintln(ctx.Stderr, "Previous domain configuration restored.")
 		}
@@ -668,6 +661,34 @@ func CommandMigrateDomain(ctx *Context, args MigrateDomainArgs) error {
 	}
 	fmt.Fprintln(ctx.Stdout, "Existing Authelia sessions for the previous cookie domain may need login again.")
 	return nil
+}
+
+// rollbackDomainMigration puts the previous configuration back and applies it.
+// Until that is done the configuration stays marked as not applied.
+func rollbackDomainMigration(ctx *Context, directory, backup string, everything bool, extra map[string]any) error {
+	if err := restoreDomainMigrationBackup(directory, backup); err != nil {
+		return err
+	}
+	tags := DomainMigrationTags
+	if everything {
+		tags = InstallTags
+	}
+	if UsesInternalCA(directory) {
+		if _, err := GenerateInternalCertificate(ctx.Stdout, directory); err != nil {
+			return err
+		}
+		tags = InternalCADomainMigration
+		if everything {
+			tags = InternalCAInstallTags
+		}
+	}
+	// The previous domain was serving with its certificates in place: the
+	// rollback only puts the configuration back and issues nothing, so one
+	// name Let's Encrypt refuses cannot keep the old configuration from
+	// coming back.
+	return runStages(ctx, withoutTag(tags, "crt-renew"), PlaybookOptions{Directory: directory, ExtraVars: extra}, func() error {
+		return copyFilePreserve(filepath.Join(backup, "metadata.yml"), filepath.Join(directory, "metadata.yml"), 0o600)
+	})
 }
 
 // withoutTag returns the comma-separated tag list without tag.

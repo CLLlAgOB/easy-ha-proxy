@@ -369,3 +369,39 @@ easy_ha_proxy_fetch_agent() (
   easy_ha_proxy_install_agent "${work}/agent" "${destination}" || return 1
   echo "Fetched the host agent built from ${revision:0:12} (${arch})." >&2
 )
+
+# easy_ha_proxy_return_to_installed_source SOURCE_DIR AGENT...: an update of an
+# older release moved the source before it had the agent for it. When that
+# agent cannot be had, put the source back to where it was before that update
+# (ORIG_HEAD): the host keeps working with what it runs. One of the agents has
+# to be built from there. Nothing moves when the new source was applied, has
+# local changes, or while another operation holds the lock.
+easy_ha_proxy_return_to_installed_source() (
+  local source="$1" agent head previous changed lock found=""
+  local applied="${EASY_HA_PROXY_CONFIG_DIR:-/etc/easy-ha-proxy}/applied-source.json"
+  local lock_file="${EASY_HA_PROXY_MAINTENANCE_LOCK:-/run/easy-ha-proxy/easy-ha-proxy-backupd.operation.lock}"
+  local -a git=(git -c "safe.directory=${source}" -C "${source}")
+  shift
+  [[ -e "${source}/.git" ]] || return 1
+  head="$("${git[@]}" rev-parse --verify --quiet HEAD)" || return 1
+  previous="$("${git[@]}" rev-parse --verify --quiet 'ORIG_HEAD^{commit}')" || return 1
+  [[ "${previous}" != "${head}" ]] || return 1
+  if [[ -r "${applied}" ]] && grep -qF -- "${head}" "${applied}"; then
+    return 1
+  fi
+  for agent in "$@"; do
+    if easy_ha_proxy_agent_matches_source "${agent}" "${previous}"; then
+      found=1
+    fi
+  done
+  [[ -n "${found}" ]] || return 1
+  changed="$("${git[@]}" status --porcelain --untracked-files=no)" || return 1
+  [[ -z "${changed}" ]] || return 1
+  if [[ -z "${EASY_HA_PROXY_MAINTENANCE_LOCK_HELD:-}" ]]; then
+    mkdir -p -- "$(dirname "${lock_file}")" || return 1
+    exec {lock}>>"${lock_file}" || return 1
+    flock -n "${lock}" || return 1
+  fi
+  "${git[@]}" reset --quiet --hard "${previous}" || return 1
+  echo "easy-ha-proxy: the source is back at ${previous:0:12}, the version this host runs. Try the update again later." >&2
+)

@@ -71,6 +71,7 @@ var ruMessages = map[string]string{
 	"A reboot is already scheduled; the current session will close.":                                    "Перезагрузка уже запланирована; текущая сессия будет завершена.",
 	"No reboot is currently required.": "В данный момент перезагрузка не требуется.",
 	"Security notification":            "Уведомление безопасности",
+	"Changes are being applied. Press Ctrl-C again to stop after the current stage.": "Изменения применяются. Чтобы остановить после текущего этапа, нажмите Ctrl-C ещё раз.",
 }
 
 // T translates an installer message while keeping English as the source.

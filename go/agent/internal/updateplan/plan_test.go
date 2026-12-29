@@ -680,3 +680,74 @@ func TestTheHealedSourceIsTheUsualAvailableUpdate(t *testing.T) {
 		t.Fatalf("services: %v", services)
 	}
 }
+
+// An update that stopped half-way is offered again: the source is already the
+// newest one, but the record of what was applied is older.
+func TestAnUnfinishedUpdateIsOfferedAgain(t *testing.T) {
+	const signatures = "ansible/roles/haproxy-admin/files/scanner-signatures.json"
+	for _, c := range []struct {
+		name   string
+		record bool
+		change string
+		want   string
+	}{
+		{"no record of the last update", false, signatures, "current"},
+		{"everything was applied", true, "", "current"},
+		{"a stage did not run", true, signatures, "available"},
+		{"only a document changed", true, "README.md", "current"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := prepareSource(t, root)
+			config := filepath.Join(root, "config")
+			if c.record {
+				if _, err := updatescope.WriteApplied(config, source, localRevision); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.change != "" {
+				writeFile(t, filepath.Join(source, c.change), "{}")
+			}
+			compose := filepath.Join(root, "docker-compose.yml")
+			writeFile(t, compose, "services: {}\n")
+			plan := buildPlanForTest(t, Options{SourceDir: source, ConfigDir: config, AutheliaCompose: compose, AdminCompose: compose,
+				SourceChannel: "github", ArtifactPath: prepareInstalledDaemons(t, root, localRevision),
+				Runner: newFakeRunner(func(argv []string) CommandResult {
+					if hasPrefix(argv, "git", "clone") {
+						t.Errorf("the source is here already: %v", argv)
+					}
+					if hasPrefix(argv, "git", "ls-remote", "--heads") {
+						return ok(localRevision + "\trefs/heads/main\n")
+					}
+					if answer, found := panelImageAnswer(argv); found {
+						return answer
+					}
+					switch {
+					case hasPrefix(argv, "docker", "compose") && has(argv, "--images"):
+						return ok("example/haproxy-admin:go-alpha\n")
+					case hasPrefix(argv, "docker", "image", "inspect"):
+						return ok(mustJSON([]string{"example/haproxy-admin@" + digestA}))
+					case hasPrefix(argv, "docker", "buildx", "imagetools", "inspect"):
+						return ok("Name: x\nDigest: " + digestA + "\n")
+					case hasPrefix(argv, "docker", "compose"):
+						return ok("")
+					}
+					return gitHandler(argv)
+				})})
+			all := byID(plan)["all"]
+			if all["state"] != c.want {
+				t.Fatalf("all: %v", all)
+			}
+			if c.want != "available" {
+				return
+			}
+			if all["available_version"] != localRevision || details(all)["reason"] != "update-incomplete" ||
+				details(all)["scope"].(M)["changed"] != 1 {
+				t.Fatalf("all: %v", all)
+			}
+			if russian := russianMessages(t)[all["summary"].(string)]; !strings.Contains(russian, "не завершилось") {
+				t.Fatalf("%q -> %q", all["summary"], russian)
+			}
+		})
+	}
+}

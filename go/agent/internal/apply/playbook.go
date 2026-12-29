@@ -1,13 +1,16 @@
 package apply
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -15,6 +18,7 @@ import (
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/facts"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/stages"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/vars"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // entry is one role entry (or pre-task) of the playbook, with the parts it
@@ -254,6 +258,14 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 	if *check {
 		mode = engine.Plan
 	}
+	pyx.InheritedFD(pyx.OperationLockFDEnv)
+	stop := make(chan os.Signal, 1)
+	if mode == engine.Apply && changesHost(run) {
+		// Cut in the middle of a part, a host is left half changed.
+		pyx.OutliveTerminal()
+		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(stop)
+	}
 	hostFacts, err := facts.Setup(facts.Options{})
 	if err != nil {
 		fmt.Fprintf(stderr, "facts: %v\n", err)
@@ -350,6 +362,11 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "== %s\n", e.label)
 		for _, p := range e.parts {
+			select {
+			case <-stop:
+				return fail(errStopped)
+			default:
+			}
 			if p == "authelia/reconcile" && stages.AutheliaReconcileNeedsProxy(ctx) {
 				if err := stages.FlushHandlersBeforeAuthelia(ctx, r); err != nil {
 					return fail(err)
@@ -386,6 +403,8 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 	recap(stdout, r)
 	return 0
 }
+
+var errStopped = errors.New("stopped on request before every stage ran; run the update again to finish it")
 
 func contains(list []string, s string) bool {
 	for _, x := range list {

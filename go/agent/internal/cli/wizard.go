@@ -1677,14 +1677,16 @@ func CommandInstall(ctx *Context, args InstallArgs) error {
 	extraVars := map[string]any{runtimeAutheliaVar: runtimeIsCurrent}
 	if args.Reconfigure || managedPending {
 		extraVars["haproxy_admin_sync_managed_config"] = "true"
+		if err := backupReplacedPanelFiles(ctx.Stdout, directory); err != nil {
+			return err
+		}
 	}
-	if err := RunPlaybook(ctx, tags, PlaybookOptions{ExtraVars: extraVars}); err != nil {
+	if err := runStages(ctx, tags, PlaybookOptions{ExtraVars: extraVars}, func() error {
+		RecordAppliedSource(ctx.Stdout, directory)
+		return MarkInstallationComplete(directory)
+	}); err != nil {
 		return err
 	}
-	if err := MarkInstallationComplete(directory); err != nil {
-		return err
-	}
-	RecordAppliedSource(ctx.Stdout, directory)
 	fmt.Fprintf(ctx.Stdout, "\n%s\n", T("easy-ha-proxy installation completed."))
 	if internalCA {
 		PrintInternalCAInstructions(ctx.Stdout, directory)
@@ -1736,15 +1738,17 @@ func CommandConfigure(ctx *Context, args ConfigureArgs) error {
 		if internalCA {
 			tags = UpdateTags
 		}
-		if err := RunPlaybook(ctx, tags, PlaybookOptions{
+		if err := backupReplacedPanelFiles(ctx.Stdout, directory); err != nil {
+			return err
+		}
+		if err := runStages(ctx, tags, PlaybookOptions{
 			ExtraVars: map[string]any{"haproxy_admin_sync_managed_config": "true", runtimeAutheliaVar: runtimeIsCurrent},
+		}, func() error {
+			RecordAppliedSource(ctx.Stdout, directory)
+			return MarkInstallationComplete(directory)
 		}); err != nil {
 			return err
 		}
-		if err := MarkInstallationComplete(directory); err != nil {
-			return err
-		}
-		RecordAppliedSource(ctx.Stdout, directory)
 		if internalCA {
 			PrintInternalCAInstructions(ctx.Stdout, directory)
 		}
