@@ -634,6 +634,9 @@ func TestCandidatePayloadRestoresDataWithoutInstallerFiles(t *testing.T) {
 		file("opt/easy-ha-proxy/source/install-local.sh", "installer state"),
 		file("etc/haproxy/haproxy.cfg", "installer state"),
 		file("etc/haproxy/easy-ha-proxy.env", "installer state"),
+		file("opt/authelia/docker-compose.yml", "installer state"),
+		file("opt/authelia/.env", "installer state"),
+		file("opt/authelia/mail_relay.d/10-trust.sh", "installer state"),
 	})
 	members, err := candidatePayloadMembers(payload)
 	if err != nil || !reflect.DeepEqual(members, []string{"etc/easy-ha-proxy/vars.yml"}) {

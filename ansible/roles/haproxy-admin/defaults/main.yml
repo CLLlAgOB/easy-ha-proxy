@@ -135,7 +135,7 @@ alertd_memory_max: 128M
 authelia_users_file: "{{ authelia_root_dir }}/users_database.yml"
 
 # Path to the Authelia Docker Compose file.
-authelia_docker_compose_file: "{{ authelia_root_dir }}/docker-compose.yml"
+authelia_docker_compose_file: "/opt/easy-ha-proxy/authelia/docker-compose.yml"
 
 # Authelia container name in Compose.
 authelia_container_name: authelia

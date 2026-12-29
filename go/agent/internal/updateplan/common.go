@@ -28,11 +28,13 @@ const (
 
 	DefaultSourceDir       = "/opt/easy-ha-proxy/source"
 	DefaultConfigDir       = "/etc/easy-ha-proxy"
-	DefaultAutheliaCompose = "/opt/authelia/docker-compose.yml"
-	DefaultAdminCompose    = "/opt/haproxy-admin/docker-compose.yml"
-	defaultAdminImage      = "clllagob/haproxy-admin-ui:latest"
-	defaultRepository      = "https://github.com/CLLlAgOB/easy-ha-proxy.git"
-	defaultBranch          = "main"
+	DefaultAutheliaCompose = "/opt/easy-ha-proxy/authelia/docker-compose.yml"
+	// Where earlier releases kept it, until the first update moves it.
+	formerAutheliaCompose = "/opt/authelia/docker-compose.yml"
+	DefaultAdminCompose   = "/opt/haproxy-admin/docker-compose.yml"
+	defaultAdminImage     = "clllagob/haproxy-admin-ui:latest"
+	defaultRepository     = "https://github.com/CLLlAgOB/easy-ha-proxy.git"
+	defaultBranch         = "main"
 
 	gitTimeout      = 20 * time.Second
 	aptTimeout      = 45 * time.Second

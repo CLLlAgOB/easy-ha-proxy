@@ -38,11 +38,11 @@ func TestReconfigurePreservesSitesTCPAndFutureValues(t *testing.T) {
 		"root_domain: example.com\nadmin_domain: ha.example.com\naut_domain: aut.example.com\n"+
 			"certbot_email: ops@example.com\nhaproxy_admin_timezone: Europe/Warsaw\n"+
 			"admin_ips_enabled: false\nadmin_allowed_ips: []\nenable_geoip: true\ngeoip_country_codes: [PL, DE]\n"+
-			"mail_notify_enabled: true\nmail_smtp_host: smtp.example.com\nmail_smtp_user: relay@example.com\n"+
+			"mail_notify_enabled: true\nmail_smtp_host: smtp.example.com\nmail_smtp_user: relay@example.com\nmail_smtp_tls_skip_verify: true\n"+
 			"site_defaults:\n  hsts: 31536000\n  custom_site_option: future-value\n"+
 			"custom_future_option:\n  enabled: true\n", 0o600)
 	_ = WriteText(filepath.Join(cfg, "authelia.yml"),
-		"aut_domain: aut.example.com\nauthelia_timezone: Europe/Warsaw\nmail_subject: Custom security subject\n"+
+		"aut_domain: aut.example.com\nauthelia_timezone: Europe/Warsaw\nmail_subject: Custom security subject\nmail_smtp_tls_skip_verify: false\n"+
 			"custom_authelia_option:\n  future: kept\n", 0o600)
 	_ = WriteText(filepath.Join(cfg, "secrets.yml"),
 		"authelia_session_secret: session-secret\ncustom_future_secret: must-not-rotate\n", 0o600)
@@ -98,6 +98,9 @@ func TestReconfigurePreservesSitesTCPAndFutureValues(t *testing.T) {
 	}
 	if aut.Value("mail_subject") != "Custom security subject" || secs.Value("custom_future_secret") != "must-not-rotate" {
 		t.Fatalf("future values lost")
+	}
+	if aut.Value("mail_smtp_tls_skip_verify") != true || vars.Value("mail_smtp_tls_skip_verify") != nil {
+		t.Fatal("the relay's certificate choice was lost")
 	}
 	sites := web.Value("sites").([]any)
 	if sites[0].(*pyyaml.Map).Value("name") != "runtime-site" {

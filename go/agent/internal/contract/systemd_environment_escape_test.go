@@ -27,7 +27,7 @@ func TestSystemdEnvironmentEscapesHostileValues(t *testing.T) {
 		"authelia_log_reader_group":    "haproxy",
 		"authelia_users_file":          "/opt/authelia/users_database.yml",
 		"authelia_users_socket":        "/run/easy-ha-proxy/authelia-usersd.sock",
-		"authelia_docker_compose_file": "/opt/authelia/docker-compose.yml",
+		"authelia_docker_compose_file": "/opt/easy-ha-proxy/authelia/docker-compose.yml",
 		"authelia_config_path":         "/opt/authelia/configuration.yml",
 		"authelia_container_name":      `authelia" LD_PRELOAD="/tmp/evil.so`,
 	}

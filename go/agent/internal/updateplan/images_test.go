@@ -1,6 +1,7 @@
 package updateplan
 
 import (
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -592,5 +593,33 @@ func TestAnOldReplicaIsNotHiddenByTheNewReference(t *testing.T) {
 	image := firstImage(probePairing(t, d))
 	if image["current_source_tree"] != nil || image["running"] != "different-content" {
 		t.Fatalf("image %v", image)
+	}
+}
+
+// Until its first update a gateway keeps the Authelia Compose file in the
+// former place, and the check for updates has to find it there.
+func TestTheInstalledComposeFileIsFoundInEitherPlace(t *testing.T) {
+	dir := t.TempDir()
+	current, former, note := filepath.Join(dir, "current.yml"), filepath.Join(dir, "former.yml"), filepath.Join(dir, "note")
+	if got := installedCompose(current, former, note); got != current {
+		t.Fatalf("nothing installed: %s", got)
+	}
+	writeFile(t, former, "services: {}\n")
+	if got := installedCompose(current, former, note); got != former {
+		t.Fatalf("before the move: %s", got)
+	}
+	writeFile(t, current, "services: {}\n")
+	if got := installedCompose(current, former, note); got != current {
+		t.Fatalf("a file planted in the former place after the move: %s", got)
+	}
+	writeFile(t, note, "")
+	if got := installedCompose(current, former, note); got != former {
+		t.Fatalf("the files moved, the containers did not: %s", got)
+	}
+	if err := os.Remove(former); err != nil {
+		t.Fatal(err)
+	}
+	if got := installedCompose(current, former, note); got != current {
+		t.Fatalf("an interrupted update after the move: %s", got)
 	}
 }

@@ -54,7 +54,7 @@ if [ "${authelia_was_running}" = true ]; then
 fi
 docker exec --env LC_ALL=C mail_relay postqueue -p 2>/dev/null | grep -Fq 'Mail queue is empty'
 
-docker compose --profile mail-relay up --detach --force-recreate{% if easy_ha_proxy_offline_restore | default(false) | bool %} --pull never{% endif %} mail_relay >/dev/null
+docker compose -f {{ authelia_docker_compose_file | quote }} --profile mail-relay up --detach --force-recreate{% if easy_ha_proxy_offline_restore | default(false) | bool %} --pull never{% endif %} mail_relay >/dev/null
 spool_name="$(docker inspect --format '{{ '{{' }}range .Mounts{{ '}}' }}{{ '{{' }}if eq .Destination "/var/spool/postfix"{{ '}}' }}{{ '{{' }}.Name{{ '}}' }}{{ '{{' }}end{{ '}}' }}{{ '{{' }}end{{ '}}' }}' mail_relay)"
 [ "${spool_name}" = easy-ha-proxy-mail-relay-spool ]
 

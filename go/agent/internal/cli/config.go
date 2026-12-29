@@ -973,7 +973,10 @@ func syncRuntimeAuthelia(out io.Writer, directory, runtimeConfig string, preview
 		runtimeConfig = runtimeAutheliaConfig
 	}
 	if ManagedConfigurationIsPending(directory) {
-		return false, nil
+		if preview != nil {
+			return false, nil
+		}
+		return false, movePendingTLSChoice(out, directory)
 	}
 	managedPath := filepath.Join(directory, "authelia.yml")
 	if !isRegularFile(managedPath) || !isRegularFile(runtimeConfig) {
@@ -984,6 +987,17 @@ func syncRuntimeAuthelia(out io.Writer, directory, runtimeConfig string, preview
 		return false, err
 	}
 	changed := mergeRuntimeAuthelia(managed, runtimeConfig)
+	varsPath := filepath.Join(directory, "vars.yml")
+	variables := pyyaml.NewMap()
+	if isRegularFile(varsPath) {
+		if variables, err = LoadYAMLMapping(varsPath); err != nil {
+			return false, err
+		}
+	}
+	moved := movePanelTLSChoice(variables, managed)
+	if moved {
+		changed = append(changed, mailTLSChoice)
+	}
 	if len(changed) == 0 {
 		return false, nil
 	}
@@ -997,8 +1011,58 @@ func syncRuntimeAuthelia(out io.Writer, directory, runtimeConfig string, preview
 	if err := WriteYAML(managedPath, managed, 0o600); err != nil {
 		return false, err
 	}
+	if moved {
+		if err := WriteYAML(varsPath, variables, 0o600); err != nil {
+			return false, err
+		}
+	}
 	fmt.Fprintf(out, "Synchronized Authelia access rules and settings edited in the panel into the managed update source: %s.\n", strings.Join(changed, ", "))
 	return true, nil
+}
+
+const mailTLSChoice = "mail_smtp_tls_skip_verify"
+
+// movePanelTLSChoice moves the mail page's "skip the certificate check" from
+// vars.yml into authelia.yml. Earlier releases saved it to vars.yml only, where
+// authelia.yml overrides it, so an update turned the check on again. A "no"
+// there never overrides a "yes" somebody wrote to authelia.yml.
+func movePanelTLSChoice(variables, managed *pyyaml.Map) bool {
+	choice, ok := variables.Get(mailTLSChoice)
+	if !ok {
+		return false
+	}
+	if _, set := managed.Get(mailTLSChoice); !set || truthy(choice) {
+		managed.Set(mailTLSChoice, choice)
+	}
+	variables.Delete(mailTLSChoice)
+	return true
+}
+
+// movePendingTLSChoice does the same in a configuration that waits to be
+// applied, from which nothing else is taken.
+func movePendingTLSChoice(out io.Writer, directory string) error {
+	varsPath, managedPath := filepath.Join(directory, "vars.yml"), filepath.Join(directory, "authelia.yml")
+	if !isRegularFile(varsPath) || !isRegularFile(managedPath) {
+		return nil
+	}
+	variables, err := LoadYAMLMapping(varsPath)
+	if err != nil {
+		return err
+	}
+	managed, err := LoadYAMLMapping(managedPath)
+	if err != nil {
+		return err
+	}
+	if !movePanelTLSChoice(variables, managed) {
+		return nil
+	}
+	if _, err := BackupConfiguration(out, directory); err != nil {
+		return err
+	}
+	if err := WriteYAML(managedPath, managed, 0o600); err != nil {
+		return err
+	}
+	return WriteYAML(varsPath, variables, 0o600)
 }
 
 // mergeRuntimeAuthelia sets what the panel owns in managed from the live

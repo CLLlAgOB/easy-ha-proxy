@@ -527,7 +527,7 @@ func installerOwnedRoots() []string {
 		// reconcile renders them from the restored sites.
 		"/etc/haproxy/haproxy.cfg", "/etc/haproxy/easy-ha-proxy.env",
 		"/usr/local/sbin", "/usr/local/bin/update-geoip.sh", "/usr/local/lib/easy-ha-proxy/update_geoip.py",
-		"/opt/authelia/.env", "/opt/haproxy-admin/.env",
+		"/opt/authelia/.env", "/opt/authelia/mail_relay.d", "/opt/haproxy-admin/.env",
 	}
 }
 

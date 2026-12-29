@@ -31,11 +31,7 @@ type pendingState struct {
 // OpenPending reads what an earlier run left. A missing file is no pending
 // handler; an unreadable one is an error the caller decides about.
 func OpenPending(path string) (*Pending, error) {
-	// The state directory may be a link to another disk; what is below it
-	// may not.
-	if real, err := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(path))); err == nil {
-		path = filepath.Join(real, filepath.Base(filepath.Dir(path)), filepath.Base(path))
-	}
+	path = notePath(path)
 	p := &Pending{path: path}
 	raw, err := hostfile.ReadRegular(path, pendingMaxBytes)
 	if errors.Is(err, os.ErrNotExist) {
@@ -50,6 +46,31 @@ func OpenPending(path string) (*Pending, error) {
 	}
 	p.state = state
 	return p, nil
+}
+
+// notePath resolves the state directory, which may be a link to another disk;
+// what is below it may not.
+func notePath(path string) string {
+	if real, err := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(path))); err == nil {
+		return filepath.Join(real, filepath.Base(filepath.Dir(path)), filepath.Base(path))
+	}
+	return path
+}
+
+// WriteNote writes a small private file in a directory of the state directory.
+func WriteNote(path string, raw []byte) error {
+	path = notePath(path)
+	// Private, and its parents as other services expect to find them.
+	dir := filepath.Dir(path)
+	parent, err := hostfile.OpenDirectory(filepath.Dir(dir), 0o755)
+	if err != nil {
+		return err
+	}
+	parent.Close()
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return hostfile.WriteAtomic(path, raw, 0o600)
 }
 
 // Handlers are the ones notified and not run yet.
@@ -112,15 +133,5 @@ func (p *Pending) save() error {
 	if err != nil {
 		return err
 	}
-	// Private, and its parents as other services expect to find them.
-	dir := filepath.Dir(p.path)
-	parent, err := hostfile.OpenDirectory(filepath.Dir(dir), 0o755)
-	if err != nil {
-		return err
-	}
-	parent.Close()
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return hostfile.WriteAtomic(p.path, append(raw, '\n'), 0o600)
+	return WriteNote(p.path, append(raw, '\n'))
 }

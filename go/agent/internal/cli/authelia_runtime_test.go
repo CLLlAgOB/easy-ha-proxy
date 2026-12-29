@@ -363,3 +363,64 @@ func TestMigrationStopsWhenThePanelSavedDuringTheConfirmation(t *testing.T) {
 		})
 	}
 }
+
+// Earlier releases saved the mail page's certificate choice to vars.yml, where
+// authelia.yml overrides it.
+func TestSyncMovesTheRelayCertificateChoice(t *testing.T) {
+	for _, tc := range []struct{ vars, managed, want string }{
+		{"true", "false", "true"}, {"true", "", "true"}, {"false", "true", "true"}, {"false", "", "false"}, {"", "true", "true"},
+	} {
+		dir := t.TempDir()
+		runtime := filepath.Join(dir, "configuration.yml")
+		line := func(value string) string {
+			if value == "" {
+				return ""
+			}
+			return "mail_smtp_tls_skip_verify: " + value + "\n"
+		}
+		_ = WriteText(filepath.Join(dir, "metadata.yml"), "{}\n", 0o600)
+		_ = WriteText(runtime, "theme: light\n", 0o600)
+		_ = WriteText(filepath.Join(dir, "vars.yml"), "root_domain: example.test\n"+line(tc.vars), 0o600)
+		_ = WriteText(filepath.Join(dir, "authelia.yml"), "authelia_enabled: true\n"+line(tc.managed), 0o600)
+
+		preview := map[string]*pyyaml.Map{}
+		if _, err := syncRuntimeAuthelia(io.Discard, dir, runtime, preview); err != nil {
+			t.Fatal(err)
+		}
+		if text, _ := os.ReadFile(filepath.Join(dir, "vars.yml")); tc.vars != "" && !strings.Contains(string(text), "tls_skip_verify") {
+			t.Fatal("a preview changed vars.yml")
+		}
+		changed, err := SyncRuntimeAutheliaToManaged(io.Discard, dir, runtime)
+		if err != nil || changed != (tc.vars != "") {
+			t.Fatalf("%+v: changed=%v err=%v", tc, changed, err)
+		}
+		managed, _ := os.ReadFile(filepath.Join(dir, "authelia.yml"))
+		vars, _ := os.ReadFile(filepath.Join(dir, "vars.yml"))
+		if !strings.Contains(string(managed), "mail_smtp_tls_skip_verify: "+tc.want) || strings.Contains(string(vars), "tls_skip_verify") ||
+			!strings.Contains(string(vars), "root_domain: example.test") {
+			t.Errorf("%+v: authelia.yml %q, vars.yml %q", tc, managed, vars)
+		}
+		if changed, err := SyncRuntimeAutheliaToManaged(io.Discard, dir, runtime); err != nil || changed {
+			t.Errorf("%+v: the second run changed=%v err=%v", tc, changed, err)
+		}
+	}
+}
+
+// A configuration that waits to be applied takes nothing from the live files,
+// but the relay's certificate choice in it must not be lost either.
+func TestAPendingConfigurationKeepsTheRelayCertificateChoice(t *testing.T) {
+	dir := t.TempDir()
+	_ = WriteText(filepath.Join(dir, "metadata.yml"), "configuration_pending: true\n", 0o600)
+	_ = WriteText(filepath.Join(dir, "vars.yml"), "root_domain: example.test\nmail_smtp_tls_skip_verify: true\n", 0o600)
+	_ = WriteText(filepath.Join(dir, "authelia.yml"), "mail_smtp_tls_skip_verify: false\n", 0o600)
+	for range 2 {
+		if _, err := SyncRuntimeAutheliaToManaged(io.Discard, dir, filepath.Join(dir, "live.yml")); err != nil {
+			t.Fatal(err)
+		}
+		managed, _ := os.ReadFile(filepath.Join(dir, "authelia.yml"))
+		vars, _ := os.ReadFile(filepath.Join(dir, "vars.yml"))
+		if string(managed) != "mail_smtp_tls_skip_verify: true\n" || string(vars) != "root_domain: example.test\n" {
+			t.Fatalf("authelia.yml %q, vars.yml %q", managed, vars)
+		}
+	}
+}

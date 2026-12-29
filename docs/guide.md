@@ -1722,6 +1722,12 @@ the process itself is running.
 - `/etc/haproxy/certificate-authorities` — imported CA bundles and the
   root-only internal CA private key;
 - `/opt/authelia` and `/opt/haproxy-admin` — container configuration and data;
+- `/opt/easy-ha-proxy/authelia` — the Compose file of Authelia, Redis and the
+  mail relay, its `.env` and the relay's start-up scripts. The Authelia
+  container can write to `/opt/authelia`, so root no longer runs anything from
+  there: a `docker-compose.override.yml` or `compose.yaml` left in it has no
+  effect. Name the file when you run Compose by hand:
+  `docker compose -f /opt/easy-ha-proxy/authelia/docker-compose.yml ps`;
 - `/run/easy-ha-proxy` — constrained helper sockets;
 - `/run/haproxy/admin.sock` — HAProxy runtime socket;
 - `/var/lib/easy-ha-proxy/metrics/metrics.db` — historical metrics, excluded

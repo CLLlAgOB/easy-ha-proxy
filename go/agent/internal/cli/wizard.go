@@ -1130,6 +1130,7 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		if !truthy(existingMeta.Value("configuration_pending")) {
 			mergeRuntimeAuthelia(authelia, runtimeAutheliaConfig)
 		}
+		movePanelTLSChoice(variables, authelia)
 	} else {
 		authelia = pyyaml.NewMap()
 		authelia.Set("authelia_enabled", true)
@@ -1264,8 +1265,8 @@ func defaultConfigureInteractively(ctx *Context, opts ConfigureOptions) (string,
 		name string
 		data any
 	}{
+		{"authelia.yml", authelia}, // first: it takes the relay's certificate choice from vars.yml
 		{"vars.yml", variables},
-		{"authelia.yml", authelia},
 		{"authelia_users_initial.yml", users},
 		{"websites.yml", existingWebsites},
 		{"tcp.yml", existingTCP},

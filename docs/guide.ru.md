@@ -1551,6 +1551,12 @@ degraded, даже если сам процесс работает.
 - `/etc/haproxy/certificate-authorities` — импортированные пакеты CA и закрытый
   ключ внутреннего CA, доступный только root;
 - `/opt/authelia` и `/opt/haproxy-admin` — конфигурация и данные контейнеров;
+- `/opt/easy-ha-proxy/authelia` — файл Compose для Authelia, Redis и почтового
+  релея, его `.env` и скрипты запуска релея. Контейнер Authelia может писать в
+  `/opt/authelia`, поэтому root больше ничего оттуда не запускает: оставленный
+  там `docker-compose.override.yml` или `compose.yaml` ни на что не влияет.
+  Запуская Compose вручную, указывайте файл:
+  `docker compose -f /opt/easy-ha-proxy/authelia/docker-compose.yml ps`;
 - `/run/easy-ha-proxy` — ограниченные helper-сокеты;
 - `/run/haproxy/admin.sock` — HAProxy runtime socket;
 - `/var/lib/easy-ha-proxy/metrics/metrics.db` — историческая статистика, не

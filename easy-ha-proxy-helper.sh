@@ -269,7 +269,14 @@ source_dir="${install_home}/source"
 agent_bin="${EASY_HA_PROXY_AGENT_BIN:-/usr/local/sbin/easy-ha-proxy-agent}"
 playbook_file="${source_dir}/ansible/easy-ha-proxy.yml"
 legacy_haproxy_config="${EASY_HA_PROXY_LEGACY_HAPROXY_CONFIG:-/etc/haproxy/haproxy.cfg}"
-legacy_authelia_compose="${EASY_HA_PROXY_LEGACY_AUTHELIA_COMPOSE:-/opt/authelia/docker-compose.yml}"
+find_authelia_compose() {
+  legacy_authelia_compose="${EASY_HA_PROXY_LEGACY_AUTHELIA_COMPOSE:-/opt/easy-ha-proxy/authelia/docker-compose.yml}"
+  if [[ -z "${EASY_HA_PROXY_LEGACY_AUTHELIA_COMPOSE:-}" && ! -e "${legacy_authelia_compose}" ]]; then
+    # Where earlier releases kept it, until the first update moves it.
+    legacy_authelia_compose=/opt/authelia/docker-compose.yml
+  fi
+}
+find_authelia_compose
 legacy_admin_compose="${EASY_HA_PROXY_LEGACY_ADMIN_COMPOSE:-/opt/haproxy-admin/docker-compose.yml}"
 
 daemon_units=(
@@ -416,7 +423,7 @@ if [[ "${control_plane_ready}" == true ]]; then
           -e /etc/systemd/system/haproxy-controld.service &&
           -e /etc/haproxy/haproxy.cfg &&
           -e /opt/haproxy-admin/docker-compose.yml &&
-          -e /opt/authelia/docker-compose.yml ]]; then
+          -e "${legacy_authelia_compose}" ]]; then
     # Backward compatibility for installations created before completion
     # metadata was introduced.
     installation_state="installed"
@@ -700,6 +707,7 @@ run_cli() {
   ensure_installed
   [[ -n "${cli_path}" ]] || die "$(message 'The easy-ha-proxy command was not found.' 'Команда easy-ha-proxy не найдена.')"
   "${cli_path}" "$@" || status=$?
+  find_authelia_compose # an update may have moved it
   if [[ "${status}" -eq 0 && -f "${reboot_schedule_marker}" ]]; then
     exit 0
   fi

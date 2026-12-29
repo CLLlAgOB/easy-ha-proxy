@@ -18,7 +18,7 @@ Environment="AUTHELIA_CONTAINER_NAME={{ authelia_container_name | systemd_escape
 Environment="AUTHELIA_CONFIG_PATH={{ authelia_config_path | systemd_escape }}"
 Environment="AUTHELIA_VALIDATE_CONFIG={{ authelia_configd_validate_config | bool | ternary('true', 'false') | systemd_escape }}"
 Environment="AUTHELIA_ENV_FILE={{ authelia_env_file | systemd_escape }}"
-Environment="AUTHELIA_COMPOSE_FILE={{ authelia_root_dir | systemd_escape }}/docker-compose.yml"
+Environment="AUTHELIA_COMPOSE_FILE={{ authelia_docker_compose_file | systemd_escape }}"
 Environment="EASY_HA_PROXY_CONFIG_DIR={{ easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy') | systemd_escape }}"
 # Domains whose access rules must keep requiring authentication.
 Environment="EASY_HA_PROXY_PROTECTED_DOMAINS={{ [admin_domain | default(''), aut_domain | default('')] | select | join(',') | systemd_escape }}"
@@ -31,7 +31,7 @@ Environment="AUTHELIA_NOTIFICATION_CLIENT_USER={{ authelia_log_reader_user | sys
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths={{ authelia_root_dir }} {{ easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy') }}
+ReadWritePaths={{ authelia_root_dir }} {{ authelia_stack_dir }} {{ easy_ha_proxy_config_dir | default('/etc/easy-ha-proxy') }}
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes

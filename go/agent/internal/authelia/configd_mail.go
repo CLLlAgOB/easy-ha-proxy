@@ -228,7 +228,7 @@ type snapshot struct {
 }
 
 func (c *Configd) forcedMode(path string) int {
-	if path == c.managedSecretsFile() || path == c.mailNotifyStatePath() {
+	if path == c.managedSecretsFile() || path == c.mailNotifyStatePath() || path == c.Opts.EnvFile {
 		return 0o600
 	}
 	return -1
@@ -416,6 +416,11 @@ func (c *Configd) loadMailState() (*mailState, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Root runs the Compose file, and both end up in a container's
+		// settings: nobody else may have put them there.
+		if (p == c.Opts.ComposeFile || p == c.Opts.EnvFile) && int(st.Uid) != os.Geteuid() {
+			return nil, mailErr("%s does not belong to root; run a full easy-ha-proxy update, then retry", p)
+		}
 		s.snapshots[p] = snapshot{data, st}
 	}
 	if s.config, err = loadYAMLMappingBytes(s.snapshots[c.Opts.ConfigFile].data, c.Opts.ConfigFile); err != nil {
@@ -560,6 +565,12 @@ func (c *Configd) mailSettingsModel(s *mailState) map[string]any {
 		tlsCfg = pyyaml.NewMap()
 	}
 	skip := getDefault(tlsCfg, "skip_verify", getDefault(s.vars, "mail_smtp_tls_skip_verify", getDefault(s.authelia, "mail_smtp_tls_skip_verify", false)))
+	// What the relay really runs with.
+	switch level := pyStrOr(s.env.get("POSTFIX_smtp_tls_security_level")); {
+	case tlsCfg.Len() > 0 || tlsMode == "plain":
+	case level == "encrypt" || level == "verify":
+		skip = level == "encrypt"
+	}
 	settings := map[string]any{
 		"mode": mode, "host": host, "port": port, "username": username,
 		"password_configured": currentPassword(s) != "",
@@ -900,9 +911,11 @@ func (c *Configd) prepareMailUpdates(st *mailState, s *mailSettings) ([]string, 
 			v any
 		}{{"mail_notify_to", s.recipient}, {"mail_notify_from", s.sender}, {"mail_smtp_host", s.host},
 			{"mail_smtp_port", int64(s.port)}, {"mail_smtp_user", s.username}, {"mail_smtp_auth", auth},
-			{"mail_smtp_ssl_mode", s.tlsMode}, {"mail_smtp_tls_skip_verify", s.tlsSkipVerify}} {
+			{"mail_smtp_ssl_mode", s.tlsMode}} {
 			vars.Set(p.k, p.v)
 		}
+		// authelia.yml is read after vars.yml and has this key too.
+		vars.Delete("mail_smtp_tls_skip_verify")
 	}
 	authelia := pyyaml.DeepCopy(st.authelia).(*pyyaml.Map)
 	ntype := "smtp"
@@ -913,6 +926,9 @@ func (c *Configd) prepareMailUpdates(st *mailState, s *mailSettings) ([]string, 
 	authelia.Set("authelia_notifier_type", ntype)
 	authelia.Set("mail_subject", s.subject)
 	authelia.Set("mail_smtp_timeout", s.timeout)
+	if s.mode == "relay" {
+		authelia.Set("mail_smtp_tls_skip_verify", s.tlsSkipVerify)
+	}
 	secrets := pyyaml.DeepCopy(st.secrets).(*pyyaml.Map)
 	if s.mode == "relay" {
 		secrets.Set("mail_smtp_pass", password)
@@ -1089,6 +1105,24 @@ func (c *Configd) restartOrErr() error {
 			msg = "Authelia restart failed"
 		}
 		return newErr("RuntimeError", "%s", msg)
+	}
+	return nil
+}
+
+// startStopped is the last resort of a failed mail apply, which stops Authelia:
+// without it nobody can sign in, not even to repair the settings. The relay
+// goes first, because Authelia does not start without its mail server.
+func (c *Configd) startStopped() error {
+	_, _, _, _ = c.docker(30*time.Second, nil, "start", "mail_relay")
+	rc, _, _, err := c.docker(30*time.Second, nil, "start", c.Opts.AutheliaContainer)
+	if err != nil {
+		return err
+	}
+	if rc != 0 {
+		return newErr("RuntimeError", "docker start failed (rc=%d)", rc)
+	}
+	if !c.waitForAutheliaReady(c.Opts.RestartTimeout) {
+		return newErr("RuntimeError", "it was started, but did not become ready")
 	}
 	return nil
 }
@@ -1494,6 +1528,9 @@ func (c *Configd) handleMailUpdate(req *pyyaml.Map) map[string]any {
 			recover(c.restartOrErr, "previous Authelia recovery failed")
 		} else {
 			recover(func() error { _, err := c.applyMailStack(oldMode, true); return err }, "previous stack recovery failed")
+		}
+		if recreate && len(rollbackErrors) > 0 {
+			recover(c.startStopped, "Authelia did not come back")
 		}
 		restored := current
 		if s2, err2 := c.loadMailState(); err2 == nil {

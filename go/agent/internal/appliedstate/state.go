@@ -15,6 +15,10 @@ import (
 
 const Directory = "/var/lib/easy-ha-proxy/haproxy-config-guard"
 
+// AutheliaNotReloaded exists while files of the Authelia stack are newer than
+// what its containers have read.
+const AutheliaNotReloaded = Directory + "/authelia-not-reloaded"
+
 const (
 	stateFile   = "applied.json"
 	legacyFile  = "transaction.json"

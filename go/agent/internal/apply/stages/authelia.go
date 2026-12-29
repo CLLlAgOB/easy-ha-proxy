@@ -3,9 +3,7 @@ package stages
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"easy-ha-proxy/panel/shared/pyyaml"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -62,9 +60,10 @@ func AutheliaReconcileNeedsProxy(ctx Context) bool {
 
 func autheliaReconcile(b *Builder) []engine.Step {
 	state, _ := b.Shared[autheliaReconcileKey].(*deferredAuthelia)
-	return whenEnabled(b, autheliaStart(b, func(*engine.Run) bool {
+	steps := autheliaStart(b, func(*engine.Run) bool {
 		return state != nil && state.live && state.changed
-	}))
+	})
+	return whenEnabled(b, append(steps, autheliaFormerStack(b)...))
 }
 
 // HAProxy reads this marker inside its chroot. Its expiry releases new
@@ -317,6 +316,7 @@ func autheliaInstall(b *Builder) []engine.Step {
 	steps = append(steps, autheliaConfigd(b)...)
 	steps = append(steps, autheliaBansd(b)...)
 	steps = append(steps, autheliaUsersd(b)...)
+	steps = append(steps, autheliaFormerStack(b)...)
 	for i := range steps {
 		steps[i].When = andWhen(func(*engine.Run) bool { return enabled }, steps[i].When)
 	}
@@ -431,12 +431,10 @@ func managedAutheliaRules(input any, rootDomain string) any {
 // config): the files, then restart.yml (config) or start.yml (install) when
 // one of them changed or a restart is forced.
 func autheliaConfig(b *Builder, entry string) []engine.Step {
-	root := b.S("{{ authelia_root_dir }}")
 	managed := b.S("{{ authelia_users_mode }}") == "managed"
 	selfservice := b.S("{{ authelia_users_mode }}") == "selfservice"
 	force := b.Bool("{{ authelia_force_restart | default(false) }}")
 	changed := false
-	trustSrc := filepath.Join(b.RoleDir, "files", "mail_relay.d", "10-trust.sh")
 	const path = "/opt/authelia/configuration.yml"
 	template := b.Template("configuration.yml.j2", path, "authelia", "authelia", "0640")
 	useRuntime := b.Bool("{{ authelia_use_runtime_settings | default(false) | bool }}")
@@ -474,35 +472,22 @@ func autheliaConfig(b *Builder, entry string) []engine.Step {
 				if err != nil {
 					return nil, err
 				}
-				resource.(*engine.File).Equivalent = authelia.EquivalentConfig
-				return resource, nil
+				file := resource.(*engine.File)
+				file.Equivalent = authelia.EquivalentConfig
+				file.Validate = b.acceptedByAuthelia
+				return &owedToAuthelia{file}, nil
 			}},
 		{Name: "Deploy Authelia users database (managed mode)", When: func(*engine.Run) bool { return managed }, Register: "authelia_users_t",
-			Build: b.Template("users_database.yml.j2", "{{ authelia_users_host_path }}", "authelia", "authelia", "0640")},
+			Build: owed(b.Template("users_database.yml.j2", "{{ authelia_users_host_path }}", "authelia", "authelia", "0640"))},
 		{Name: "Seed Authelia users database once (selfservice mode)", When: func(*engine.Run) bool { return selfservice }, Register: "authelia_users_t",
 			Build: b.Template("users_database.yml.j2", "{{ authelia_users_host_path }}", "authelia", "authelia", "0640", NoForce)},
-		{Name: "Render .env file for Authelia docker stack", Register: "authelia_env_t",
-			Build: b.Template("authelia.env.j2", "{{ authelia_env_file }}", "root", "root", "0600")},
-		{Name: "Create the mail relay start-up scripts directory", Resource: b.Dir(root+"/mail_relay.d", "root", "root", "0755")},
-		{Name: "Install the mail relay trust settings", Register: "authelia_mail_relay_trust",
-			Build: b.CopyFile("mail_relay.d/10-trust.sh", root+"/mail_relay.d/10-trust.sh", "root", "root", "0644")},
-		fact("Remember the mail relay scripts' checksum", nil, func() error {
-			raw, err := os.ReadFile(trustSrc)
-			if err != nil {
-				return err
-			}
-			sum := sha1.Sum(raw) // the copy module's checksum
-			b.Set.SetFact("authelia_mail_relay_scripts_digest", hex.EncodeToString(sum[:]))
-			return nil
-		}),
-		{Name: "Deploy Authelia docker-compose.yml", Register: "authelia_compose_t",
-			Build: b.Template("docker-compose.yml.j2", "/opt/authelia/docker-compose.yml", "root", "docker", "0640")},
-		{Name: "Authelia | set flag if any config changed", Build: func(r *engine.Run) (engine.Resource, error) {
-			changed = r.ChangedAny("authelia_cfg_t", "authelia_users_t", "authelia_compose_t", "authelia_env_t")
-			b.Set.SetFact("authelia_configs_changed", changed)
-			return nil, nil
-		}},
 	}
+	steps = append(steps, autheliaStackFiles(b)...)
+	steps = append(steps, engine.Step{Name: "Authelia | set flag if any config changed", Build: func(r *engine.Run) (engine.Resource, error) {
+		changed = r.ChangedAny("authelia_cfg_t", "authelia_users_t", "authelia_compose_t", "authelia_env_t") || b.Exists(autheliaOwedPath, true)
+		b.Set.SetFact("authelia_configs_changed", changed)
+		return nil, nil
+	}})
 	if entry == "install" && deferred != nil {
 		steps = append(steps, fact("Choose when to reconcile the Authelia containers", nil, func() error {
 			// The package's bootstrap configuration does not expose the
@@ -530,36 +515,29 @@ var authCredential = regexp.MustCompile(`(?i)(@|authorization|cookie|credential|
 // autheliaStart transcribes start.yml (with check.yml and the helpers it
 // includes) under the import's condition.
 func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
-	root := b.S("{{ authelia_root_dir }}")
 	name := b.S("{{ authelia_container_name }}")
-	version := b.S("{{ authelia_version | default('4.39.28') }}")
 	offline := b.Bool("{{ easy_ha_proxy_offline_restore | default(false) | bool }}")
 	env := []string{"COMPOSE_PROGRESS=plain", "DOCKER_CLI_HINTS=false"}
 	redis := b.Bool("{{ authelia_session_redis_enabled | default(true) | bool }}")
 	relayUsed := b.Bool("{{ mail_notify_enabled | default(false) | bool or mail_relay_server | default(false) | bool }}")
 
-	validate := []string{"docker", "run", "--rm"}
-	if offline {
-		validate = append(validate, "--pull=never")
-	}
-	validate = append(validate, "-v", "/opt/authelia:/config", "authelia/authelia:"+version, "authelia", "config", "validate", "--config", "/config/configuration.yml")
-	up := []string{"docker", "compose", "up", "--detach", "--force-recreate", "--remove-orphans"}
+	up := b.autheliaCompose("up", "--detach", "--force-recreate", "--remove-orphans")
 	if offline {
 		up = append(up, "--pull", "never")
 	}
 	state := &poll{argv: []string{"docker", "inspect", "--format", "{{.State.Status}}", name}, tries: 12, delay: 5 * time.Second,
 		until: func(out string, code int) bool { return code == 0 && trimmed(out) == "running" }}
 	notRunning := func(r *engine.Run) bool { return state.ran && (state.code != 0 || trimmed(state.out) != "running") }
-	ps := &poll{argv: []string{"env", "-C", root, "docker", "compose", "ps", "--all"}}
+	ps := &poll{argv: b.autheliaCompose("ps", "--all")}
 	logs := &poll{argv: []string{"/bin/sh", "-c", `exec docker logs --timestamps --tail 80 "$0" 2>&1`, name}}
 	timeStatus := &poll{argv: []string{"timedatectl", "status"}}
 
 	steps := []engine.Step{
 		{Name: "Validate Authelia docker-compose.yml",
-			Resource: &engine.Command{Argv: []string{"docker", "compose", "-f", "/opt/authelia/docker-compose.yml", "config", "--quiet"}}},
-		{Name: "Validate Authelia configuration.yml via CLI in container", Resource: &engine.Command{Argv: validate}},
+			Resource: &engine.Command{Argv: b.autheliaCompose("config", "--quiet")}},
+		{Name: "Validate Authelia configuration.yml via CLI in container", Resource: &engine.Command{Argv: b.autheliaValidate("configuration.yml")}},
 		{Name: "Pull Authelia stack images", Tags: restoreNet,
-			Resource: &engine.Command{Argv: []string{"docker", "compose", "pull"}, Dir: root, Env: env, Retries: 3, Delay: 20 * time.Second}},
+			Resource: &engine.Command{Argv: b.autheliaCompose("pull"), Env: env, Retries: 3, Delay: 20 * time.Second}},
 		b.holdAuthelia(),
 	}
 	steps = append(steps, autheliaSpool(b)...)
@@ -567,7 +545,7 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 	steps = append(steps, autheliaRedisGuard(b, redis)...)
 	steps = append(steps, []engine.Step{
 		{Name: "Ensure Authelia stack is up", Resource: &rescueNote{
-			Resource: &engine.Command{Argv: up, Dir: root, Env: env, Changes: true, Retries: 2, Delay: 10 * time.Second},
+			Resource: &engine.Command{Argv: up, Env: env, Changes: true, Retries: 2, Delay: 10 * time.Second},
 			cleanup: func(sys *engine.System) {
 				if relayUsed {
 					sys.Exec("docker", "start", "mail_relay")
@@ -605,6 +583,7 @@ func autheliaStart(b *Builder, cond func(*engine.Run) bool) []engine.Step {
 				state.code, trimmed(state.out), ps.out, times, shown)
 		}},
 		b.waitAuthelia("Wait for Authelia to listen on port 9091"),
+		b.autheliaLoaded(),
 	}...)
 	for i := range steps {
 		steps[i].When = andWhen(cond, steps[i].When)
@@ -740,13 +719,24 @@ func autheliaConfigEntry(b *Builder) []engine.Step {
 // autheliaDaemonsEntry is daemons.yml: usersd, bansd, configd, in its order.
 func autheliaDaemonsEntry(b *Builder) []engine.Step {
 	steps := append(autheliaUsersd(b), autheliaBansd(b)...)
-	return whenEnabled(b, append(steps, autheliaConfigd(b)...))
+	// authelia-configd reads these files. On a gateway that still has them in
+	// the former place only, the next containers update starts from them.
+	compose, missing := b.S("{{ authelia_docker_compose_file }}"), false
+	steps = append(steps, fact("See whether the Compose file is in its place", nil, func() error {
+		missing = !b.Exists(compose, true)
+		return nil
+	}))
+	for _, step := range autheliaStackFiles(b) {
+		step.When = andWhen(func(*engine.Run) bool { return missing }, step.When)
+		steps = append(steps, step)
+	}
+	steps = append(steps, autheliaConfigd(b)...)
+	return whenEnabled(b, append(steps, autheliaFormerStack(b)...))
 }
 
 // autheliaSpool is mail_relay_spool.yml with its rescue (start.yml and
 // update.yml both run it).
 func autheliaSpool(b *Builder) []engine.Step {
-	root := b.S("{{ authelia_root_dir }}")
 	apply := func(r *engine.Run) bool { return r.Mode == engine.Apply }
 	return []engine.Step{
 		{Name: "Safely migrate the legacy container-layer mail relay spool", When: apply,
@@ -755,7 +745,7 @@ func autheliaSpool(b *Builder) []engine.Step {
 				if err != nil {
 					return nil, err
 				}
-				return &rescueNote{Resource: &engine.Command{Argv: []string{"/bin/bash", "-c", script}, Dir: root,
+				return &rescueNote{Resource: &engine.Command{Argv: []string{"/bin/bash", "-c", script},
 					ChangedWhen: func(out string, _ int) bool { return trimmed(out) == "migrated" }},
 					msg: "The legacy mail_relay spool could not be migrated safely. Its container and queue were preserved or recovered. " +
 						"Verify Docker, let any queued mail drain, and retry the update."}, nil
@@ -845,51 +835,54 @@ func autheliaRelayFlush() []engine.Step {
 }
 
 // autheliaUpdate is update.yml (aut-update): the current files rendered, the
-// images pulled, the same guards as start.yml, compose up (no forced
-// recreate), the relay flush and the port wait.
+// images pulled, the same guards as start.yml, compose up (a forced recreate
+// only when an earlier run left files Authelia has not read), the relay flush
+// and the port wait.
 func autheliaUpdate(b *Builder) []engine.Step {
-	root := b.S("{{ authelia_root_dir }}")
+	configFile := b.S("{{ authelia_config_file }}")
+	behind := false
 	name := b.S("{{ authelia_container_name }}")
 	env := []string{"COMPOSE_PROGRESS=plain", "DOCKER_CLI_HINTS=false"}
 	redis := b.Bool("{{ authelia_session_redis_enabled | default(true) | bool }}")
 	relayUsed := b.Bool("{{ mail_notify_enabled | default(false) | bool or mail_relay_server | default(false) | bool }}")
-	trustSrc := filepath.Join(b.RoleDir, "files", "mail_relay.d", "10-trust.sh")
 	steps := []engine.Step{
 		{Name: "Ensure Docker daemon is running", Resource: Unit("docker", engine.Bool(true), "started")},
-		autheliaMailNotifyState(b),
-		{Name: "Render the current mail relay environment before migration",
-			Build: b.Template("authelia.env.j2", "{{ authelia_env_file }}", "root", "root", "0600")},
-		{Name: "Create the mail relay start-up scripts directory", Resource: b.Dir(root+"/mail_relay.d", "root", "root", "0755")},
-		{Name: "Install the mail relay trust settings", Register: "authelia_mail_relay_trust",
-			Build: b.CopyFile("mail_relay.d/10-trust.sh", root+"/mail_relay.d/10-trust.sh", "root", "root", "0644")},
-		fact("Remember the mail relay scripts' checksum", nil, func() error {
-			raw, err := os.ReadFile(trustSrc)
-			if err != nil {
-				return err
-			}
-			sum := sha1.Sum(raw)
-			b.Set.SetFact("authelia_mail_relay_scripts_digest", hex.EncodeToString(sum[:]))
+		fact("See whether Authelia has read its files", nil, func() error {
+			behind = b.Exists(autheliaOwedPath, true)
 			return nil
 		}),
-		{Name: "Render the current Authelia Compose definition before migration",
-			Build: b.Template("docker-compose.yml.j2", root+"/docker-compose.yml", "root", "docker", "0640")},
-		{Name: "Pull Authelia stack images", Resource: &engine.Command{Argv: []string{"docker", "compose", "pull"}, Dir: root, Env: env}},
-		b.holdAuthelia(),
+		autheliaMailNotifyState(b),
 	}
+	steps = append(steps, autheliaStackFiles(b)...)
+	steps = append(steps,
+		engine.Step{Name: "Pull Authelia stack images", Resource: &engine.Command{Argv: b.autheliaCompose("pull"), Env: env}},
+		engine.Step{Name: "Validate the Authelia configuration with the image about to run",
+			When: func(*engine.Run) bool { return b.Exists(configFile, true) }, Resource: &engine.Command{Argv: b.autheliaValidate(filepath.Base(configFile))}},
+		b.holdAuthelia(),
+	)
 	steps = append(steps, autheliaSpool(b)...)
 	steps = append(steps, autheliaDBBackup(b)...)
 	steps = append(steps, autheliaRedisGuard(b, redis)...)
-	steps = append(steps, engine.Step{Name: "Reconcile Authelia stack after image pull", Resource: &rescueNote{
-		Resource: &engine.Command{Argv: []string{"docker", "compose", "up", "--detach", "--remove-orphans"}, Dir: root, Env: env, MergeStderr: true,
-			ChangedWhen: func(out string, _ int) bool { return composeChanged.MatchString(out) }},
-		cleanup: func(sys *engine.System) {
-			if relayUsed {
-				sys.Exec("docker", "start", "mail_relay")
-			}
-			sys.Exec("docker", "start", name)
-		},
-		msg: "Docker Compose could not reconcile the updated Authelia stack. A best-effort Authelia restart was attempted after spool migration."}})
+	steps = append(steps, engine.Step{Name: "Reconcile Authelia stack after image pull", Build: func(*engine.Run) (engine.Resource, error) {
+		up := b.autheliaCompose("up", "--detach", "--remove-orphans")
+		if behind {
+			up = append(up, "--force-recreate")
+		}
+		return &rescueNote{
+			Resource: &engine.Command{Argv: up, Env: env, MergeStderr: true,
+				ChangedWhen: func(out string, _ int) bool { return composeChanged.MatchString(out) }},
+			cleanup: func(sys *engine.System) {
+				if relayUsed {
+					sys.Exec("docker", "start", "mail_relay")
+				}
+				sys.Exec("docker", "start", name)
+			},
+			msg: "Docker Compose could not reconcile the updated Authelia stack. A best-effort Authelia restart was attempted after spool migration."}, nil
+	}})
 	steps = append(steps, autheliaRelayFlush()...)
-	steps = append(steps, b.waitAuthelia("Wait for Authelia after image update"))
-	return whenEnabled(b, steps)
+	steps = append(steps, b.waitAuthelia("Wait for Authelia after image update"), b.autheliaLoaded())
+	// The unit names the files above; an update of the containers alone may
+	// be the one that moved them.
+	steps = append(steps, autheliaConfigd(b)...)
+	return whenEnabled(b, append(steps, autheliaFormerStack(b)...))
 }

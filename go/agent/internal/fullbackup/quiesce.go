@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -83,9 +82,8 @@ func (q *quiesce) enter() (err error) {
 		// The Compose service can use a custom container name. Discover it
 		// from the active stack instead of assuming config still matches it.
 		q.authelia = nil
-		if isFile(filepath.Join(authStackPath, "docker-compose.yml")) {
-			listed, err := run([]string{"docker", "ps", "--all", "--filter",
-				"label=com.docker.compose.project.working_dir=" + authStackPath,
+		if isDir(authStackPath) {
+			listed, err := run([]string{"docker", "ps", "--all", "--filter", "label=com.docker.compose.project=authelia",
 				"--format", "{{.Names}} {{.Image}}"}, runOptions{capture: true, check: true})
 			if err != nil {
 				return fmt.Errorf("list Authelia stack containers: %w", err)

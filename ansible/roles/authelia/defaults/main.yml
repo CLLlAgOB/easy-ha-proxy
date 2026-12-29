@@ -116,6 +116,10 @@ authelia_log_level: "warn"
 
 # Host log directory and container log path.
 authelia_root_dir: "/opt/authelia"
+# What root runs or hands to Docker: the Compose file, its .env and the mail
+# relay's start-up scripts. Never mounted into a container and never below
+# authelia_root_dir, which the Authelia container can write.
+authelia_stack_dir: "/opt/easy-ha-proxy/authelia"
 authelia_logs_dir: "/opt/authelia/logs"
 authelia_log_file_path: "/config/logs/authelia.log"
 authelia_log_file: /opt/authelia/logs/authelia.log
@@ -181,7 +185,7 @@ authelia_users_file: "{{ authelia_root_dir }}/users_database.yml"
 authelia_users_socket: /run/easy-ha-proxy/authelia-usersd.sock
 
 # Path to the Authelia Docker Compose file.
-authelia_docker_compose_file: "{{ authelia_root_dir }}/docker-compose.yml"
+authelia_docker_compose_file: "{{ authelia_stack_dir }}/docker-compose.yml"
 
 # Path to the Authelia configuration inside the container.
 authelia_config_path: /config/configuration.yml
@@ -197,7 +201,7 @@ authelia_config_file: "{{ authelia_root_dir }}/configuration.yml"
 authelia_configd_socket: /run/easy-ha-proxy/authelia-configd.sock
 
 # Docker Compose .env path for credentials.
-authelia_env_file: "{{ authelia_root_dir }}/.env"
+authelia_env_file: "{{ authelia_stack_dir }}/.env"
 
 authelia_uid: 19010
 authelia_gid: 19010

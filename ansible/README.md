@@ -70,7 +70,7 @@ The `cert` role uses the snap build of Certbot, joins `fullchain.pem + privkey.p
 
 ### Authelia
 
-Authelia and Redis run through Compose in `/opt/authelia`. The installer creates the configuration, the initial users and the SMTP `.env`; secrets come from the managed `secrets.yml`.
+Authelia and Redis run through Compose from `/opt/easy-ha-proxy/authelia`, with their data in `/opt/authelia`. The installer creates the configuration, the initial users and the SMTP `.env`; secrets come from the managed `secrets.yml`.
 
 ### haproxy-admin
 
@@ -98,7 +98,7 @@ back to `false` and apply the configuration again.
 haproxy -c -f /etc/haproxy/haproxy.cfg
 systemctl status haproxy haproxy-controld haproxy-certd haproxy-healthd
 journalctl -u haproxy -u haproxy-controld -u haproxy-certd -n 200
-docker compose -f /opt/authelia/docker-compose.yml ps
+docker compose -f /opt/easy-ha-proxy/authelia/docker-compose.yml ps
 docker compose -f /opt/haproxy-admin/docker-compose.yml ps
 ```
 

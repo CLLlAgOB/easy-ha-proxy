@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/tools"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/updatescope"
 )
@@ -221,11 +222,26 @@ func or(value, fallback string) string {
 	return value
 }
 
+// installedCompose is the file the containers run from. While an update still
+// owes them the move, that is the former one: the images named in the new file
+// may not be here yet, and an unknown image would block every later update. The
+// note is root's; the former place alone, which the Authelia container can
+// write, is not believed.
+func installedCompose(current, former, notMoved string) string {
+	if isFile(former) && (!isFile(current) || isFile(notMoved)) {
+		return former
+	}
+	return current
+}
+
 // BuildUpdatePlan returns the JSON-serialisable, read-only update plan.
 func BuildUpdatePlan(o Options) (M, error) {
 	sourceDir := or(o.SourceDir, DefaultSourceDir)
 	configDir := or(o.ConfigDir, DefaultConfigDir)
-	autheliaCompose := or(o.AutheliaCompose, DefaultAutheliaCompose)
+	autheliaCompose := o.AutheliaCompose
+	if autheliaCompose == "" {
+		autheliaCompose = installedCompose(DefaultAutheliaCompose, formerAutheliaCompose, appliedstate.AutheliaNotReloaded)
+	}
 	adminCompose := or(o.AdminCompose, DefaultAdminCompose)
 	runner := o.Runner
 	if runner == nil {

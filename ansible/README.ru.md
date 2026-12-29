@@ -68,7 +68,7 @@ sudo easy-ha-proxy-agent apply playbook --tags ha-install,ha-cfg   --source /opt
 
 ### Authelia
 
-Authelia и Redis запускаются через Compose в `/opt/authelia`. Конфигурацию, начальных пользователей и SMTP `.env` создаёт установщик; секреты берутся из управляемого `secrets.yml`.
+Authelia и Redis запускаются через Compose из `/opt/easy-ha-proxy/authelia`, данные лежат в `/opt/authelia`. Конфигурацию, начальных пользователей и SMTP `.env` создаёт установщик; секреты берутся из управляемого `secrets.yml`.
 
 ### haproxy-admin
 
@@ -96,7 +96,7 @@ haproxy_admin_debug_routes: true
 haproxy -c -f /etc/haproxy/haproxy.cfg
 systemctl status haproxy haproxy-controld haproxy-certd haproxy-healthd
 journalctl -u haproxy -u haproxy-controld -u haproxy-certd -n 200
-docker compose -f /opt/authelia/docker-compose.yml ps
+docker compose -f /opt/easy-ha-proxy/authelia/docker-compose.yml ps
 docker compose -f /opt/haproxy-admin/docker-compose.yml ps
 ```
 

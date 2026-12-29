@@ -892,7 +892,11 @@ func CommandUpdate(ctx *Context, args UpdateArgs) error {
 		return err
 	}
 	managedPending := ManagedConfigurationIsPending(directory)
-	if !managedPending {
+	if managedPending {
+		if _, err := SyncRuntimeAutheliaToManaged(ctx.Stdout, directory, ""); err != nil {
+			return err
+		}
+	} else {
 		if _, err := SyncRuntimeHAProxyConfigToManaged(ctx.Stdout, directory, ""); err != nil {
 			return err
 		}

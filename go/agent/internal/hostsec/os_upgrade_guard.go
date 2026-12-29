@@ -36,7 +36,7 @@ var (
 	guardVerRe         = regexp.MustCompile(`^(?:(\d+):)?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$`)
 	guardPrereleaseRe  = regexp.MustCompile(`(?:[~+-])(?:rc|alpha|beta)(?:[.\d-]|$)`)
 	guardContainerNmRe = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-	guardRuntimeFiles  = []string{"/etc/docker/daemon.json", "/opt/authelia/docker-compose.yml", "/opt/haproxy-admin/docker-compose.yml"}
+	guardRuntimeFiles  = []string{"/etc/docker/daemon.json", "/opt/easy-ha-proxy/authelia/docker-compose.yml", "/opt/haproxy-admin/docker-compose.yml"}
 	guardDpkgLockPath  = "/var/lib/dpkg/lock-frontend"
 	guardMaintLockPath = DefaultLockPath
 	guardSleep         = time.Sleep
