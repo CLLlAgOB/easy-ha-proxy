@@ -43,7 +43,7 @@ prometheus_port: 8404
 site_defaults:
   # — LB / sticky —
   balance: "roundrobin"                     # roundrobin | leastconn | source …
-  sticky: "none"                            # cookie | ip | none
+  sticky: "none"                            # cookie | source | none; source replaces balance
 
   # — backend connection —
   backend_port: 80                          # when a server has no port of its own

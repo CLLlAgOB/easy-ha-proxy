@@ -125,8 +125,11 @@
     const source = data.warnings != null ? data.warnings : data.warning;
     const values = Array.isArray(source) ? source : (source == null ? [] : [source]);
     return values.map((item) => {
-      if (item && typeof item === "object") return item.message || item.warning || JSON.stringify(item);
-      return String(item || "");
+      if (item && typeof item === "object") {
+        const text = item.message || item.warning;
+        return text ? uiText(text, item.params) : JSON.stringify(item);
+      }
+      return uiText(String(item || ""));
     }).filter(Boolean);
   }
 
@@ -144,11 +147,34 @@
     const list = document.createElement("ul");
     warnings.forEach((warning) => {
       const item = document.createElement("li");
-      item.textContent = uiText(warning);
+      item.textContent = warning;
       list.appendChild(item);
     });
     container.append(title, list);
     container.hidden = false;
+  }
+
+  function setAsideVersion(data) {
+    const id = (data && data.set_aside_version)
+      || (data && data.safety && data.safety.set_aside_version) || "";
+    return /^[0-9A-Za-z.]+$/.test(String(id)) ? String(id) : "";
+  }
+
+  // A rollback puts the old files back into the editors. The change that was
+  // there is kept, and this is the only place that says where.
+  function renderSetAside(data) {
+    const container = document.getElementById("apply-set-aside");
+    if (!container) return;
+    const id = data && !data.ok ? setAsideVersion(data) : "";
+    container.replaceChildren();
+    container.hidden = !id;
+    if (!id) return;
+    const text = document.createElement("span");
+    text.textContent = uiText("The changes that were rolled back are kept in the configuration history.");
+    const link = document.createElement("a");
+    link.href = "/haproxy/config/history?version=" + encodeURIComponent(id);
+    link.textContent = uiText("Open the kept version");
+    container.append(text, " ", link);
   }
 
   function renderApplyResult(data, completedAt) {
@@ -160,6 +186,7 @@
 
     setStatus(statusElement, ok, applyResultMessage(data || {}));
     renderApplyWarnings(data || {});
+    renderSetAside(data || {});
     if (stdoutElement) stdoutElement.textContent = (data && data.stdout) || "";
     if (stderrElement) stderrElement.textContent = (data && data.stderr) || "";
 
@@ -181,6 +208,7 @@
   function clearDisplayedApplyResult() {
     setStatus(document.getElementById("apply-status"), true, "");
     renderApplyWarnings({});
+    renderSetAside({});
     const timeElement = document.getElementById("apply-result-time");
     const stdoutElement = document.getElementById("apply-stdout");
     const stderrElement = document.getElementById("apply-stderr");
@@ -830,6 +858,7 @@
       confirm_by: combined.confirm_by || "",
       remaining_seconds: combined.remaining_seconds,
       candidate_reachable: combined.candidate_reachable === true,
+      warnings: Array.isArray(combined.warnings) ? combined.warnings : [],
     };
   }
 
@@ -950,6 +979,8 @@
 
   function finishTransaction(kind, responseData) {
     const state = transactionState(responseData);
+    // What the apply itself warned about; the later answers do not repeat it.
+    const applyWarnings = (pendingTransaction && pendingTransaction.warnings) || [];
     clearPendingTransaction();
     hideConfirmationModal();
     setStatus(document.getElementById("apply-confirm-status"), true, "");
@@ -960,6 +991,7 @@
       data = Object.assign({}, responseData || {}, {
         ok: true,
         status: isConfirmedState(state) ? state : "confirmed",
+        warnings: applyWarnings.concat((responseData && responseData.warnings) || []),
       });
     } else {
       data = Object.assign({}, responseData || {}, {
@@ -1019,6 +1051,7 @@
     pendingTransaction = payload;
     persistPendingTransaction();
     clearPersistedApplyResult();
+    renderApplyWarnings(payload);
     setStatus(
       document.getElementById("apply-status"),
       true,
@@ -1033,7 +1066,9 @@
 
   function updatePendingFromServer(data) {
     if (!pendingTransaction) return;
-    const updated = pendingPayload(Object.assign({}, pendingTransaction, data || {}));
+    const updated = pendingPayload(Object.assign({}, pendingTransaction, data || {}, {
+      warnings: pendingTransaction.warnings,
+    }));
     if (updated) pendingTransaction = updated;
     if (data && data.remaining_seconds != null) {
       pendingTransaction.remaining_seconds = data.remaining_seconds;

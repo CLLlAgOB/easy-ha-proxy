@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/pyyaml"
@@ -127,11 +129,78 @@ func (service *Service) CertStatusForSite(eff *pycompat.Map) *pycompat.Map {
 	if domain == "" {
 		return emptyCertStatus("no_domain", "no domain", "Cannot check certificate: the site has no domain.")
 	}
-	status := service.config.Clients.CertdStatusForDomain(domain)
+	var names []string
+	if !jinja.Truthy(eff.Value("tcp_passthrough")) {
+		names = siteCertificateNames(eff, domain)
+	}
+	asked := []string{domain}
+	for _, n := range names {
+		asked = append(asked, askedCertificateName(n))
+	}
+	items := service.config.Clients.CertdStatusForDomains(asked)
+	status, ok := pycompat.AsMap(items.Value(domain))
+	if !ok {
+		// certd refuses the whole question for one name it does not accept.
+		status, names = service.config.Clients.CertdStatusForDomain(domain), nil
+	}
 	if status.Len() == 0 {
 		return emptyCertStatus("unknown", "unknown", "Certificate checking service is unavailable.")
 	}
+	if !jinja.Truthy(status.Value("haproxy_has")) {
+		return status
+	}
+	var uncovered []string
+	for _, n := range names {
+		item, ok := pycompat.AsMap(items.Value(askedCertificateName(n)))
+		if ok && !jinja.Truthy(item.Value("haproxy_has")) && item.Value("state") != "disabled" {
+			uncovered = append(uncovered, n)
+		}
+	}
+	if len(uncovered) > 0 {
+		status = pycompat.CopyMap(status)
+		status.Set("uncovered", pycompat.StrList(uncovered...))
+	}
 	return status
+}
+
+// siteCertificateNames are the names besides domain a visitor's browser may ask
+// a certificate for, and the ones ordered for a Let's Encrypt certificate only.
+func siteCertificateNames(eff *pycompat.Map, domain string) []string {
+	names, _ := pycompat.AsList(eff.Value("alt_names"))
+	if siteCertificateSource(eff) == "letsencrypt" {
+		more, _ := pycompat.AsList(eff.Value("cert_alt_names"))
+		names = slices.Concat(names, more)
+	}
+	var out []string
+	for _, n := range names {
+		name := strings.ToLower(pycompat.OrStr(n))
+		if name != "" && name != strings.ToLower(domain) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// askedCertificateName is the name to ask certd about: it answers for host
+// names only, and any host under a wildcard tells whether the wildcard is there.
+func askedCertificateName(name string) string {
+	if rest, ok := strings.CutPrefix(name, "*."); ok {
+		return "wildcard-check." + rest
+	}
+	return name
+}
+
+// siteCertificateSource is certificate_source, or what le_managed says on a
+// site from before it.
+func siteCertificateSource(site *pycompat.Map) string {
+	source, _ := site.Value("certificate_source").(string)
+	if source == "letsencrypt" || source == "external" || source == "internal" {
+		return source
+	}
+	if le, has := site.Get("le_managed"); has && !jinja.Truthy(le) {
+		return "external"
+	}
+	return "letsencrypt"
 }
 
 // GetWebsitesList is get_websites_list.
@@ -762,6 +831,48 @@ func (service *Service) SiteRawAndEffective(name string) (*pycompat.Map, *pycomp
 	return defaults, nil, nil, nil
 }
 
+// editorKeys are the settings of a site the editor shows and sends. One of
+// these missing from what it sent was cleared there.
+var editorKeys = map[string]bool{
+	"name": true, "domain": true, "alt_names": true, "tcp_passthrough": true,
+	"backend_ip": true, "backend_port": true, "backend_host": true, "servers": true,
+	"servers_preset": true, "servers_preset_port": true, "servers_preset_id": true,
+	"backend_ssl": true, "backend_ssl_verify": true, "tcp_check": true, "health_uri": true, "health_status": true,
+	"balance": true, "sticky": true, "cookie_name": true, "cookie_attrs": true, "http_reuse": true,
+	"session_timeout": true, "http_keepalive_timeout": true, "prefer_last_server": true,
+	"redirect_to_https": true, "authelia_enabled": true, "zero_trust": true, "maintenance": true, "compress": true,
+	"hsts": true, "default_favicon": true, "allow_ips": true, "mtls_mode": true, "mtls_ca_id": true,
+	"max_req_rate": true, "rate_ban": true, "err_limit": true, "err_window": true, "err_size": true,
+	"err_ignore_rules": true, "err_exclude": true,
+	"geo": true, "geo_mode": true, "geo_countries": true,
+	"certificate_source": true, "le_managed": true, "external_ca_id": true, "dns_profile": true,
+	"cert_alt_names": true, "key_types": true,
+	"alert_enabled": true, "alert_mode": true, "alert_after": true, "alert_email": true, "alert_slow_ms": true,
+	// The save looks at these by itself.
+	"paused": true, "cert_renewal_paused": true, "certificate_disabled": true,
+}
+
+// KeepUnshownSettings returns site with the settings of the stored entry the
+// editor does not show: a header or a CA file written by hand must survive a
+// change of something else. That holds for a passthrough site too, where they
+// mean nothing: the page says nothing about them, so it does not drop them.
+func KeepUnshownSettings(site, stored *pycompat.Map) *pycompat.Map {
+	out := pycompat.CopyMap(site)
+	if stored != nil {
+		stored.Each(func(k, v any) {
+			key, isText := k.(string)
+			if _, sent := out.Get(k); !sent && isText && !editorKeys[key] {
+				out.Set(k, v)
+			}
+		})
+	}
+	// "geo" is how geo_disable is written now, and geo_disable would win.
+	if _, has := out.Get("geo"); has || !jinja.Truthy(out.Value("geo_disable")) {
+		out.Delete("geo_disable")
+	}
+	return out
+}
+
 // SaveSiteFromJSON is save_site_from_json; a StaleEntry error on a stale revision.
 func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName string, expectedRevision any) (bool, string, error) {
 	release, err := op.Lock("websites")
@@ -995,6 +1106,7 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 			return false, "", err
 		}
 	}
+	out = KeepUnshownSettings(out, previous)
 	for _, key := range PauseKeys() {
 		if _, has := site.Get(key); !has {
 			if prevVal(key) == true {
@@ -1008,9 +1120,6 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 	}
 	if out.Value("paused") != true {
 		out.Delete("certificate_disabled")
-	}
-	if _, has := site.Get("access_portal_enabled"); !has && prevVal("access_portal_enabled") == true {
-		out.Set("access_portal_enabled", true)
 	}
 	var others []any
 	for _, s := range sites {
@@ -1280,13 +1389,77 @@ func (service *Service) SaveSiteRawLocked(op *haproxy.Op, name string, newSite *
 	return service.config.Proxy.UpdateYAMLFile(op, "websites", dumped)
 }
 
+// uncoveredRetry is how long an apply leaves a certificate alone after it could
+// not be extended: Let's Encrypt allows five failures an hour for a name.
+const uncoveredRetry = 15 * time.Minute
+
+var (
+	uncoveredMu       sync.Mutex
+	uncoveredFailures = map[string]time.Time{}
+)
+
+// coverNames gets a certificate for the names of a site its valid one lacks.
+// The site works under its other names, so a failure is a warning: one name
+// whose DNS is not there yet must not hold back every other change.
+func (service *Service) coverNames(eff, cert *pycompat.Map, domain, source string, uncovered []any, issue func() *pycompat.Map) (action, warning *pycompat.Map) {
+	names := make([]string, len(uncovered))
+	for i, n := range uncovered {
+		names[i] = jinja.Str(n)
+	}
+	params := pycompat.NewMap("domain", domain, "names", strings.Join(names, ", "))
+	warn := func(text string) *pycompat.Map { return pycompat.NewMap("message", text, "params", params) }
+	own := jinja.Truthy(cert.Value("own_certificate")) && !(source == "internal" && jinja.Truthy(cert.Value("internal_certificate")))
+	switch {
+	case jinja.Truthy(cert.Value("standby_certificate")):
+		return nil, warn(uncoveredStandby)
+	case source == "external" || own:
+		// Whatever the site's setting says: an order nobody asked for must not
+		// replace a certificate the operator installed.
+		return nil, warn(uncoveredExternal)
+	}
+	key := domain + " " + strings.Join(names, " ")
+	uncoveredMu.Lock()
+	failed, known := uncoveredFailures[key]
+	uncoveredMu.Unlock()
+	if known && time.Since(failed) < uncoveredRetry {
+		return nil, warn(uncoveredLater)
+	}
+	res := issue()
+	action = pycompat.NewMap("domain", domain, "result", res, "blocking", false)
+	issued, covered := jinja.Truthy(res.Value("ok")), false
+	if issued {
+		_, still := service.CertStatusForSite(eff).Get("uncovered")
+		covered = !still
+	}
+	uncoveredMu.Lock()
+	defer uncoveredMu.Unlock()
+	if covered {
+		delete(uncoveredFailures, key)
+		return action, nil
+	}
+	uncoveredFailures[key] = time.Now()
+	if issued {
+		return action, warn(uncoveredStill)
+	}
+	params.Set("error", pycompat.TruncateRunes(jinja.Str(pycompat.OrValue(res.Value("message"), res.Value("error"), "unknown error")), 400))
+	return action, warn(uncoveredFailed)
+}
+
+const (
+	uncoveredExternal = "The certificate of {domain} does not cover {names}. Upload one that does; until then browsers warn visitors of these addresses."
+	uncoveredStandby  = "{domain} is on a standby certificate, which does not cover {names}. Browsers warn visitors of these addresses until the site is back on its own certificate."
+	uncoveredStill    = "A new certificate was issued for {domain}, but the one in use still does not cover {names}. Check the certificates page."
+	uncoveredFailed   = "The certificate of {domain} does not cover {names}, and a new one could not be issued: {error}"
+	uncoveredLater    = "The certificate of {domain} does not cover {names}. The last attempt to issue a new one failed less than 15 minutes ago; it is repeated with a later apply."
+)
+
 // EnsureCertsBeforeApply is ensure_certs_before_apply.
 func (service *Service) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 	_, ui, err := service.SitesAndDefaultsForUI()
 	if err != nil {
 		return nil, err
 	}
-	actions := []any{}
+	actions, warnings := []any{}, []any{}
 	for _, it := range ui {
 		item := it.(*pycompat.Map)
 		eff, _ := pycompat.AsMap(pycompat.OrValue(item.Value("effective"), pyyaml.NewMap()))
@@ -1300,34 +1473,34 @@ func (service *Service) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 		if jinja.Truthy(eff.Value("tcp_passthrough")) || siteIsPaused(raw) || renewalIsPaused(raw) {
 			continue
 		}
-		source, _ := raw.Value("certificate_source").(string)
-		if source != "letsencrypt" && source != "external" && source != "internal" {
-			le, has := raw.Get("le_managed")
-			if !has {
-				le = true
-			}
-			if jinja.Truthy(le) {
-				source = "letsencrypt"
-			} else {
-				source = "external"
-			}
-		}
-		state := service.CertStatusForSite(eff).Value("state")
-		if state == "missing" || state == "expired" || (source == "internal" && state == "warning") {
-			domain := pycompat.OrValue(eff.Value("domain"), eff.Value("name"))
+		source := siteCertificateSource(raw)
+		domain := pycompat.OrValue(eff.Value("domain"), eff.Value("name"))
+		issue := func() *pycompat.Map {
 			alts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("alt_names"), []any{}))
-			keyTypes := pycompat.OrValue(eff.Value("key_types"), []any{})
-			var res *pycompat.Map
 			switch source {
 			case "letsencrypt":
 				certAlts, _ := pycompat.AsList(pycompat.OrValue(eff.Value("cert_alt_names"), []any{}))
-				all := append(append([]any{}, alts...), certAlts...)
-				res = service.config.Clients.CertdIssue(jinja.Str(domain), all, keyTypes, pycompat.StrOrEmpty(eff.Value("dns_profile")), nil)
+				return service.config.Clients.CertdIssue(jinja.Str(domain), slices.Concat(alts, certAlts), pycompat.OrValue(eff.Value("key_types"), []any{}),
+					pycompat.StrOrEmpty(eff.Value("dns_profile")), nil)
 			case "internal":
-				res = service.config.Clients.CertdIssueInternal(jinja.Str(domain), alts)
-			default:
-				res = pycompat.NewMap("ok", false, "error", "The site uses an external certificate authority, but no valid server certificate is installed. Upload its certificate, chain, and matching private key before applying HAProxy.")
+				return service.config.Clients.CertdIssueInternal(jinja.Str(domain), alts)
 			}
+			return pycompat.NewMap("ok", false, "error", "The site uses an external certificate authority, but no valid server certificate is installed. Upload its certificate, chain, and matching private key before applying HAProxy.")
+		}
+		cert := service.CertStatusForSite(eff)
+		state := cert.Value("state")
+		if uncovered, _ := pycompat.AsList(cert.Value("uncovered")); len(uncovered) > 0 && state != "expired" && !(source == "internal" && state == "warning") {
+			action, warning := service.coverNames(eff, cert, jinja.Str(domain), source, uncovered, issue)
+			if action != nil {
+				actions = append(actions, action)
+			}
+			if warning != nil {
+				warnings = append(warnings, warning)
+			}
+			continue
+		}
+		if state == "missing" || state == "expired" || (source == "internal" && state == "warning") {
+			res := issue()
 			actions = append(actions, pycompat.NewMap("domain", domain, "result", res))
 			if !jinja.Truthy(res.Value("ok")) {
 				return pycompat.NewMap("ok", false, "actions", actions), nil
@@ -1335,7 +1508,7 @@ func (service *Service) EnsureCertsBeforeApply() (*pycompat.Map, error) {
 		}
 	}
 	actions = append(actions, service.config.SignInCertificates()...)
-	return pycompat.NewMap("ok", true, "actions", actions), nil
+	return pycompat.NewMap("ok", true, "actions", actions, "warnings", warnings), nil
 }
 
 func dumpYAML(data any) (string, error) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	websites "easy-ha-proxy/panel/internal/sites"
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
 
@@ -75,6 +76,7 @@ func (a *App) registerSiteRoutes() {
 		var msg string
 		var serr error
 		var early error
+		sent := site
 		func() {
 			defer release()
 			if orig != "" {
@@ -86,6 +88,9 @@ func (a *App) registerSiteRoutes() {
 				if previous != nil {
 					before = previous
 					beforeEff = eff
+					// The page sends only what it shows. The save below merges
+					// what was sent by itself.
+					site = websites.KeepUnshownSettings(sent, previous)
 				}
 				if eff != nil && eff.Value("access_gate") == true {
 					early = c.JSON(400, pycompat.NewMap("ok", false, "error", "Use the service-site editor"))
@@ -105,7 +110,7 @@ func (a *App) registerSiteRoutes() {
 				early = c.JSON(400, pycompat.NewMap("ok", false, "error", refusal, "authelia_uncovered", true))
 				return
 			}
-			okSave, msg, serr = a.Deps.sitesService().SaveSiteFromJSON(op, site, orig, expected)
+			okSave, msg, serr = a.Deps.sitesService().SaveSiteFromJSON(op, sent, orig, expected)
 			if serr == nil && okSave {
 				revision = a.Deps.sitesService().SiteRevision(name)
 			}

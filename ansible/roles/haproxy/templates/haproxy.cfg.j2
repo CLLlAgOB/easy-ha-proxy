@@ -1486,7 +1486,17 @@ backend be_{{ id }}_tcp
 backend be_{{ id }}
     # display-name: {{ ([s.domain] + (s.alt_names | default([]))) | join(', ') }}
     mode http
+{% if sticky in ['source', 'ip'] %}
+    # Clients stay on one server by their address. With consistent hashing a
+    # server that goes away moves only its own clients.
+    balance source
+    hash-type consistent
+{% else %}
     balance {{ s.balance | default('roundrobin') }}
+{% endif %}
+{% if sticky == 'cookie' %}
+    cookie {{ s.cookie_name | default('SRV') }} {{ s.cookie_attrs | default('insert nocache') }}
+{% endif %}
 
 {% if s.http_reuse is defined %}
     http-reuse {{ s.http_reuse }}
@@ -1563,10 +1573,6 @@ backend be_{{ id }}
     option tcp-check
     tcp-check connect
 {% else %}
-{% if sticky == 'cookie' %}
-    cookie {{ s.cookie_name | default('SRV') }} {{ s.cookie_attrs | default('insert nocache') }}
-{% endif %}
-
     option httpchk
 {# The health check's Host: backend_host if set, otherwise the site's domain #}
 {% if be_http_host %}

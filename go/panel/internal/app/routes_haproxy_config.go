@@ -582,6 +582,10 @@ func configApply(c *Ctx) (*pycompat.Map, int, error) {
 	}
 	c.RecordRequest("config.apply", AuditEntry{ObjectType: "haproxy", ObjectID: pycompat.StrOrEmpty(pycompat.OrValue(res.Value("transaction_id"), res.Value("id"))),
 		Result: recordResult(ok), Summary: summary, Detail: detailIfFailed(ok, pycompat.StrOrEmpty(pycompat.OrValue(res.Value("error"), pycompat.NoneIfEmpty(stderr))))})
+	// What did not stop the apply but has to be told.
+	certWarnings, _ := pycompat.AsList(certRes.Value("warnings"))
+	hostWarnings, _ := pycompat.AsList(res.Value("warnings"))
+	warnings := append(append([]any{}, certWarnings...), hostWarnings...)
 	var errOut any = ""
 	if !ok {
 		errOut = pycompat.OrValue(res.Value("error"), "HAProxy confirmable apply failed (see stderr)")
@@ -602,5 +606,5 @@ func configApply(c *Ctx) (*pycompat.Map, int, error) {
 		"safety", pycompat.OrValue(res.Value("safety"), res), "state", state, "pending_confirmation", pending,
 		"transaction_id", pycompat.OrValue(res.Value("transaction_id"), res.Value("id")), "candidate_sha256", res.Value("candidate_sha256"),
 		"confirm_by", pycompat.OrValue(res.Value("confirm_by"), res.Value("deadline")), "remaining_seconds", res.Value("remaining_seconds"),
-		"diff_summary", diff), status, nil
+		"set_aside_version", res.Value("set_aside_version"), "warnings", warnings, "diff_summary", diff), status, nil
 }

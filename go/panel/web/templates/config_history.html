@@ -7,7 +7,7 @@
 
 
 <div class="notice-info rt-notice" >
-  A version is kept every time a configuration change is confirmed. What is compared is the managed model — sites, TCP proxies and variables — not the generated HAProxy file, so the list shows what you changed rather than every line it produced.
+  A version is kept every time a configuration change is confirmed, and also when a change is rolled back: such a version was not in effect and is marked. What is compared is the managed model — sites, TCP proxies and variables — not the generated HAProxy file, so the list shows what you changed rather than every line it produced.
 </div>
 
 <div class="ch-layout">
@@ -49,6 +49,7 @@
       <p id="ch-confirm-text"></p>
       <div class="ap-sim-actions">
         <button class="btn" type="button" id="ch-confirm-yes">Confirm restore</button>
+        <button class="btn" type="button" id="ch-confirm-draft">Only load into the editors</button>
         <button class="btn" type="button" id="ch-confirm-no">Cancel</button>
       </div>
     </div>

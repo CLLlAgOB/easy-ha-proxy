@@ -404,7 +404,9 @@ func (deps *Deps) setAside(sources map[string]string) (string, error) {
 	return "backups/" + filepath.Base(folder), nil
 }
 
-func (deps *Deps) historyRestore(op *Op, id, clientIP string) (*pycompat.Map, error) {
+// historyRestore puts a version back and applies it, or with draft only fills
+// the editors: a version that was rolled back may need a correction first.
+func (deps *Deps) historyRestore(op *Op, id, clientIP string, draft bool) (*pycompat.Map, error) {
 	meta, sources, err := deps.versionSources(id)
 	if err != nil {
 		return nil, err
@@ -443,10 +445,28 @@ func (deps *Deps) historyRestore(op *Op, id, clientIP string) (*pycompat.Map, er
 	if err := deps.writeSources(sources); err != nil {
 		return nil, &RestoreError{"The version could not be written, so nothing was restored: " + pyOSError(err), "restore_write_failed"}
 	}
-	result, err := deps.applyRestored(op, original, clientIP)
-	if err != nil {
-		return nil, err
+	// As with a save, the access rules follow before the sites do.
+	note, problem := deps.SyncLoadedSites(op, original, sources)
+	result := pycompat.NewMap("ok", true, "state", "draft")
+	if !draft {
+		if result, err = deps.applyRestored(op, original, clientIP); err != nil {
+			if now, rerr := deps.currentSources(); rerr == nil && sameSources(now, original) {
+				if _, back := deps.SyncLoadedSites(op, sources, original); back != "" {
+					log.Printf("the access rules did not follow a refused restore: %s", back)
+				}
+			}
+			return nil, err
+		}
 	}
+	notes := []any{}
+	if note != "" {
+		notes = append(notes, note)
+	}
+	if problem != "" {
+		log.Printf("the access rules did not follow a loaded version: %s", problem)
+		notes = append(notes, loadedRulesFailed)
+	}
+	result.Set("notes", notes)
 	result.Set("restored_version", pycompat.OrValue(meta.Value("id"), id))
 	if aside != "" {
 		result.Set("set_aside", aside)
@@ -545,7 +565,8 @@ func (a *App) registerConfigHistoryRoutes() {
 		if id == "" {
 			return c.JSON(400, pycompat.NewMap("ok", false, "error", "version is required"))
 		}
-		result, err := a.Deps.historyRestore(c.op(), id, c.trustedClientIP())
+		draft := pycompat.Get(payload, "draft") == true
+		result, err := a.Deps.historyRestore(c.op(), id, c.trustedClientIP(), draft)
 		if err != nil {
 			c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Result: auditResultFailure, Detail: err.Error()})
 			var re *RestoreError
@@ -557,7 +578,11 @@ func (a *App) registerConfigHistoryRoutes() {
 			}
 			return err
 		}
-		c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Summary: "restore started, awaiting confirmation", Detail: pycompat.StrOrEmpty(result.Value("state"))})
+		summary := "restore started, awaiting confirmation"
+		if draft {
+			summary = "loaded into the editors, not applied"
+		}
+		c.RecordRequest("config.restore", AuditEntry{ObjectType: "config_version", ObjectID: id, Summary: summary, Detail: pycompat.StrOrEmpty(result.Value("state"))})
 		return c.JSON(200, result)
 	})
 }

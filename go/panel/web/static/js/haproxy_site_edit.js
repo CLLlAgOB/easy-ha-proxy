@@ -443,6 +443,10 @@
         }
       });
 
+      // The older spelling of "geo off". The select shows it, so what the
+      // select says now replaces it.
+      site.geo_disable = false;
+
       // Availability alerts: the fields are always rendered, so an empty or
       // Default value explicitly removes the stored override.
       if (document.getElementById("alert_enabled")) {
@@ -796,6 +800,7 @@ delete site.prefer_last_server;
 
 // Geo/ACL (HTTP-only in the current implementation)
 delete site.geo;
+delete site.geo_disable;
 delete site.geo_mode;
 delete site.geo_countries;
       }

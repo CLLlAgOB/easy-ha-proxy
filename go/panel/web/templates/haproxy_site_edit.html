@@ -479,12 +479,13 @@
                         <label class="u-mt-2 form-label" for="sticky" >sticky</label>
                         <select id="sticky" name="sticky" class="form-input">
                             <option value="">{{ _("Default (from site_defaults)") }}</option>
-                            <option value="source" {% if raw_sticky=='source' %}selected{% endif %}>{{ _("Client IP (source)") }}</option>
+                            <option value="source" {% if raw_sticky in ('source', 'ip') %}selected{% endif %}>{{ _("Client IP (source)") }}</option>
                             <option value="cookie" {% if raw_sticky=='cookie' %}selected{% endif %}>{{ _("Cookie (cookie)") }}</option>
                             <option value="none" {% if raw_sticky=='none' %}selected{% endif %}>{{ _("No persistence (none)") }}</option>
                         </select>
                         <div class="table-meta">
                             {{ _("Clients can be pinned to a backend by IP address or by cookie, or they can use any backend.") }}
+                            {{ _("Pinning by IP address replaces the balance algorithm above.") }}
                         </div>
 
                         <label class="u-mt-2 form-label" for="cookie_name" >cookie_name</label>
@@ -948,7 +949,8 @@
                     <div id="block-geo">
                         <h3  class="u-mt-5">{{ _("GeoIP filtering") }}</h3>
 
-                        {% set raw_geo = site.geo if site.geo is defined else None %}
+                        {# geo_disable is the older spelling of the same choice, and it wins #}
+                        {% set raw_geo = false if site.geo_disable else (site.geo if site.geo is defined else None) %}
                         <label class="form-label" for="geo">geo</label>
                         <select id="geo" name="geo" class="form-input">
                             <option value="">{{ _("Default (from site_defaults)") }}</option>

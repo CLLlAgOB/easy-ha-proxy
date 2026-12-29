@@ -1908,6 +1908,9 @@ func (a *GeoIPArgs) update(lockHeld bool) error {
 		}
 	}
 	sameCountries := strings.Join(stateCountries, ",") == strings.Join(countries, ",") && len(stateCountries) == len(countries)
+	// A configuration change takes the installed database: looking for a newer
+	// month is the timer's work, and must not decide whether a site is applied.
+	periodOK := current.Value("source_period") == wanted || a.TransactionID != ""
 	formatOK := false
 	if n, ok := current.Value("release_format_version").(int64); ok && n == geoipReleaseFormat {
 		formatOK = true
@@ -1917,7 +1920,7 @@ func (a *GeoIPArgs) update(lockHeld bool) error {
 		return err == nil && fi.Size() > 0
 	}
 	if !a.ForceDownload && previous != "" && currentDB != "" && isFile(currentDB) && isFile(filepath.Join(previous, geoipAllowedName)) &&
-		formatOK && current.Value("source_period") == wanted && sameCountries && pyTruthy(current.Value("access_filter_enabled")) == filter &&
+		formatOK && periodOK && sameCountries && pyTruthy(current.Value("access_filter_enabled")) == filter &&
 		dbHashOK && allowedHashOK && countryHashOK && (!filter || allowedNonEmpty()) {
 		if _, err := openMMDBFile(currentDB); err != nil {
 			return err
@@ -1938,7 +1941,7 @@ func (a *GeoIPArgs) update(lockHeld bool) error {
 			_ = os.RemoveAll(buildRoot)
 		}
 	}()
-	reuse := !a.ForceDownload && currentDB != "" && isFile(currentDB) && dbHashOK && current.Value("source_period") == wanted
+	reuse := !a.ForceDownload && currentDB != "" && isFile(currentDB) && dbHashOK && periodOK
 	sourceURL := pyStrOrEmpty(current.Value("source_url"))
 	sourcePeriod := pyStrOrEmpty(current.Value("source_period"))
 	if sourcePeriod == "" {

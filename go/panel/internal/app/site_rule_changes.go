@@ -1310,12 +1310,8 @@ func (deps *Deps) SyncSiteLoginAfterSave(op *Op, before, after *pycompat.Map, re
 		return ""
 	}
 	uses := siteUsesRules(before) || siteUsesRules(after)
-	if !uses {
-		// Only of interest when another change is noted for the same site.
-		same := siteKey(before) == siteKey(after) && sameNameSet(siteLoginNames(before), siteLoginNames(after))
-		if (before != nil && same) || (before == nil && !haproxy.FileExists(deps.ruleJournalPath()) && !deps.takesRunningName(after)) {
-			return ""
-		}
+	if !uses && !deps.changesNames(before, after) {
+		return ""
 	}
 	deps.loginRulesMu.Lock()
 	defer deps.loginRulesMu.Unlock()
@@ -1339,6 +1335,109 @@ func (deps *Deps) SyncSiteLoginAfterSave(op *Op, before, after *pycompat.Map, re
 		return ""
 	}
 	return note
+}
+
+// changesNames: a saved site without Authelia is only of interest when another
+// change may be noted for it.
+func (deps *Deps) changesNames(before, after *pycompat.Map) bool {
+	if before == nil {
+		return haproxy.FileExists(deps.ruleJournalPath()) || deps.takesRunningName(after)
+	}
+	return siteKey(before) != siteKey(after) || !sameNameSet(siteLoginNames(before), siteLoginNames(after))
+}
+
+const loginLevelsNotInVersion = "A version does not hold sign-in levels: the sites it changes have the level and groups of the running site. Check them in the site editor."
+
+const loadedRulesFailed = "The Authelia access rules could not follow the version. Check the rules of the sites it changes on the Authelia access rules page."
+
+// SyncLoadedSites does what SyncSiteLoginAfterSave does for every site in which
+// the draft of a loaded version (to) differs from the one before it (from),
+// both as the texts of the managed files. The note is "" when no access rule
+// had anything to follow.
+func (deps *Deps) SyncLoadedSites(op *Op, from, to map[string]string) (note, problem string) {
+	was, order, err := effectiveSites(from)
+	if err != nil {
+		return "", "The sites before the change could not be read: " + err.Error()
+	}
+	is, names, err := effectiveSites(to)
+	if err != nil {
+		return "", "The sites of the version could not be read: " + err.Error()
+	}
+	type pair struct{ before, after *pycompat.Map }
+	var changed []pair
+	for _, name := range names {
+		after, before := is[name], was[name]
+		if before == nil { // it may have another name here
+			for _, other := range order {
+				if is[other] == nil && overlaps(siteLoginNames(was[other]), siteLoginNames(after)) {
+					before = was[other]
+					delete(was, other)
+					order = without(order, []string{other})
+					break
+				}
+			}
+		}
+		uses := siteUsesRules(before) || siteUsesRules(after)
+		same := before != nil && siteUsesRules(before) == siteUsesRules(after) && !deps.changesNames(before, after)
+		if same || (!uses && !deps.changesNames(before, after)) {
+			continue
+		}
+		changed = append(changed, pair{before, after})
+		if uses {
+			note = loginLevelsNotInVersion
+		}
+	}
+	if len(changed) == 0 {
+		return "", ""
+	}
+	deps.loginRulesMu.Lock()
+	defer deps.loginRulesMu.Unlock()
+	noteAll := func(rules []any) {
+		for _, c := range changed {
+			deps.noteSiteChange(rules, c.before, c.after, nil)
+		}
+	}
+	s, err := deps.loadSiteRules()
+	if err != nil {
+		noteAll(nil)
+		if note == "" {
+			return "", ""
+		}
+		return note, "The site's Authelia access rule could not be read: " + err.Error()
+	}
+	rules := s.original
+	for _, c := range changed {
+		if len(siteLoginNames(c.after)) > 0 {
+			rules, _ = s.change(c.before, c.after, nil)
+		}
+	}
+	problem, saved := deps.commitSiteRules(op, s, rules)
+	if !saved {
+		noteAll(s.original)
+	}
+	return note, problem
+}
+
+// effectiveSites are the sites of the managed files with their defaults, by
+// name, and the names in order.
+func effectiveSites(sources map[string]string) (map[string]*pycompat.Map, []string, error) {
+	vars := historyLoad(sources["vars.yml"])
+	out, order := map[string]*pycompat.Map{}, []string{}
+	sites, _ := pycompat.AsList(historyLoad(sources["websites.yml"]).Value("sites"))
+	for _, raw := range sites {
+		site, ok := pycompat.AsMap(raw)
+		if !ok {
+			continue
+		}
+		eff, err := effectiveSite(vars, site)
+		if err != nil {
+			return nil, nil, err
+		}
+		if key := siteKey(eff); out[key] == nil {
+			out[key], order = eff, append(order, key)
+		}
+	}
+	return out, order, nil
 }
 
 const loginRulesNotSettled = "The Authelia access rules of sites that were renamed or no longer use Authelia could not be cleaned up; this will be tried again."

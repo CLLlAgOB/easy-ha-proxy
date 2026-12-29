@@ -49,7 +49,8 @@
   }
 
   function label(version) {
-    return `${formatTime(version.ts)} · ${String(version.generation || "").slice(0, 8)}`;
+    const text = `${formatTime(version.ts)} · ${String(version.generation || "").slice(0, 8)}`;
+    return version.not_applied ? `${text} · ${uiText("not in effect")}` : text;
   }
 
   function fillSelects() {
@@ -104,6 +105,13 @@
       const detail = document.createElement("small");
       detail.textContent = String(version.generation || "").slice(0, 12);
       entry.appendChild(detail);
+
+      if (version.not_applied) {
+        const note = document.createElement("small");
+        note.className = "ch-not-applied";
+        note.textContent = uiText("rolled back, not in effect");
+        entry.appendChild(note);
+      }
 
       entry.addEventListener("click", () => {
         selected = version.id;
@@ -213,7 +221,8 @@
     confirm.hidden = false;
   }
 
-  async function commitRestore() {
+  // draft: only fill the editors, so the version can be corrected first.
+  async function commitRestore(draft) {
     const left = byId("ch-left");
     const confirm = byId("ch-confirm");
     const result = byId("ch-restore-result");
@@ -229,7 +238,7 @@
           "Content-Type": "application/json",
           "X-CSRFToken": csrfToken()
         },
-        body: JSON.stringify({ version: left.value })
+        body: JSON.stringify(draft === true ? { version: left.value, draft: true } : { version: left.value })
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || payload.ok === false) {
@@ -237,9 +246,13 @@
         return;
       }
       if (result) {
-        result.textContent = uiText(
-          "Applied and awaiting confirmation — confirm it on the HAProxy configuration page before the deadline."
+        result.textContent = uiText(draft === true
+          ? "The version is in the editors now and is not applied. Correct it and apply it as usual."
+          : "Applied and awaiting confirmation — confirm it on the HAProxy configuration page before the deadline."
         );
+        (payload.notes || []).forEach((note) => {
+          result.textContent += ` ${uiText(note)}`;
+        });
         if (payload.set_aside) {
           result.textContent += ` ${uiText("The unapplied changes were kept in")} ${payload.set_aside}`;
         }
@@ -282,7 +295,9 @@
       renderVersions();
       fillSelects();
       if (versions.length) {
-        selected = versions[0].id;
+        const wanted = new URLSearchParams(window.location.search).get("version");
+        const known = versions.find((item) => item.id === (selected || wanted));
+        selected = (known || versions[0]).id;
         const left = byId("ch-left");
         if (left) left.value = selected;
         renderVersions();
@@ -306,6 +321,8 @@
     if (start) start.addEventListener("click", () => askRestore());
     const yes = byId("ch-confirm-yes");
     if (yes) yes.addEventListener("click", () => commitRestore());
+    const draft = byId("ch-confirm-draft");
+    if (draft) draft.addEventListener("click", () => commitRestore(true));
     const no = byId("ch-confirm-no");
     if (no) {
       no.addEventListener("click", () => {

@@ -63,15 +63,46 @@
     check: "Checking the site",
   };
 
+  // What the last apply warned about. The page waits for the reader then.
+  let warnings = [];
+
+  // Leaves the page after a successful change: for url, or to show the new
+  // state. After a warning only by the button, with the rest of the page off,
+  // because it still shows the state before the change.
+  function leavePage(ms, url) {
+    const go = () => (url ? window.location.assign(url) : window.location.reload());
+    const result = document.getElementById("simple-progress-result");
+    if (!warnings.length || !result) {
+      window.setTimeout(go, ms);
+    } else {
+      if (!result.textContent.includes(warnings[0])) {
+        result.textContent = [result.textContent].concat(warnings).filter(Boolean).join(" ");
+      }
+      document.querySelectorAll("#main-content button, #main-content input, #main-content select, #main-content textarea").forEach((el) => {
+        el.disabled = true;
+      });
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-primary";
+      button.textContent = t("Continue");
+      button.addEventListener("click", go);
+      result.appendChild(document.createElement("br"));
+      result.appendChild(button);
+      button.focus();
+    }
+    return new Promise(() => {}); // the caller must not switch its button on again
+  }
+
   function createProgress(keys) {
     const box = document.getElementById("simple-progress");
     const list = document.getElementById("simple-steps");
     const result = document.getElementById("simple-progress-result");
     if (!box || !list) {
-      return { set() {}, finish() {} };
+      return { set() {}, warn() {}, finish() {} };
     }
     list.textContent = "";
     const items = {};
+    warnings = [];
     keys.forEach((key) => {
       const li = document.createElement("li");
       li.className = "simple-step-item simple-step-item--pending";
@@ -90,6 +121,12 @@
         if (!li) return;
         li.className = "simple-step-item simple-step-item--" + state;
       },
+      // What did not stop the change but has to be told, with its result.
+      warn(list) {
+        warnings = (Array.isArray(list) ? list : []).map((item) => (
+          item && typeof item === "object" ? t(item.message || "", item.params) : t(String(item || ""))
+        )).filter(Boolean);
+      },
       finish(ok, text) {
         notifyConfigState();
         Object.values(items).forEach((li) => {
@@ -97,7 +134,7 @@
             li.className = "simple-step-item simple-step-item--" + (ok ? "done" : "failed");
           }
         });
-        result.textContent = text || "";
+        result.textContent = [text || ""].concat(ok ? warnings : []).filter(Boolean).join(" ");
         result.className = "simple-progress-result " + (ok ? "success" : "error");
       },
     };
@@ -140,6 +177,12 @@
     } catch (_error) { /* storage is optional */ }
   }
 
+  // A rollback takes the change out of the editors too: say where it went.
+  function keptChange(data) {
+    return data && data.set_aside_version
+      ? " " + t("The changes that were rolled back are kept in the configuration history.") : "";
+  }
+
   function applyFailure(data) {
     if (data && data.cert_details) {
       return t("The certificate could not be issued. Check that the site address points to this gateway, then try again.");
@@ -149,8 +192,8 @@
     }
     const text = (data && (data.error || data.stderr)) || "";
     return text
-      ? t("The configuration could not be put into effect: {error}", { error: t(String(text)).slice(0, 400) })
-      : t("The configuration could not be put into effect.");
+      ? t("The configuration could not be put into effect: {error}", { error: t(String(text)).slice(0, 400) }) + keptChange(data)
+      : t("The configuration could not be put into effect.") + keptChange(data);
   }
 
   async function confirmTransaction(tx, progress) {
@@ -168,7 +211,7 @@
       if (CONFIRMED.includes(state)) break;
       if (ROLLED_BACK.includes(state)) {
         clearPending();
-        throw new Error(t("The new configuration did not pass its checks, and the previous one was put back. Nothing changed for visitors."));
+        throw new Error(t("The new configuration did not pass its checks, and the previous one was put back. Nothing changed for visitors.") + keptChange(data));
       }
       if (state === "rollback_failed" || state === "failed") {
         clearPending();
@@ -204,6 +247,7 @@
       if (!approved) throw new Error(t("Apply cancelled. The active configuration was not changed."));
       ({ data } = await post("/haproxy/config/apply", { allow_external_drift: true, active_cfg_sha256: data.active_cfg_sha256 }));
     }
+    progress.warn(data && data.warnings);
     const tx = data && data.pending_confirmation ? pendingPayload(data) : null;
     if (!tx) {
       if (data && data.ok) {
@@ -213,7 +257,7 @@
       }
       throw new Error(applyFailure(data));
     }
-    storePending(tx);
+    storePending(Object.assign({ warnings: (data && data.warnings) || [] }, tx));
     progress.set("apply", "done");
     notifyConfigState();
     await confirmTransaction(tx, progress);
@@ -253,10 +297,11 @@
       }
       if (!tx) return;
       const progress = createProgress(["confirm"]);
+      progress.warn(tx.warnings);
       try {
-        await confirmTransaction(tx, progress);
+        await confirmTransaction(pendingPayload(tx), progress);
         progress.finish(true, t("The changes are in effect."));
-        window.setTimeout(() => window.location.reload(), 1200);
+        await leavePage(1200);
       } catch (error) {
         progress.finish(false, error.message);
       }
@@ -276,7 +321,7 @@
       setBusy(button, true);
       document.getElementById("simple-apply-banner").hidden = true;
       const ok = await putIntoEffect(["apply", "confirm"]);
-      if (ok) window.location.reload();
+      if (ok) await leavePage(0);
       setBusy(button, false);
     });
     void resumePending();
@@ -620,7 +665,7 @@
       const [ok, text] = siteOutcome(site);
       progress.set("check", ok ? "done" : "failed");
       progress.finish(ok, text);
-      if (ok) window.setTimeout(() => window.location.reload(), 1500);
+      if (ok) await leavePage(1500);
     };
 
     form.addEventListener("submit", async (event) => {
@@ -652,7 +697,7 @@
         setBusy(button, false);
         return;
       }
-      if (await putIntoEffect(["save", paused ? "applyPlain" : "apply", "confirm"])) window.location.reload();
+      if (await putIntoEffect(["save", paused ? "applyPlain" : "apply", "confirm"])) await leavePage(0);
       setBusy(button, false);
     };
     const pause = document.getElementById("ss-pause");
@@ -671,7 +716,7 @@
           setBusy(remove, false);
           return;
         }
-        if (await putIntoEffect(["save", "applyPlain", "confirm"])) window.location.assign(head.dataset.sitesUrl);
+        if (await putIntoEffect(["save", "applyPlain", "confirm"])) await leavePage(0, head.dataset.sitesUrl);
         setBusy(remove, false);
       });
     }
@@ -732,10 +777,7 @@
             return;
           }
         }
-        if (data.ok) {
-          window.location.reload();
-          return;
-        }
+        if (data.ok) await leavePage(0);
         show(profileError, (data.problems || [data.error]).filter(Boolean).map((p) => t(p)).join(" "));
         setBusy(profile, false);
       });
@@ -752,7 +794,7 @@
         setBusy(button, false);
         return;
       }
-      if (!data.vars_changed || await putIntoEffect(["save", "applyPlain", "confirm"])) window.location.reload();
+      if (!data.vars_changed || await putIntoEffect(["save", "applyPlain", "confirm"])) await leavePage(0);
       setBusy(button, false);
     };
     const on = document.getElementById("sg-on");
@@ -880,7 +922,7 @@
         await applyConfiguration(progress, 3);
         const done = t("Done. The access page opens at {url}.", { url: "https://" + created.name });
         progress.finish(true, created.message ? t(created.message) + " " + done : done);
-        window.setTimeout(() => window.location.reload(), 2500);
+        await leavePage(2500);
       } catch (error) {
         progress.finish(false, (error.message || String(error)) + " " + t("The access page is saved; put it into effect again with the button at the top of the page."));
         const banner = document.getElementById("simple-apply-banner");

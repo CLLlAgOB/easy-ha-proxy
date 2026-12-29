@@ -350,6 +350,11 @@ func (d *Daemon) certStatusForDomain(domain string) map[string]any {
 	if hapInfo != nil {
 		result["haproxy_not_after"] = fmtDate(hapInfo.NotAfter)
 		result["haproxy_days_left"] = hapInfo.DaysLeft
+		// A new order would replace the operator's certificate, and would not
+		// put the site off a standby one.
+		result["own_certificate"] = d.isOwnCertificate(stem(hap))
+		result["internal_certificate"] = HeldInternalCertificate(d.Opts, stem(hap))
+		result["standby_certificate"] = d.readPin(stem(hap)) != ""
 	}
 	if leInfo != nil {
 		result["le_not_after"] = fmtDate(leInfo.NotAfter)

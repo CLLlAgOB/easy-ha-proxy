@@ -923,6 +923,12 @@ has to be confirmed before its deadline or it rolls itself back. If any of that
 refuses, the managed files are returned to exactly what they were, so a
 rejected restore leaves nothing behind.
 
+A change that was rolled back is not lost. The files that held it are kept as a
+version marked **rolled back, not in effect**; the last five are kept, apart
+from the 50 above. Sign-in levels are not part of a version: check them for the
+sites it changes. **Only load into the editors** puts a version's files back without
+applying them, so the change can be corrected first.
+
 Nothing writes or deletes history itself: a version exists because a change was
 confirmed.
 

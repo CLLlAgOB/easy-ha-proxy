@@ -329,3 +329,11 @@ test("simple mode passthrough and conflict messages translate into Russian", () 
     "Настройки входа изменились в другой сессии. Обновите страницу и повторите попытку."
   );
 });
+
+test("a message the panel has translated already only gets its parameters", () => {
+  const message = "The certificate of {domain} does not cover {names}. Upload one that does; until then browsers warn visitors of these addresses.";
+  const params = {domain: "shop.example.test", names: "www.shop.example.test"};
+  const text = real(message, params);
+  assert.match(text, /shop\.example\.test нет адресов www\.shop\.example\.test/);
+  assert.equal(real(RUSSIAN[message], params), text);
+});

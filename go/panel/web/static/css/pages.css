@@ -191,6 +191,7 @@
   #ch-list { max-height: min(520px, 65vh); overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
   .ch-version[aria-selected="true"] { border-color: var(--accent-primary); background: var(--accent-soft); }
   .ch-version small { display: block; margin-top: 4px; color: var(--text-secondary); }
+  .ch-version small.ch-not-applied { color: var(--warning); }
   .ch-compare label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
   .ch-compare { min-width: 0; }
   .ch-change { padding: 12px 0; border-bottom: 1px solid var(--border); }

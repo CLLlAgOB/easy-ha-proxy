@@ -92,7 +92,10 @@
     return function translate(value, params) {
       if (value == null) return "";
       const source = String(value);
-      if (!params && translated.has(source)) return source;
+      // The panel translates an answer's "message" itself; only its parameters
+      // are left to fill in then.
+      const done = translated.has(source);
+      if (!params && done) return source;
       if (!params) {
         const cached = translationCache.get(source);
         if (cached !== undefined) return cached;
@@ -104,7 +107,7 @@
             ? messages[normalized]
             : source);
 
-      if (result === source) {
+      if (result === source && !done) {
         for (const item of replacements) {
           // Every pattern contains this exact, case-sensitive literal. Avoid
           // compiling or running a Unicode regex when it cannot possibly match.

@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -210,6 +211,30 @@ func TestAnOldLineageDoesNotMakeAnOwnCertificateLookExpired(t *testing.T) {
 	f.put(f.active(ownName), f.joined("Let's Encrypt", soon(), ownName))
 	if got := f.certStatusForDomain(ownName)["state"]; got != "expired" {
 		t.Fatalf("state of a renewing certificate %v", got)
+	}
+}
+
+// An apply orders a certificate for a name the one in use lacks, but not over
+// the operator's own and not for a site on a standby one.
+func TestTheStatusTellsWhatKindOfCertificateIsInUse(t *testing.T) {
+	f := newPauseFixture(t)
+	kind := func() string {
+		s := f.certStatusForDomain(ownName)
+		return fmt.Sprint(s["own_certificate"], " ", s["internal_certificate"], " ", s["standby_certificate"])
+	}
+	f.put(f.active(ownName), f.joined("Let's Encrypt", soon(), ownName))
+	if got := kind(); got != "false false false" {
+		t.Fatalf("Let's Encrypt: %s", got)
+	}
+	f.upload(f.joined("Example CA", soon(), ownName))
+	if got := kind(); got != "true false false" {
+		t.Fatalf("uploaded: %s", got)
+	}
+	if err := f.writePin(ownName, "spare"); err != nil {
+		t.Fatal(err)
+	}
+	if got := kind(); got != "true false true" {
+		t.Fatalf("standby: %s", got)
 	}
 }
 

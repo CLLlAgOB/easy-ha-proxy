@@ -1,6 +1,7 @@
 package controld
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -292,6 +293,32 @@ func sameList(a, b any) bool {
 	return true
 }
 
+// geoipNotPrepared is the warning of an apply that went on without a GeoIP
+// release for its selection.
+const geoipNotPrepared = "The GeoIP database could not be prepared. Country filtering is off, so the sites are not affected."
+
+var errNoGeoIPDatabase = errors.New("no GeoIP database is installed")
+
+// prepareTransactionGeoIP makes the release for the candidate's selection and
+// returns its fingerprint. Without a database and with the filter off there is
+// nothing to make: the update timer downloads the database by itself, and an
+// apply on a gateway without a way out would only wait for the timeouts.
+func (d *Daemon) prepareTransactionGeoIP(selection map[string]any, transactionID string) (map[string]any, string, error) {
+	if selection["access_filter_enabled"] != true && d.geoipCurrentRelease() == "" {
+		return nil, "", errNoGeoIPDatabase
+	}
+	ok, output := d.runGeoIPCommand([]string{d.Opts.GeoIPUpdateCommand, "--skip-reload", "--config-transaction-id", transactionID})
+	if !ok {
+		detail := output
+		if detail == "" {
+			detail = "updater failed"
+		}
+		return nil, output, rErr("GeoIP candidate preparation failed: %s", detail)
+	}
+	fp, err := d.geoipRuntimeFingerprint(selection)
+	return fp, output, err
+}
+
 func (d *Daemon) geoipRuntimeFingerprint(expected map[string]any) (map[string]any, error) {
 	sel, selRaw, err := d.geoipSelection()
 	if err != nil {
@@ -346,6 +373,17 @@ func (d *Daemon) verifyTransactionGeoIPCandidate(state map[string]any) error {
 	}
 	sel, ok1 := geoip["candidate_selection"].(map[string]any)
 	expected, ok2 := geoip["candidate_fingerprint"].(map[string]any)
+	if ok1 && geoip["candidate_fingerprint"] == nil && sel["access_filter_enabled"] == false {
+		// Applied without a release: only the selection can be compared.
+		_, raw, err := d.geoipSelection()
+		if err != nil {
+			return err
+		}
+		if !compareDigest(pyx.StrOr(geoip["candidate_selection_sha256"]), sha256Hex(raw)) {
+			return rErr("GeoIP runtime changed before confirmation")
+		}
+		return nil
+	}
 	if !ok1 || !ok2 {
 		return rErr("persisted GeoIP candidate data is incomplete")
 	}
@@ -491,6 +529,12 @@ func (d *Daemon) sanitizedStatus(state map[string]any) map[string]any {
 		"failure":           pyx.TruncRunes(pyx.StrOr(state["failure"]), 4000),
 		"rollback_reason":   pyx.TruncRunes(pyx.StrOr(state["rollback_reason"]), 500),
 	}
+	if id, ok := state["set_aside_version"].(string); ok && id != "" {
+		result["set_aside_version"] = id
+	}
+	if gs, ok := state["geoip"].(map[string]any); ok && pyx.Truthy(gs["unprepared"]) {
+		result["warnings"] = []any{geoipNotPrepared}
+	}
 	if rb, ok := state["rollback"].(map[string]any); ok {
 		restored := []any{}
 		for _, n := range anyList(rb["restored_sources"]) {
@@ -538,6 +582,16 @@ func (d *Daemon) rollbackConfigTransactionLocked(state map[string]any, reason st
 				return
 			}
 			decoded[name] = raw
+		}
+		// The files hold the refused change and whatever was saved after it:
+		// they are kept in the history before the old ones come back.
+		if id := d.setAsideConfigSources(decoded, state, reason); id != "" {
+			state["set_aside_version"] = id
+			// Known before the files change: a rollback cut short is repeated,
+			// and then finds nothing or a mix to keep.
+			if err := d.persistConfigTransaction(state); err != nil {
+				log.Printf("Which version holds the rolled back change could not be recorded: %v", err)
+			}
 		}
 		r, err := d.restoreConfigSources(decoded)
 		if err != nil {
@@ -782,23 +836,23 @@ func (d *Daemon) beginConfigTransaction(cfgB64, checksB64, sourcesB64, timeoutTe
 			if err := d.writeGeoIPSelectionRaw(candidateSelRaw); err != nil {
 				return nil, err
 			}
-			ok, output := d.runGeoIPCommand([]string{d.Opts.GeoIPUpdateCommand, "--skip-reload", "--config-transaction-id", transactionID})
-			state["geoip_update_output"] = output
-			if !ok {
-				if output == "" {
-					output = "updater failed"
-				}
-				return nil, rErr("GeoIP candidate preparation failed: %s", output)
-			}
 			gs, ok := state["geoip"].(map[string]any)
 			if !ok {
 				return nil, rErr("GeoIP transaction state is unavailable")
 			}
-			fp, err := d.geoipRuntimeFingerprint(src.geoip)
-			if err != nil {
+			fp, output, err := d.prepareTransactionGeoIP(src.geoip, transactionID)
+			state["geoip_update_output"] = output
+			switch {
+			case err == nil:
+				gs["candidate_fingerprint"] = fp
+			case src.geoip["access_filter_enabled"] == true:
 				return nil, err
+			default:
+				// HAProxy reads no country list while the filter is off, so the
+				// database must not hold back a change to a site.
+				log.Printf("The GeoIP release was not prepared, and country filtering is off: %v", err)
+				gs["unprepared"] = !errors.Is(err, errNoGeoIPDatabase)
 			}
-			gs["candidate_fingerprint"] = fp
 			if err := d.persistConfigTransaction(state); err != nil {
 				return nil, err
 			}

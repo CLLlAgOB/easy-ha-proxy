@@ -5,7 +5,7 @@
   },
   "messages": {
     "Configuration history": "История конфигурации",
-    "A version is kept every time a configuration change is confirmed. What is compared is the managed model — sites, TCP proxies and variables — not the generated HAProxy file, so the list shows what you changed rather than every line it produced.": "Версия сохраняется каждый раз, когда изменение конфигурации подтверждено. Сравнивается управляемая модель — сайты, TCP-прокси и переменные, — а не сгенерированный файл HAProxy: в списке видно, что вы поменяли, а не все строки, которые из этого получились.",
+    "A version is kept every time a configuration change is confirmed, and also when a change is rolled back: such a version was not in effect and is marked. What is compared is the managed model — sites, TCP proxies and variables — not the generated HAProxy file, so the list shows what you changed rather than every line it produced.": "Версия сохраняется каждый раз, когда изменение конфигурации подтверждено, а также когда изменение откатилось: такая версия не действовала, и у неё есть пометка. Сравнивается управляемая модель — сайты, TCP-прокси и переменные, — а не сгенерированный файл HAProxy: в списке видно, что вы поменяли, а не все строки, которые из этого получились.",
     "Versions": "Версии",
     "No versions have been recorded yet": "Пока ни одной версии не сохранено",
     "Compare": "Сравнить",
@@ -24,6 +24,15 @@
     "Saved now, including changes not yet applied": "Сохранено сейчас, вместе с ещё не применёнными изменениями",
     "Changes saved but not yet applied will be replaced too; a copy of them is kept first.": "Сохранённые, но ещё не применённые изменения тоже будут заменены; сначала сохраняется их копия.",
     "The unapplied changes were kept in": "Неприменённые изменения сохранены в",
-    "Nothing has been applied on this gateway yet": "На этом шлюзе ещё ничего не применялось"
+    "Nothing has been applied on this gateway yet": "На этом шлюзе ещё ничего не применялось",
+    "The Authelia access rules could not follow the version. Check the rules of the sites it changes on the Authelia access rules page.": "Правила доступа Authelia не удалось привести в соответствие с версией. Проверьте правила изменённых в ней сайтов на странице правил доступа Authelia.",
+    "A version does not hold sign-in levels: the sites it changes have the level and groups of the running site. Check them in the site editor.": "Уровни входа в версии не хранятся: у изменённых в ней сайтов останутся уровень и группы работающего сайта. Проверьте их в редакторе сайта.",
+    "not in effect": "не действовала",
+    "rolled back, not in effect": "откатилась, не действовала",
+    "Only load into the editors": "Только загрузить в редакторы",
+    "The version is in the editors now and is not applied. Correct it and apply it as usual.": "Версия загружена в редакторы и не применена. Исправьте её и примените как обычно.",
+    "The changes that were rolled back are kept in the configuration history.": "Откатившиеся изменения сохранены в истории конфигурации.",
+    "Open the kept version": "Открыть сохранённую версию",
+    "The GeoIP database could not be prepared. Country filtering is off, so the sites are not affected.": "Не удалось подготовить базу GeoIP. Фильтр по странам выключен, поэтому на сайты это не влияет."
   }
 }

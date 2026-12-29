@@ -198,6 +198,13 @@
               </span>
             </div>
 
+            {% if cert.uncovered %}
+            <div class="site-cert-status site-cert-warning">
+              <span title="Browsers warn visitors of these addresses. The next apply tries to get a certificate for them, unless the site is on an uploaded or a standby certificate.">Not in the certificate:</span>
+              <span data-i18n-skip translate="no">{{ cert.uncovered | join(', ') }}</span>
+            </div>
+            {% endif %}
+
             {% if cert.haproxy_has %}
             <div class="site-cert-meta">
               HAProxy: until {{ cert.haproxy_not_after }}

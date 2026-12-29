@@ -496,6 +496,9 @@ func (d *Daemon) controlPlaneCertificates(domain string) ([][]byte, error) {
 	return certificates, nil
 }
 
+// controlPlaneAddress is HAProxy's own listener; a test has another one.
+var controlPlaneAddress = "127.0.0.1:443"
+
 func (d *Daemon) probeControlPlaneService(check cpCheck) map[string]any {
 	domain, path := pyx.Str(check["domain"]), pyx.Str(check["path"])
 	result := map[string]any{"service": check["service"], "domain": check["domain"], "path": check["path"],
@@ -509,7 +512,7 @@ func (d *Daemon) probeControlPlaneService(check cpCheck) map[string]any {
 	if err != nil {
 		return fail(err.Error())
 	}
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:443", timeout)
+	conn, err := net.DialTimeout("tcp", controlPlaneAddress, timeout)
 	if err != nil {
 		return fail(pyNetErr(err))
 	}
@@ -1192,8 +1195,28 @@ func (d *Daemon) readCurrentConfigSources() (map[string][]byte, error) {
 // configuration history
 // ---------------------------------------------------------------------------
 
-func (d *Daemon) configHistoryEntries() []string {
-	dir := d.Opts.ConfigHistoryDir
+// setAsideKeep is how many not applied versions stay.
+const setAsideKeep = 5
+
+// setAsideDir holds the versions a rollback took out of the editors. A
+// directory of its own keeps them out of the count, the order and the parents
+// of the versions that were in effect.
+func (d *Daemon) setAsideDir() string { return filepath.Join(d.Opts.ConfigHistoryDir, "not-applied") }
+
+func (d *Daemon) configHistoryEntries() []string { return historyEntriesIn(d.Opts.ConfigHistoryDir) }
+
+// configVersionPath is the directory of a version, applied or set aside; "" for
+// an unknown one.
+func (d *Daemon) configVersionPath(id string) string {
+	for _, dir := range []string{d.Opts.ConfigHistoryDir, d.setAsideDir()} {
+		if id != "" && slices.Contains(historyEntriesIn(dir), id) {
+			return filepath.Join(dir, id)
+		}
+	}
+	return ""
+}
+
+func historyEntriesIn(dir string) []string {
 	if !isDir(dir) {
 		return nil
 	}
@@ -1210,6 +1233,77 @@ func (d *Daemon) configHistoryEntries() []string {
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
 	return names
+}
+
+func sourcesGeneration(sources map[string][]byte) string {
+	h := []byte{}
+	for _, name := range sortedKeys(sources) {
+		h = append(h, []byte(name)...)
+		h = append(h, 0)
+		h = append(h, sources[name]...)
+	}
+	return sha256Hex(h)
+}
+
+// setAsideConfigSources keeps the current files as a not applied version before
+// a rollback replaces them with previous, and returns its id. "" means there
+// was nothing to keep, or it could not be kept: that never stops a rollback.
+func (d *Daemon) setAsideConfigSources(previous map[string][]byte, state map[string]any, reason string) string {
+	current, err := d.readCurrentConfigSources()
+	if err != nil {
+		log.Printf("The configuration files could not be read before the rollback, no copy was kept: %s", pyReprErr(err))
+		return ""
+	}
+	for _, name := range sortedKeys(current) {
+		if _, ok := previous[name]; !ok {
+			delete(current, name) // the rollback leaves this file alone
+		}
+	}
+	generation := sourcesGeneration(current)
+	if len(current) == 0 || generation == sourcesGeneration(previous) {
+		return ""
+	}
+	if id := pyx.StrOr(state["set_aside_version"]); id != "" && d.partOfVersion(id, current, previous) {
+		return id // an earlier try restored only some of the files
+	}
+	for _, dir := range []string{d.setAsideDir(), d.Opts.ConfigHistoryDir} {
+		for _, id := range historyEntriesIn(dir) {
+			// The id carries the first digits of the generation.
+			if strings.HasSuffix(id, "."+generation[:12]) {
+				return id
+			}
+		}
+	}
+	id, err := d.writeConfigVersion(d.setAsideDir(), current, generation, "", state, map[string]any{"not_applied": true, "reason": reason})
+	if err != nil {
+		log.Printf("Could not keep a copy of the configuration before the rollback: %s", pyReprErr(err))
+		return ""
+	}
+	trimHistory(d.setAsideDir(), setAsideKeep)
+	return id
+}
+
+// partOfVersion tells whether every current file is either the one of the kept
+// version or the restored one.
+func (d *Daemon) partOfVersion(id string, current, previous map[string][]byte) bool {
+	version, err := d.getConfigVersion(id)
+	if err != nil {
+		return false
+	}
+	kept, _ := version["sources"].(map[string]any)
+	for name, raw := range current {
+		if kept[name] != b64(raw) && !bytes.Equal(raw, previous[name]) {
+			return false
+		}
+	}
+	return true
+}
+
+func trimHistory(dir string, keep int) {
+	entries := historyEntriesIn(dir)
+	for i := max(keep, 1); i < len(entries); i++ {
+		_ = os.RemoveAll(filepath.Join(dir, entries[i]))
+	}
 }
 
 func (d *Daemon) recordConfigVersion(state map[string]any) string {
@@ -1229,13 +1323,7 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 	if len(sources) == 0 {
 		return "", nil
 	}
-	h := []byte{}
-	for _, name := range sortedKeys(sources) {
-		h = append(h, []byte(name)...)
-		h = append(h, 0)
-		h = append(h, sources[name]...)
-	}
-	generation := sha256Hex(h)
+	generation := sourcesGeneration(sources)
 	dir := d.Opts.ConfigHistoryDir
 	existing := d.configHistoryEntries()
 	if len(existing) > 0 {
@@ -1249,6 +1337,20 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 			}
 		}
 	}
+	parent := ""
+	if len(existing) > 0 {
+		parent = existing[0]
+	}
+	versionID, err := d.writeConfigVersion(dir, sources, generation, parent, state, nil)
+	if err != nil {
+		return "", err
+	}
+	trimHistory(dir, d.Opts.ConfigHistoryKeep)
+	return versionID, nil
+}
+
+// writeConfigVersion stores sources as a version under dir.
+func (d *Daemon) writeConfigVersion(dir string, sources map[string][]byte, generation, parent string, state, extra map[string]any) (string, error) {
 	now := time.Now()
 	versionID := compactStamp(now) + "." + generation[:12]
 	target := filepath.Join(dir, versionID)
@@ -1272,16 +1374,15 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 			return fail(err)
 		}
 	}
-	parent := ""
-	if len(existing) > 0 {
-		parent = existing[0]
-	}
 	if state == nil {
 		state = map[string]any{}
 	}
 	meta := map[string]any{"id": versionID, "ts": now.Unix(), "generation": generation, "parent": parent,
 		"files": stringsToAny(sortedKeys(sources)), "transaction_id": firstNonEmptyStr(pyx.StrOr(state["transaction_id"]), pyx.StrOr(state["id"])),
 		"cfg_sha256": pyx.StrOr(state["candidate_sha256"])}
+	for k, v := range extra {
+		meta[k] = v
+	}
 	metaRaw, _ := pyx.Encode(meta)
 	metaPath := filepath.Join(staging, configHistoryMeta)
 	if err := os.WriteFile(metaPath, pyHumanJSON(metaRaw), 0o640); err != nil {
@@ -1292,14 +1393,6 @@ func (d *Daemon) recordConfigVersionInner(state map[string]any) (string, error) 
 	}
 	if err := os.Rename(staging, target); err != nil {
 		return fail(err)
-	}
-	keep := d.Opts.ConfigHistoryKeep
-	if keep < 1 {
-		keep = 1
-	}
-	entries := d.configHistoryEntries()
-	for i := keep; i < len(entries); i++ {
-		_ = os.RemoveAll(filepath.Join(dir, entries[i]))
 	}
 	log.Printf("Recorded configuration version %s", versionID)
 	return versionID, nil
@@ -1363,8 +1456,11 @@ func (d *Daemon) listConfigVersions(limit int) []any {
 	if len(entries) > limit {
 		entries = entries[:limit]
 	}
+	// The few not applied ones come on top: they must not hide applied ones.
+	entries = append(entries, historyEntriesIn(d.setAsideDir())...)
+	sort.Sort(sort.Reverse(sort.StringSlice(entries)))
 	for _, name := range entries {
-		p := filepath.Join(d.Opts.ConfigHistoryDir, name)
+		p := d.configVersionPath(name)
 		raw, err := os.ReadFile(filepath.Join(p, configHistoryMeta))
 		if err != nil || utf8Check(raw) != nil {
 			continue
@@ -1392,17 +1488,10 @@ func (d *Daemon) listConfigVersions(limit int) []any {
 }
 
 func (d *Daemon) getConfigVersion(versionID string) (map[string]any, error) {
-	name := pyStrip(versionID)
-	found := false
-	for _, e := range d.configHistoryEntries() {
-		if e == name {
-			found = true
-		}
-	}
-	if name == "" || !found {
+	p := d.configVersionPath(pyStrip(versionID))
+	if p == "" {
 		return nil, vErr("unknown configuration version")
 	}
-	p := filepath.Join(d.Opts.ConfigHistoryDir, name)
 	raw, err := os.ReadFile(filepath.Join(p, configHistoryMeta))
 	if err != nil {
 		return nil, err
