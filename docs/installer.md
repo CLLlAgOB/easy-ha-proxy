@@ -577,9 +577,8 @@ Container images, system packages, and the host agent are not copied; the
 installer reproduces them for the new server architecture.
 
 `/etc/iptables/rules.v4` and `rules.v6` are runtime snapshots rather than
-portable configuration on a Docker host. When found in an old backup, restore
-renames them to `*.restored-disabled.*` and does not apply them through
-`iptables-persistent`.
+portable configuration on a Docker host. A backup does not contain them, and
+restore leaves the server's own files as they are.
 
 ### Restore to a clean server
 
@@ -593,6 +592,10 @@ bash ./install.sh restore-full \
   proxy-new \
   fresh
 ```
+
+Run it from the branch the backed-up gateway follows, `main` or `alpha`. If the
+programs of that branch are not published for this source, the restore stops
+before it changes the server.
 
 ### Restore over an existing server
 
@@ -621,8 +624,7 @@ Restore:
 5. Restores data, preserves archived source as
    `/opt/easy-ha-proxy/source.from-backup.<date>.<pid>`, activates current
    recovery source from the controller, installs dependencies, and applies
-   configuration with the host agent. Restored iptables runtime snapshots are
-   disabled before the playbook starts.
+   configuration with the host agent.
 6. Over an installed gateway, keeps that gateway's own values for keys that
    name software sources, paths, sockets and accounts, and lists them.
 7. Does not reissue certificates automatically; restored certificates and

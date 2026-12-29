@@ -153,8 +153,14 @@ func (p *Packages) Check(sys *System) (Change, error) {
 	return Change{Needed: true, Summary: "install " + strings.Join(p.missing, " ")}, nil
 }
 
+// keepConffiles answers dpkg's question about a configuration file that is
+// there before its package, as after a restore on an empty server: the file
+// stays. Nobody is there to answer it, and the installation would fail.
+var keepConffiles = []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
+
 func (p *Packages) Apply(sys *System, _ Change) error {
-	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q"}, p.missing...)
+	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q"}, keepConffiles...)
+	args = append(args, p.missing...)
 	out, code, err := sys.Exec("env", args...)
 	if err != nil {
 		return err

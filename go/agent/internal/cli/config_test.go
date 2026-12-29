@@ -145,6 +145,7 @@ func TestApplyRestoredKeepsTheRestoredSites(t *testing.T) {
 	_ = os.MkdirAll(runtime, 0o700)
 	configDirOverride = managed
 	runtimeHAProxyConfigDir = runtime
+	maintenanceLockPath = filepath.Join(root, "op.lock")
 	requireRootFn = func() error { return nil }
 	for _, scope := range []string{"config", "full"} {
 		_ = WriteText(filepath.Join(managed, "metadata.yml"), "configuration_pending: false\n", 0o600)

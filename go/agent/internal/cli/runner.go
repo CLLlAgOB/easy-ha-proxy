@@ -1184,10 +1184,20 @@ func AgentKnows(agent, command string) bool {
 	return strings.Contains(res.Stderr, "easy-ha-proxy-agent "+command)
 }
 
-// FullBackupCommand returns the argv prefix for "full-backup".
+// ownProgram is the file this command runs from.
+var ownProgram = os.Executable
+
+// FullBackupCommand returns the argv prefix for "full-backup". A server
+// without an agent restores with the one running this command: it was staged
+// for this source, while the channel to fetch another from is in the
+// configuration still inside the archive.
 func FullBackupCommand(out io.Writer) ([]string, error) {
 	agent := agentBinary
-	if !AgentKnows(agentBinary, "full-backup") {
+	if _, err := os.Lstat(agentBinary); os.IsNotExist(err) {
+		if agent, err = ownProgram(); err != nil {
+			return nil, err
+		}
+	} else if !AgentKnows(agentBinary, "full-backup") {
 		var err error
 		agent, err = FetchRunner(out, ConfigDir())
 		if err != nil {
@@ -1289,6 +1299,10 @@ type ApplyRestoredArgs struct {
 // CommandApplyRestored reconciles a host after a backup restore.
 func CommandApplyRestored(ctx *Context, args ApplyRestoredArgs) error {
 	if err := RequireRoot(); err != nil {
+		return err
+	}
+	// A restore that runs this already holds it.
+	if err := HoldMaintenanceLock(""); err != nil {
 		return err
 	}
 	directory := ConfigDir()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
@@ -125,7 +126,12 @@ func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 	for _, test := range []struct {
 		name, vars, activeSuffix, newSuffix           string
 		siteDraft, corruptedSnapshot, untrusted, want bool
+		interrupted                                   bool // an earlier run installed what this one renders and stopped
 	}{
+		{name: "interrupted update", vars: newVars, interrupted: true, want: true},
+		{name: "interrupted template update", vars: oldVars, newSuffix: "    timeout client 1m\n", interrupted: true, want: true},
+		{name: "interrupted update edited since", vars: newVars, interrupted: true, activeSuffix: "# external\n"},
+		{name: "site draft over an interrupted update", vars: newVars, interrupted: true, siteDraft: true},
 		{name: "image replacement", vars: newVars, want: true},
 		{name: "unchanged configuration", vars: oldVars},
 		{name: "unrelated active edit", vars: newVars, activeSuffix: "# external\n"},
@@ -175,7 +181,13 @@ func TestUpdateAdvancesOnlyTheTrustedAppliedConfig(t *testing.T) {
 				sources[1] = []byte("sites: [{name: draft}]\n")
 			}
 			cfg := &engine.File{Path: path, Content: append(render(sources), test.newSuffix...)}
-			if got := trustedHAProxyUpdate(sys, dir, cfg, sources); got != test.want {
+			var resumed []string
+			if test.interrupted {
+				// A later attempt vouched for one it did not install.
+				resumed = []string{fmt.Sprintf("%x", sha256.Sum256(cfg.Content)), strings.Repeat("0", 64)}
+				write(path, append(append([]byte(nil), cfg.Content...), test.activeSuffix...))
+			}
+			if got := trustedHAProxyUpdate(sys, dir, cfg, sources, resumed); got != test.want {
 				t.Fatalf("record new snapshot = %t, want %t", got, test.want)
 			}
 		})

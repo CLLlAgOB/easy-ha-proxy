@@ -70,7 +70,6 @@ func TestACraftedArchiveCannotChooseWhatRootRuns(t *testing.T) {
 	})
 	target := filepath.Join(root, "extracted")
 	swap(t, &extractPayload, func(payload string, members []string) error { return extractPayloadAt(target, payload, members) })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	o := restoreArgs(archive)
 	o.replaceManaged = true
 	output := captureStdout(t, func() {
@@ -144,7 +143,6 @@ func TestAFreshRestoreTakesTheArchivedSettingsWhole(t *testing.T) {
 	quietQuiesce(t)
 	swap(t, &createPreRestoreBackup, func([]string) (string, error) { return "", nil })
 	swap(t, &managedStatePaths, func(bool) []string { return nil })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	var members []string
 	swap(t, &extractPayload, func(_ string, m []string) error { members = m; return nil })
 	o := restoreArgs(archive)

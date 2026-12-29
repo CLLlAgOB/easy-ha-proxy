@@ -37,9 +37,31 @@ func geoip(b *Builder) []engine.Step {
 	var countries []string
 	var selectionOn bool
 	update := &engine.Command{Argv: []string{"systemctl", "start", "easy-ha-proxy-geoip-update.service"}, Changes: true, IgnoreErrors: true}
+	// A restore puts the archive's lists next to the host's haproxy.cfg until
+	// the configuration stage renders the new one, checks it and reloads. The
+	// updater must not judge the release by that mix.
+	var updateNotify []string
+	restored := b.Bool("{{ haproxy_apply_restored_config | default(false) | bool }}")
+	if restored {
+		update.Argv = []string{"/usr/local/bin/update-geoip.sh", "--skip-reload"}
+		update.MergeStderr = true
+		updateNotify = []string{validateHaproxy, applyHaproxy}
+	}
+	updateNeeded := func(onlyRestored bool) func(*engine.Run) bool {
+		return func(r *engine.Run) bool {
+			return dbOn && (restored || !onlyRestored) && (!b.Exists("/etc/haproxy/geoip/current", false) ||
+				r.ChangedAny("geoip_selection_sync", "geoip_update_service", "geoip_update_timer", "geoip_update_command"))
+		}
+	}
 	updateFailed := func(*engine.Run) bool { return update.Code != 0 }
 	journal := &engine.Command{Argv: []string{"journalctl", "-u", "easy-ha-proxy-geoip-update.service", "-n", "50", "--no-pager"},
 		Probe: true, IgnoreErrors: true}
+	details := func() string {
+		if restored {
+			return strings.TrimSpace(update.Output)
+		}
+		return strings.TrimSpace(journal.Output)
+	}
 
 	return []engine.Step{
 		{Name: "Install local GeoIP database dependencies", When: db, Tags: restoreNetwork,
@@ -128,13 +150,13 @@ func geoip(b *Builder) []engine.Step {
 			Resource: &engine.CronAbsent{Name: "Update HAProxy GeoIP lists", User: "root"}},
 		{Name: "Reload systemd after GeoIP unit changes", When: Changed("geoip_update_service", "geoip_update_timer"),
 			Resource: engine.DaemonReload{}},
+		{Name: "Stop a running GeoIP update before the restore's own", Tags: restoreNetwork, When: updateNeeded(true),
+			// The updater refuses to run twice; the timer is started again below.
+			Resource: &engine.Command{Argv: []string{"systemctl", "stop", "easy-ha-proxy-geoip-update.timer", "easy-ha-proxy-geoip-update.service"}}},
 		{Name: "Build the current local GeoIP release through its systemd unit", Tags: restoreNetwork,
-			When: func(r *engine.Run) bool {
-				return dbOn && (!b.Exists("/etc/haproxy/geoip/current", false) ||
-					r.ChangedAny("geoip_selection_sync", "geoip_update_service", "geoip_update_timer", "geoip_update_command"))
-			}, Resource: update},
+			When: updateNeeded(false), Notify: updateNotify, Resource: update},
 		{Name: "Read the GeoIP updater journal after an initial failure",
-			When: func(r *engine.Run) bool { return dbOn && updateFailed(r) }, Resource: journal},
+			When: func(r *engine.Run) bool { return dbOn && !restored && updateFailed(r) }, Resource: journal},
 		{Name: "Enable or disable the local GeoIP update timer", Tags: restoreNetwork,
 			Resource: Unit("easy-ha-proxy-geoip-update.timer", engine.Bool(dbOn), map[bool]string{true: "started", false: "stopped"}[dbOn])},
 		{Name: "Report a deferred UI-only GeoIP database update",
@@ -143,7 +165,7 @@ func geoip(b *Builder) []engine.Step {
 				return &engine.Func{Desc: "report", CheckFn: func(*engine.System) (engine.Change, error) {
 					return engine.Change{Summary: "The local GeoIP database could not be downloaded. HAProxy country filtering is " +
 						"disabled, so installation continues and the UI will show unknown countries until the timer succeeds: " +
-						strings.TrimSpace(journal.Output)}, nil
+						details()}, nil
 				}}, nil
 			}},
 		{Name: "Stop when an enabled GeoIP access filter has no valid local database",
@@ -151,7 +173,7 @@ func geoip(b *Builder) []engine.Step {
 			Build: func(*engine.Run) (engine.Resource, error) {
 				return nil, fmt.Errorf("The local GeoIP release could not be prepared, so enabling the HAProxy country filter "+
 					"would be unsafe. The previous release was preserved and the update timer remains enabled. Details: %s",
-					strings.TrimSpace(journal.Output))
+					details())
 			}},
 	}
 }

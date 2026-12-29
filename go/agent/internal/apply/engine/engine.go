@@ -82,7 +82,11 @@ type Run struct {
 	SkipTags map[string]bool
 	// OnStep, when set, is told each step before it runs (a progress bar).
 	OnStep func(stage, step string)
+	// Pending, when set, keeps the notified handlers for the next run in case
+	// this one stops before it has run them.
+	Pending *Pending
 
+	notifyErr error
 	changed   map[string]bool
 	registers map[string]bool // every register this run reached, changed or not
 	notified  []string        // handlers notified, in order, each once
@@ -130,6 +134,19 @@ func (r *Run) notify(names []string) {
 			r.notified = append(r.notified, name)
 		}
 	}
+	if r.Pending != nil && r.Mode == Apply {
+		if err := r.Pending.add(names); err != nil && r.notifyErr == nil {
+			r.notifyErr = fmt.Errorf("remember the handlers to run: %w", err)
+		}
+	}
+}
+
+// HandlerDone forgets a handler that has run.
+func (r *Run) HandlerDone(name string) error {
+	if r.Pending == nil || r.Mode != Apply {
+		return nil
+	}
+	return r.Pending.done(name)
 }
 
 // Registers is every register the run's steps reached, with whether it
@@ -185,6 +202,9 @@ func (r *Run) do(step Step, res *Result) error {
 		}
 		resource = built
 	}
+	if r.notifyErr != nil {
+		return r.notifyErr
+	}
 	if resource == nil {
 		res.Status = "ok"
 		return nil
@@ -216,7 +236,11 @@ func (r *Run) do(step Step, res *Result) error {
 		r.changed[step.Register] = true
 		r.registers[step.Register] = true
 	}
+	// Before the change: a run killed right after it still leaves the note.
 	r.notify(step.Notify)
+	if r.notifyErr != nil {
+		return r.notifyErr
+	}
 	if r.Mode == Plan {
 		res.Status = "would_change"
 		return nil

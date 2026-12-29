@@ -180,7 +180,6 @@ var (
 
 	authorizedKeysGlob = "/home/*/.ssh/authorized_keys"
 	rootAuthorizedKeys = "/root/.ssh/authorized_keys"
-	iptablesDir        = "/etc/iptables"
 	managedSource      = "/opt/easy-ha-proxy/source"
 	apparentRoot       = "/"
 )

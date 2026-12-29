@@ -2,11 +2,14 @@ package stages
 
 import (
 	"fmt"
+	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"easy-ha-proxy/panel/shared/jinja"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/appliedstate"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 )
 
@@ -38,12 +41,68 @@ func FlushHandlers(ctx Context, run *engine.Run) error {
 	return flushHandlers(run, "", func(h Part) error { return runPart(ctx, h, "", run) })
 }
 
+// PendingHandlersPath is where a run keeps the handlers it has yet to run: a
+// private directory of the agent that no backup carries.
+const PendingHandlersPath = appliedstate.Directory + "/pending-handlers.json"
+
+const pendingHandlersKey = "pending handlers"
+
+// OpenPendingHandlers makes the run remember its notified handlers and reads
+// what an interrupted run left. A note nobody can read counts as HAProxy's.
+func OpenPendingHandlers(ctx Context, run *engine.Run) {
+	pending, err := engine.OpenPending(ctx.Sys.Path(PendingHandlersPath))
+	run.Pending = pending
+	ctx.Shared[pendingHandlersKey] = pending
+	if err != nil {
+		pending.Assume(validateHaproxy, applyHaproxy)
+	}
+}
+
+// FinishHandlers runs what a play's stages notified and what an interrupted
+// run left. It comes before the next play: the status check there must see
+// HAProxy with its new configuration.
+func FinishHandlers(ctx Context, run *engine.Run) error {
+	resumeHandlers(ctx, run)
+	return FlushHandlers(ctx, run)
+}
+
+// resumeHandlers notifies the handlers an interrupted run left. Call it right
+// before a flush that follows the stages: an earlier flush would check a
+// configuration this run has not repaired yet, and stop.
+func resumeHandlers(ctx Context, run *engine.Run) {
+	if run.Pending == nil {
+		return
+	}
+	left := map[string]bool{}
+	for _, name := range run.Pending.Handlers() {
+		left[name] = true
+	}
+	if left[buildPEMs] || left[applyHaproxy] || left[validateHaproxy] {
+		// The PEM handler reloads HAProxy only in a run that has the
+		// certificate stage, and no reload goes without the check.
+		if _, err := os.Stat(ctx.Sys.Path("/usr/sbin/haproxy")); err == nil {
+			left[validateHaproxy], left[applyHaproxy] = true, true
+		} else {
+			delete(left, validateHaproxy)
+			delete(left, applyHaproxy)
+		}
+	}
+	for _, h := range handlerOrder {
+		// Recording the applied state needs what the configuration stage
+		// verified in this very run; that stage notifies it again.
+		if left[h.File] && h.File != recordAppliedHAProxy {
+			run.Notify(h.File)
+		}
+	}
+}
+
 // FlushHandlersBeforeAuthelia applies HAProxy before Authelia is reconciled.
 // When the managed configuration replaces the panel's runtime copy, that copy
 // is only written later in the play (haproxy-admin's config), so recording the
 // applied sources stays notified for the next flush: now it would compare the
 // new sources with the old copy and stop the restore.
 func FlushHandlersBeforeAuthelia(ctx Context, run *engine.Run) error {
+	resumeHandlers(ctx, run)
 	hold := ""
 	if applied, _ := ctx.Shared[recordAppliedHAProxy].(*appliedHAProxyState); applied != nil && applied.syncPending {
 		hold = recordAppliedHAProxy
@@ -75,6 +134,9 @@ func flushHandlers(run *engine.Run, hold string, runHandler func(Part) error) er
 				continue
 			}
 			if err := runHandler(h); err != nil {
+				return err
+			}
+			if err := run.HandlerDone(h.File); err != nil {
 				return err
 			}
 			// A handler's own notifications for later handlers run in this pass.
@@ -200,17 +262,41 @@ func handlerValidateHaproxy(b *Builder) []engine.Step {
 	}
 }
 
+// staleProxySecret says whether the running HAProxy started with another proxy
+// secret than its environment file holds now. A reload keeps the environment
+// of the start, so the panel would refuse every request. The file may well be
+// unchanged in this run: a rollback or an interrupted run put it there.
+func staleProxySecret(sys *engine.System, secret string) bool {
+	out, code, err := sys.Exec("systemctl", "show", "haproxy", "--property=MainPID", "--value")
+	pid, convErr := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || code != 0 || convErr != nil || pid <= 0 {
+		return false
+	}
+	environ, err := os.ReadFile(sys.Path(fmt.Sprintf("/proc/%d/environ", pid)))
+	if err != nil || len(environ) == 0 {
+		return false
+	}
+	for _, entry := range strings.Split(string(environ), "\x00") {
+		if value, ok := strings.CutPrefix(entry, "HAPROXY_ADMIN_PROXY_SECRET="); ok {
+			return value != secret
+		}
+	}
+	return true
+}
+
 // handlerApplyHaproxy is "apply haproxy": when the check passed (or did not
-// run), a restart if the private environment or its drop-in changed, else a
-// reload; a failed reload becomes a restart, a failed restart fails.
+// run), a restart if the private environment or its drop-in changed or the
+// running process has another secret, else a reload; a failed reload becomes a
+// restart, a failed restart fails.
 func handlerApplyHaproxy(b *Builder) []engine.Step {
+	secret := b.S("{{ haproxy_admin_proxy_secret }}")
 	test := shared(b)
 	reloadFailed := false
 	return []engine.Step{
 		{Name: "apply validated HAProxy configuration", When: func(*engine.Run) bool { return test.code == 0 },
 			Build: func(r *engine.Run) (engine.Resource, error) {
 				state := "reloaded"
-				if r.ChangedAny("haproxy_runtime_environment", "haproxy_secret_dropin") {
+				if r.ChangedAny("haproxy_runtime_environment", "haproxy_secret_dropin") || staleProxySecret(b.Sys, secret) {
 					state = "restarted"
 				}
 				return &engine.Rescued{Inner: Unit("haproxy", nil, state), Failed: &reloadFailed, Note: "reload failed; restarting"}, nil

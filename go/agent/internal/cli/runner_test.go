@@ -296,6 +296,17 @@ func TestFullBackupSelectionAndRestoreCommand(t *testing.T) {
 		t.Fatalf("expected fetched staged agent, got %v (fetch=%d, err=%v)", cmd, fetchCalls, err)
 	}
 
+	// An empty server has no agent, and its channel is still in the archive.
+	agentBinary = filepath.Join(root, "absent")
+	own := ownProgram
+	t.Cleanup(func() { ownProgram = own })
+	ownProgram = func() (string, error) { return "/staged/running-agent", nil }
+	cmd, err = FullBackupCommand(&bytes.Buffer{})
+	if err != nil || cmd[0] != "/staged/running-agent" || fetchCalls != 1 {
+		t.Fatalf("empty server: got %v (fetch=%d, err=%v)", cmd, fetchCalls, err)
+	}
+	agentBinary = agent
+
 	// restore-full forwards exact flags.
 	requireRootFn = func() error { return nil }
 	maintenanceLockPath = filepath.Join(root, "op.lock")

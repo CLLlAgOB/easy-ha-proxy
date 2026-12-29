@@ -165,7 +165,9 @@ func (a *AptInstall) Apply(sys *System, _ Change) error {
 			return err
 		}
 	}
-	args := append(env, "apt-get", "install", "-y", "-q", "-o", "DPkg::Lock::Timeout=60",
+	args := append(env, "apt-get", "install", "-y", "-q")
+	args = append(args, keepConffiles...)
+	args = append(args, "-o", "DPkg::Lock::Timeout=60",
 		"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
 	args = append(args, a.missing...)
 	out, code, err := sys.Exec("env", args...)

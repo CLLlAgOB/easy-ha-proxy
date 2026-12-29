@@ -213,8 +213,14 @@ func TestMutatingCommandsRefuseWhenLockHeldAndDisplayChannelsDoesNot(t *testing.
 		t.Fatalf("unexpected set-channels output: %s", out.String())
 	}
 
-	// apply-restored runs under backupd's existing lock without reacquiring.
+	// Started by hand, apply-restored must not run beside another operation.
 	_ = WriteText(filepath.Join(cfgDir, "secrets.yml"), "haproxy_admin_proxy_secret: present\n", 0o600)
+	if rc := RunCLI([]string{"apply-restored"}, strings.NewReader(""), &out, &errOut); rc != 2 || playbookCalled {
+		t.Fatalf("apply-restored under a held lock: rc=%d (%s)", rc, errOut.String())
+	}
+
+	// Started by a restore that holds the lock, it runs without reacquiring.
+	t.Setenv(MaintenanceLockHeldEnv, "backupd")
 	for _, scope := range []string{"full", "config"} {
 		out.Reset()
 		errOut.Reset()

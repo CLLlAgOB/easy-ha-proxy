@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
@@ -34,13 +35,20 @@ type appliedHAProxyState struct {
 // Only advance a verified snapshot for an installer-rendered update when the
 // sources still match what the operator applied, allowing image bookkeeping.
 // The caller publishes this snapshot after validating and reloading HAProxy.
-func trustedHAProxyUpdate(sys *engine.System, backupDir string, cfg *engine.File, sources [][]byte) bool {
+// resumed are the configurations interrupted runs verified the same way and
+// may have installed without publishing the snapshot.
+func trustedHAProxyUpdate(sys *engine.System, backupDir string, cfg *engine.File, sources [][]byte, resumed []string) bool {
 	state, err := appliedstate.Load(sys.Path(appliedstate.Directory))
 	if err != nil {
 		return false
 	}
 	active, err := hostfile.ReadRegular(sys.Path(cfg.Path), haProxyStateMaxBytes)
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(active)) != state.ConfigSHA {
+	if err != nil {
+		return false
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(active))
+	unpublished := sum != state.ConfigSHA
+	if unpublished && !slices.Contains(resumed, sum) {
 		return false
 	}
 	var previous [][]byte
@@ -64,7 +72,7 @@ func trustedHAProxyUpdate(sys *engine.System, backupDir string, cfg *engine.File
 	if !jinja.Equal(oldVars, newVars) {
 		return false
 	}
-	return !bytes.Equal(active, cfg.Content)
+	return unpublished || !bytes.Equal(active, cfg.Content)
 }
 
 func appliedRuntimeSources(sys *engine.System, configDir string, applied *appliedHAProxyState) (map[string][]byte, configsnapshot.Spec, error) {

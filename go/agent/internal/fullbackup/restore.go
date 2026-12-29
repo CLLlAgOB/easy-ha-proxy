@@ -1,6 +1,7 @@
 package fullbackup
 
 import (
+	"archive/tar"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/cli"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
@@ -145,34 +147,6 @@ func sortedKeyFiles(saved map[string]keyFile) []string {
 		set[p] = true
 	}
 	return sortedKeys(set)
-}
-
-// disableRestoredRuntimeFirewallState keeps but disables the restored
-// iptables-persistent snapshots: on Docker hosts they hold the source
-// machine's DOCKER chains, bridges and subnets, and restored on a new host
-// they can wipe its NAT chains.
-var disableRestoredRuntimeFirewallState = func() ([]string, error) {
-	var disabled []string
-	if !lexists(iptablesDir) {
-		return nil, nil
-	}
-	timestamp := utcStamp()
-	for _, name := range []string{"rules.v4", "rules.v6"} {
-		source := filepath.Join(iptablesDir, name)
-		if !lexists(source) {
-			continue
-		}
-		target := filepath.Join(iptablesDir, name+".restored-disabled."+timestamp)
-		for suffix := 1; lexists(target); suffix++ {
-			target = filepath.Join(iptablesDir, fmt.Sprintf("%s.restored-disabled.%s.%d", name, timestamp, suffix))
-		}
-		if err := os.Rename(source, target); err != nil {
-			return disabled, err
-		}
-		disabled = append(disabled, target)
-		fmt.Printf("Disabled restored runtime firewall state: %s -> %s\n", source, target)
-	}
-	return disabled, nil
 }
 
 // createPreRestoreBackup is a short-lived root-only snapshot of what a
@@ -418,6 +392,8 @@ func restoreControlPlaneSource() string {
 	return abs
 }
 
+var installedAgent = "/usr/local/sbin/easy-ha-proxy-agent"
+
 // preflightRestoreControlPlane verifies the installed offline restore
 // controller before anything is changed.
 var preflightRestoreControlPlane = func() error {
@@ -434,7 +410,15 @@ var preflightRestoreControlPlane = func() error {
 	}
 	agent := os.Getenv("EASY_HA_PROXY_AGENT")
 	if agent == "" {
-		agent = "/usr/local/sbin/easy-ha-proxy-agent"
+		agent = installedAgent
+		if !lexists(agent) {
+			// An empty server: the agent staged for this restore is running.
+			own, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			agent = own
+		}
 	}
 	if !executable(agent) {
 		return backupErrorf("Restore control-plane preflight failed: missing prepared executables: %s", agent)
@@ -444,6 +428,42 @@ var preflightRestoreControlPlane = func() error {
 	// restore must not depend on the network.
 	return restoreStage("Restore control-plane installer check",
 		[]string{agent, "apply", "playbook", "--supported", "--tags", "never"}, nil, true)
+}
+
+// fetchHostAgent stages the host agent the settings in a directory ask for.
+var fetchHostAgent = func(directory string) error {
+	_, err := cli.FetchRunner(os.Stdout, directory)
+	return err
+}
+
+// preflightEmptyServer gets the agent an empty server will run after the
+// restore while nothing has changed yet. The archive's settings name its
+// channel, and a source from another branch has no build there; found out
+// after the extraction it would leave half a gateway and nothing to go back to.
+func preflightEmptyServer(payload, work string) error {
+	settings := filepath.Join(work, "archived-settings")
+	if err := os.Mkdir(settings, 0o700); err != nil {
+		return err
+	}
+	if err := eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
+		if "/"+pyNormpath(h.Name) != archivedSettingsDir+"/vars.yml" {
+			return nil
+		}
+		if !isRegularMember(h) || h.Size > settingsFileMax {
+			return backupErrorf("Invalid settings file in backup: %s", h.Name)
+		}
+		raw, err := io.ReadAll(io.LimitReader(body, settingsFileMax+1))
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(settings, "vars.yml"), raw, 0o600)
+	}); err != nil {
+		return err
+	}
+	if err := fetchHostAgent(settings); err != nil {
+		return backupErrorf("Nothing was restored: %v If this backup is from a gateway on another branch (main or alpha), start the restore from that branch.", err)
+	}
+	return nil
 }
 
 // recoverySourceArchivePath is a collision-safe diagnostic path beside the
@@ -597,7 +617,8 @@ var restorePreviousState = func(rollback string, restoreSSH, apply bool) error {
 	return nil
 }
 
-func restoreConfigScope(o restoreOptions, manifest map[string]any, payload string) error {
+func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
+	manifest, payload := opened.manifest, opened.payload
 	fmt.Println("\nConfiguration restore plan (sites and certificates only):")
 	fmt.Printf("  archive host: %s\n", manifestText(manifest, "hostname"))
 	fmt.Printf("  created:      %s\n", manifestText(manifest, "created_at"))
@@ -649,7 +670,7 @@ func restoreConfigScope(o restoreOptions, manifest map[string]any, payload strin
 		if err := clearConfigRoots(rollbackPaths, dirsBefore); err != nil {
 			return err
 		}
-		if err := extractPayload(payload, members); err != nil {
+		if err := opened.extract(payload, members); err != nil {
 			return err
 		}
 		if err := checkInterrupt(); err != nil {
@@ -766,7 +787,7 @@ func restoreBackup(o restoreOptions) error {
 		if o.restoreSSH {
 			return backupErrorf("SSH keys are not part of a configuration-scope restore.")
 		}
-		return restoreConfigScope(o, manifest, opened.payload)
+		return restoreConfigScope(o, opened)
 	}
 	restoreSSH := false
 	if opened.sshPayload != "" && !o.skipSSH {
@@ -809,6 +830,11 @@ func restoreBackup(o restoreOptions) error {
 		// replaced, so the destructive phase stays offline.
 		if err := preflightRestoreControlPlane(); err != nil {
 			return err
+		}
+		if !installed {
+			if err := preflightEmptyServer(opened.payload, work); err != nil {
+				return err
+			}
 		}
 	}
 	savedKeys := map[string]keyFile{}
@@ -867,7 +893,7 @@ func restoreBackup(o restoreOptions) error {
 					return err
 				}
 			}
-			if err := extractPayload(opened.payload, candidateMembers); err != nil {
+			if err := opened.extract(opened.payload, candidateMembers); err != nil {
 				return err
 			}
 			if settings != nil {
@@ -881,11 +907,8 @@ func restoreBackup(o restoreOptions) error {
 			// The extraction replaced /var/log/haproxy.log; rsyslog writes to
 			// the old inode until restarted.
 			_, _ = run([]string{"systemctl", "try-restart", "rsyslog.service"}, runOptions{})
-			if _, err := disableRestoredRuntimeFirewallState(); err != nil {
-				return err
-			}
 			if restoreSSH {
-				if err := extractPayload(opened.sshPayload, nil); err != nil {
+				if err := opened.extract(opened.sshPayload, nil); err != nil {
 					return err
 				}
 				if err := mergeAuthorizedKeys(savedKeys); err != nil {

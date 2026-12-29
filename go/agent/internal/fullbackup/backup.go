@@ -447,6 +447,19 @@ type openedArchive struct {
 	manifest   map[string]any
 	payload    string
 	sshPayload string
+	// legacy: format v1 (up to 1.1.3), which nothing authenticates.
+	legacy bool
+}
+
+// extract puts one of the archive's payloads on the host. Releases up to
+// 1.1.3 archived the ACLs their installer had set on Authelia's files; from an
+// unauthenticated archive they are left out, and the Authelia stage sets the
+// ones still needed.
+func (a *openedArchive) extract(payload string, members []string) error {
+	if a.legacy {
+		return extractLegacyPayload(payload, members)
+	}
+	return extractPayload(payload, members)
 }
 
 // validateBackupArchive decrypts and fully validates an archive without
@@ -492,7 +505,7 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 	} else if sum != strings.ToLower(manifest["payload_sha256"].(string)) {
 		return nil, backupErrorf("Core payload checksum verification failed.")
 	}
-	expanded, err := validateArchivePayload(payload, false, legacy)
+	expanded, err := validatePayload(payload, false)
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +517,10 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 	// Version 1 archives made before the size metadata stay readable: the
 	// measured sizes let every restore path run the same space preflight.
 	manifest["payload_expanded_bytes"] = json.Number(strconv.FormatInt(expanded, 10))
-	opened := &openedArchive{manifest: manifest, payload: payload}
+	if legacy {
+		fmt.Fprintln(term.stderr, "Warning: file access lists (ACLs) in this backup are not restored; the installer sets the ones it needs.")
+	}
+	opened := &openedArchive{manifest: manifest, payload: payload, legacy: legacy}
 	sshPath := filepath.Join(work, "ssh.tar.gz")
 	switch {
 	case manifest["ssh_included"] == true:
@@ -516,7 +532,7 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 		} else if sum != strings.ToLower(manifest["ssh_payload_sha256"].(string)) {
 			return nil, backupErrorf("SSH payload checksum verification failed.")
 		}
-		sshExpanded, err := validateArchivePayload(sshPath, true, legacy)
+		sshExpanded, err := validatePayload(sshPath, true)
 		if err != nil {
 			return nil, err
 		}

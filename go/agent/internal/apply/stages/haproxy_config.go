@@ -73,6 +73,13 @@ func renderedShieldDirectory(config string) (string, error) {
 	return dir, nil
 }
 
+func resumedConfigs(b *Builder) []string {
+	if pending, _ := b.Shared[pendingHandlersKey].(*engine.Pending); pending != nil {
+		return pending.Configs()
+	}
+	return nil
+}
+
 // truthy is a bare when: condition, as Jinja's {% if %} reads it.
 func truthy(expr string) string { return "{{ true if (" + expr + ") else false }}" }
 
@@ -365,8 +372,13 @@ func haproxyConfig(b *Builder) []engine.Step {
 				}
 				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: raw, syncPending: sync}
 			} else if r.Mode == engine.Apply && active && b.Shared != nil &&
-				trustedHAProxyUpdate(b.Sys, filepath.Join(b.S("{{ app_dir }}"), "backups", "haproxy"), f, runtimeRaw) {
+				trustedHAProxyUpdate(b.Sys, filepath.Join(b.S("{{ app_dir }}"), "backups", "haproxy"), f, runtimeRaw, resumedConfigs(b)) {
 				b.Shared[recordAppliedHAProxy] = &appliedHAProxyState{config: f.Content, sources: runtimeRaw}
+				if r.Pending != nil {
+					if err := r.Pending.AddConfig(fmt.Sprintf("%x", sha256.Sum256(f.Content))); err != nil {
+						return nil, err
+					}
+				}
 				r.Notify(recordAppliedHAProxy)
 			}
 			f.Validate = func(sys *engine.System, tmp string) error {

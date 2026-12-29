@@ -192,6 +192,20 @@ func splitTags(s string) map[string]bool {
 
 var proxySecret = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// changesHost is false for a run that only looks at the host. The status
+// command holds no maintenance lock: it must neither run the handlers a
+// stopped update owes nor touch the note of one running beside it.
+func changesHost(run []entry) bool {
+	for _, e := range run {
+		for _, p := range e.parts {
+			if p != "haproxy/protection" && p != "healthcheck/status" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // runPlaybook is "apply playbook": the whole playbook as ansible-playbook
 // --tags would run it, every role entry through its parts, the handlers at a
 // flush and at the end of each play. It refuses to start when a selected
@@ -265,6 +279,9 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		proxyConfig = proxyConfig || contains(e.parts, "haproxy/config")
 		autheliaReconcile = autheliaReconcile || contains(e.parts, "authelia/reconcile")
 	}
+	if changesHost(run) {
+		stages.OpenPendingHandlers(ctx, r)
+	}
 	if proxyConfig && autheliaReconcile {
 		stages.ScheduleAutheliaReconcile(ctx)
 	}
@@ -325,7 +342,7 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 	for _, e := range run {
 		if e.play != play {
 			if play >= 0 {
-				if err := stages.FlushHandlers(ctx, r); err != nil {
+				if err := stages.FinishHandlers(ctx, r); err != nil {
 					return fail(err)
 				}
 			}
@@ -350,8 +367,13 @@ func runPlaybook(args []string, stdout, stderr io.Writer) int {
 		}
 		report()
 	}
-	if err := stages.FlushHandlers(ctx, r); err != nil {
+	if err := stages.FinishHandlers(ctx, r); err != nil {
 		return fail(err)
+	}
+	if proxyConfig && mode == engine.Apply {
+		if err := r.Pending.Clear(); err != nil {
+			return fail(err)
+		}
 	}
 	report()
 	var ran []string

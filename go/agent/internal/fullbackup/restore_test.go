@@ -32,7 +32,6 @@ func TestRestoreYesSkipsTheConfirmation(t *testing.T) {
 	swap(t, &managedStatePaths, func(bool) []string { return nil })
 	extracted := 0
 	swap(t, &extractPayload, func(string, []string) error { extracted++; return nil })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	output := captureStdout(t, func() {
 		if err := restoreBackup(restoreArgs(encrypted)); err != nil {
 			t.Error(err)
@@ -75,7 +74,6 @@ func TestTheControlPlaneIsCheckedBeforeAnythingStops(t *testing.T) {
 	swap(t, &removePaths, func([]string) error { add("remove-managed"); return nil })
 	swap(t, &extractPayload, func(string, []string) error { add("extract-candidate"); return nil })
 	swap(t, &installRestoredMetrics, func() (bool, error) { return false, nil })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
 	swap(t, &reconcileRestoredHost, func(bool) error { add("reconcile-candidate"); return nil })
 	o := restoreArgs(filepath.Join(root, "backup.enc"))
@@ -217,7 +215,6 @@ func candidateFailure(t *testing.T, root string, reconcile func(bool) error) (*[
 	extracted := &[]string{}
 	swap(t, &extractPayload, func(p string, _ []string) error { *extracted = append(*extracted, p); return nil })
 	swap(t, &installRestoredMetrics, func() (bool, error) { return false, nil })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
 	swap(t, &validateRollbackPayload, func(string, bool) error { return nil })
 	swap(t, &removeManagedState, func(bool) error { return nil })
@@ -269,7 +266,6 @@ func TestReplaceRestoreUsesTrustedPathsAndRollsBack(t *testing.T) {
 	swap(t, &removePaths, func(p []string) error { removed = append(removed, p); return nil })
 	swap(t, &extractPayload, func(string, []string) error { return nil })
 	swap(t, &installRestoredMetrics, func() (bool, error) { return false, nil })
-	swap(t, &disableRestoredRuntimeFirewallState, func() ([]string, error) { return nil, nil })
 	swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
 	swap(t, &reconcileRestoredHost, func(prepare bool) error {
 		if prepare {
@@ -429,23 +425,6 @@ func TestActivatingTheRecoverySourceKeepsTheArchivedOne(t *testing.T) {
 	}
 }
 
-func TestTheRestoredRuntimeFirewallStateIsKeptButDisabled(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "etc/iptables")
-	writeText(t, filepath.Join(dir, "rules.v4"), "*nat\n:DOCKER - [0:0]\nCOMMIT\n")
-	writeText(t, filepath.Join(dir, "rules.v6"), "*filter\nCOMMIT\n")
-	writeText(t, filepath.Join(dir, "haproxy_ban.rules"), "*filter\n:HP_BAN - [0:0]\nCOMMIT\n")
-	swap(t, &iptablesDir, dir)
-	var disabled []string
-	captureStdout(t, func() { disabled, _ = disableRestoredRuntimeFirewallState() })
-	v4, _ := filepath.Glob(filepath.Join(dir, "rules.v4.restored-disabled.*"))
-	v6, _ := filepath.Glob(filepath.Join(dir, "rules.v6.restored-disabled.*"))
-	if len(disabled) != 2 || lexists(filepath.Join(dir, "rules.v4")) || lexists(filepath.Join(dir, "rules.v6")) ||
-		!lexists(filepath.Join(dir, "haproxy_ban.rules")) || len(v4) != 1 || len(v6) != 1 {
-		t.Fatalf("disabled %v", disabled)
-	}
-}
-
 func TestTheKeysThatCouldLogInBeforeAreKept(t *testing.T) {
 	root := t.TempDir()
 	keys := filepath.Join(root, "root/.ssh/authorized_keys")
@@ -538,7 +517,7 @@ func newConfigRestore(t *testing.T) configRestore {
 func (c configRestore) restore(t *testing.T) string {
 	var err error
 	captureStdout(t, func() {
-		err = restoreConfigScope(restoreOptions{yes: true, apply: true}, map[string]any{}, "candidate.tar.gz")
+		err = restoreConfigScope(restoreOptions{yes: true, apply: true}, &openedArchive{manifest: map[string]any{}, payload: "candidate.tar.gz"})
 	})
 	if err == nil {
 		t.Fatal("the restore did not fail")
@@ -748,5 +727,91 @@ func TestTheQuiesceReleasesNamedContainersEarly(t *testing.T) {
 	q.releaseContainers("authelia")
 	if len(r.calls) != 0 || len(q.containers) != 1 {
 		t.Fatalf("a restore let a container go: %q", r.calls)
+	}
+}
+
+// An empty server has no installed agent yet: the restore is reconciled by
+// the one staged for it, which is running.
+func TestTheControlPlaneCheckWorksOnAnEmptyServer(t *testing.T) {
+	source := t.TempDir()
+	for _, rel := range []string{"install.sh", "install-local.sh", "install-remote.sh", "easy-ha-proxy-helper.sh",
+		"installer/easy-ha-proxy", "installer/agent-fetch.sh", "ansible/easy-ha-proxy.yml"} {
+		writeText(t, filepath.Join(source, rel), "x\n")
+	}
+	t.Setenv("EASY_HA_PROXY_SOURCE_DIR", source)
+	t.Setenv("EASY_HA_PROXY_AGENT", "")
+	own, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := filepath.Join(t.TempDir(), "easy-ha-proxy-agent")
+	swap(t, &installedAgent, agent)
+	calls := stages(t)
+	if err := preflightRestoreControlPlane(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0][0] != own {
+		t.Fatalf("empty server: %q", *calls)
+	}
+	// An installed one that cannot run is still a reason to stop.
+	writeText(t, agent, "broken")
+	if err := os.Chmod(agent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := preflightRestoreControlPlane(); err == nil {
+		t.Fatal("an unusable installed agent passed")
+	}
+}
+
+// The archive names the channel an empty server gets its programs from. When
+// nothing is published there for this source, the restore stops before it
+// has changed anything; there would be nothing to go back to.
+func TestAnEmptyServerGetsItsAgentBeforeTheExtraction(t *testing.T) {
+	for _, published := range []bool{false, true} {
+		root := t.TempDir()
+		installedHost(t, root)
+		t.Setenv("EASY_HA_PROXY_CONFIG_DIR", filepath.Join(root, "absent"))
+		const vars = "haproxy_admin_image: example/panel:latest\n"
+		encrypted, _ := createTestArchive(t, root, archiveSpec{coreEntries: []tarEntry{file("etc/easy-ha-proxy/vars.yml", vars)}})
+		noInput(t)
+		record(t, nil)
+		quietQuiesce(t)
+		var events []string
+		add := func(event string) { events = append(events, event) }
+		swap(t, &preflightRestoreControlPlane, func() error { return nil })
+		swap(t, &fetchHostAgent, func(directory string) error {
+			if got := readText(t, filepath.Join(directory, "vars.yml")); got != vars {
+				t.Errorf("settings %q", got)
+			}
+			add("agent")
+			if !published {
+				return errors.New("HTTP 404.")
+			}
+			return nil
+		})
+		swap(t, &managedStatePaths, func(bool) []string { return nil })
+		swap(t, &preflightRestoreSpace, func(map[string]any, []string, bool, bool) error { return nil })
+		swap(t, &createPreRestoreBackup, func([]string) (string, error) { add("snapshot"); return "", nil })
+		swap(t, &removePaths, func([]string) error { add("remove"); return nil })
+		swap(t, &extractPayload, func(string, []string) error { add("extract"); return nil })
+		swap(t, &installRestoredMetrics, func() (bool, error) { return false, nil })
+		swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
+		swap(t, &reconcileRestoredHost, func(bool) error { add("reconcile"); return nil })
+		o := restoreArgs(encrypted)
+		o.mode, o.apply, o.replaceManaged = "fresh", true, true
+		var err error
+		captureStdout(t, func() { err = restoreBackup(o) })
+		want := []string{"agent"}
+		if published {
+			want = []string{"agent", "snapshot", "remove", "extract", "reconcile"}
+		} else if err == nil || !strings.Contains(err.Error(), "Nothing was restored") {
+			t.Fatalf("err %v", err)
+		}
+		if published && err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(events, want) {
+			t.Fatalf("published %v: %v", published, events)
+		}
 	}
 }

@@ -81,3 +81,26 @@ func TestLiveAutheliaReconcileFollowsHAProxyConfig(t *testing.T) {
 		t.Fatalf("want Authelia preparation, HAProxy configuration, and Authelia reconciliation in order, got %d, %d, %d", prepare, proxy, reconcile)
 	}
 }
+
+// status holds no maintenance lock and is run beside an update or after a
+// failed one: only a run that changes the host takes over owed handlers.
+func TestOnlyARunThatChangesTheHostTakesOverHandlers(t *testing.T) {
+	entries, err := readEntries(root(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tags, want := range map[string]bool{"status": false, "ha-cfg,status": true, "geo": true, "crt-renew": true, "ha-adm-start,status": true} {
+		var run []entry
+		for _, e := range entries {
+			if selected(e.tags, splitTags(tags), nil) {
+				run = append(run, e)
+			}
+		}
+		if len(run) == 0 {
+			t.Fatalf("--tags %s selects nothing", tags)
+		}
+		if got := changesHost(run); got != want {
+			t.Errorf("--tags %s: %v, want %v", tags, got, want)
+		}
+	}
+}

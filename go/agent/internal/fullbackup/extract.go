@@ -3,6 +3,7 @@ package fullbackup
 import (
 	"archive/tar"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,52 @@ var extractPayload = func(payload string, members []string) error {
 	return extractPayloadAt("/", payload, members)
 }
 
+var extractLegacyPayload = func(payload string, members []string) error {
+	return extractPayloadTo("/", payload, members, withoutACLs)
+}
+
+// withoutACLs drops a member's ACL records. With an access ACL the group bits
+// of the mode are its mask, so the group gets what its own entry allows and
+// not what the mask allowed a named account.
+func withoutACLs(h *tar.Header, pax map[string]string) map[string]string {
+	kept := make(map[string]string, len(pax))
+	for key, value := range pax {
+		switch {
+		case key == "SCHILY.acl.access" || key == "SCHILY.xattr.system.posix_acl_access":
+			h.Mode &^= 0o070 &^ aclGroupMode(key, value)
+		case strings.HasPrefix(key, "SCHILY.acl.") || strings.HasPrefix(key, "SCHILY.xattr.system.posix_acl_"):
+		default:
+			kept[key] = value
+		}
+	}
+	return kept
+}
+
+// aclGroupMode is the owning group's permissions in an access ACL as mode
+// bits; none when the ACL does not say.
+func aclGroupMode(key, value string) int64 {
+	if key == "SCHILY.acl.access" {
+		for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == '\n' }) {
+			line, _, _ = strings.Cut(line, "#")
+			fields := strings.Split(strings.TrimSpace(line), ":")
+			if len(fields) == 3 && (fields[0] == "group" || fields[0] == "g") && fields[1] == "" {
+				if entry, err := parsePayloadACL(fields); err == nil {
+					return int64(entry.mode) << 3
+				}
+			}
+		}
+		return 0
+	}
+	if data := []byte(value); validBinaryPOSIXACL(data) {
+		for off := 4; off < len(data); off += 8 {
+			if binary.LittleEndian.Uint16(data[off:]) == 0x04 {
+				return int64(binary.LittleEndian.Uint16(data[off+2:])) << 3
+			}
+		}
+	}
+	return 0
+}
+
 type payloadInode struct {
 	dev, ino uint64
 }
@@ -32,6 +79,10 @@ type payloadDirectory struct {
 }
 
 func extractPayloadAt(root, payload string, members []string) error {
+	return extractPayloadTo(root, payload, members, nil)
+}
+
+func extractPayloadTo(root, payload string, members []string, metadata func(*tar.Header, map[string]string) map[string]string) error {
 	var selected map[string]bool
 	if members != nil {
 		selected = make(map[string]bool, len(members))
@@ -59,6 +110,9 @@ func extractPayloadAt(root, payload string, members []string) error {
 		}
 		if err := rejectPrivilegedPayloadAttributes(h, pax); err != nil {
 			return err
+		}
+		if metadata != nil {
+			pax = metadata(h, pax)
 		}
 		if h.Typeflag == tar.TypeLink {
 			links = append(links, *h)
