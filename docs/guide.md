@@ -1730,7 +1730,16 @@ inspection first and requires the exact `RESTORE` confirmation before managed
 configuration, secrets, Authelia users/data, certificates, and application data
 are replaced. The inspection measures expanded payload size and checks capacity
 for extraction plus automatic rollback before services are stopped. SSH keys
-remain excluded unless they are enabled separately.
+remain excluded unless they are enabled separately when the backup is made, and
+the web interface never restores them: use `sudo easy-ha-proxy restore-full` on
+the server.
+
+A restore over an installed gateway, from the web interface or the command line,
+brings the domains, sites, users, secrets, mail and access settings of the
+backup. Keys that say where this gateway takes its software from, which paths,
+sockets and accounts it uses, and any other key outside the known settings keep
+the gateway's own value. The job log names every key of the backup that was not
+taken, so a custom key in `vars.yml` can be added again by hand.
 
 Web restore is intended for the current server or another server where a fresh
 easy-ha-proxy stack is already installed. For a completely empty Debian/Ubuntu
@@ -1748,7 +1757,8 @@ bash ./install.sh restore-full \
   inventory-new.ini proxy-new fresh
 ```
 
-SSH keys are included and restored only after separate confirmations. Even an
+SSH keys are included, and restored from the command line, only after separate
+confirmations. Even an
 encrypted backup contains sensitive production material and must not be
 committed or placed in a public artifact store. The passphrase is never stored;
 download the `.enc` archive and its `.sha256` file, and keep the passphrase in a

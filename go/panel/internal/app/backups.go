@@ -391,15 +391,15 @@ func (a *App) registerBackups() {
 		if !isB {
 			return Abort(400, "restore_ssh must be boolean")
 		}
+		if restoreSSH {
+			return Abort(400, "SSH keys are restored only on the server itself, with sudo easy-ha-proxy restore-full")
+		}
 		scope, found := payload.Get("scope")
 		if !found {
 			scope = "full"
 		}
 		if scope != "full" && scope != "config" {
 			return Abort(400, "scope must be full or config")
-		}
-		if scope == "config" && restoreSSH {
-			return Abort(400, "SSH keys are not part of a configuration-scope restore")
 		}
 		uploadID, err := backupIdentifier(payload.Value("upload_id"), "upload id")
 		if err != nil {
@@ -415,7 +415,7 @@ func (a *App) registerBackups() {
 		}
 		command, err := apiObject(api.BackupRestore{
 			Action: "start_restore", UploadID: uploadID, InspectionJobID: inspection,
-			Passphrase: pass, RestoreSSH: restoreSSH, Confirmation: "RESTORE", Scope: scope.(string),
+			Passphrase: pass, RestoreSSH: false, Confirmation: "RESTORE", Scope: scope.(string),
 		})
 		if err != nil {
 			return err

@@ -49,7 +49,7 @@ func fakeArchive(t *testing.T, root string) string {
 	archive := filepath.Join(root, "backup.enc")
 	writeText(t, archive, "encrypted")
 	payload := filepath.Join(root, "payload.tar.gz")
-	writeTar(t, payload, []tarEntry{file("etc/easy-ha-proxy/vars.yml", "fixture")})
+	writeTar(t, payload, []tarEntry{file("etc/easy-ha-proxy/vars.yml", "root_domain: example.test\n")})
 	manifest := map[string]any{"hostname": "proxy.example.test", "created_at": "20260718T120000Z",
 		"payload_expanded_bytes": jsonInt(1), "ssh_payload_expanded_bytes": nil}
 	swap(t, &openBackupArchive, func(string, string, bool, bool) (*openedArchive, error) {

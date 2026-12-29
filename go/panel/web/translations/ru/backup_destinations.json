@@ -49,7 +49,7 @@
     "type RESTORE to confirm full replacement": "введите RESTORE для подтверждения полной замены",
     "restore_ssh must be boolean": "restore_ssh должен быть логическим значением",
     "scope must be full or config": "область должна быть full или config",
-    "SSH keys are not part of a configuration-scope restore": "ключи SSH не входят в восстановление области config",
+    "SSH keys are restored only on the server itself, with sudo easy-ha-proxy restore-full": "Ключи SSH восстанавливаются только на самом сервере командой sudo easy-ha-proxy restore-full",
     "kind must be backup or upload": "тип должен быть backup или upload",
     "type DELETE to remove the artifact": "введите DELETE, чтобы удалить архив",
     "backup not found": "резервная копия не найдена",

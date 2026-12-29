@@ -530,13 +530,23 @@ func joinPayloadParts(destination, headTar string, body int64, restTar string) (
 
 // Imported backups can contain these paths for compatibility with older
 // versions. The installed control plane owns them; a restore imports data.
-func installerOwnedPreservedPaths() []string {
-	out := []string{
+func installerOwnedRoots() []string {
+	return []string{
 		managedSource, "/etc/systemd/system", "/etc/systemd/journald.conf.d", "/etc/rsyslog.d",
 		"/etc/logrotate.d/authelia", "/etc/apparmor.d/local/usr.sbin.rsyslogd",
+		// sysctl loads every line of its file, kernel.core_pattern included,
+		// and msmtp runs the passwordeval command of its configuration.
+		"/etc/sysctl.d/99-authelia-redis.conf", "/etc/msmtprc",
+		// HAProxy's master reads both as root, and a reload may come before
+		// reconcile renders them from the restored sites.
+		"/etc/haproxy/haproxy.cfg", "/etc/haproxy/easy-ha-proxy.env",
 		"/usr/local/sbin", "/usr/local/bin/update-geoip.sh", "/usr/local/lib/easy-ha-proxy/update_geoip.py",
 		"/opt/authelia/.env", "/opt/haproxy-admin/.env",
 	}
+}
+
+func installerOwnedPreservedPaths() []string {
+	out := installerOwnedRoots()
 	for _, root := range []string{"/opt/authelia", "/opt/haproxy-admin"} {
 		for _, base := range []string{"compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml"} {
 			out = append(out, root+"/"+base)
@@ -546,12 +556,7 @@ func installerOwnedPreservedPaths() []string {
 }
 
 func isInstallerOwnedPayloadPath(path string) bool {
-	for _, root := range []string{
-		managedSource, "/etc/systemd/system", "/etc/systemd/journald.conf.d", "/etc/rsyslog.d",
-		"/etc/logrotate.d/authelia", "/etc/apparmor.d/local/usr.sbin.rsyslogd",
-		"/usr/local/sbin", "/usr/local/bin/update-geoip.sh", "/usr/local/lib/easy-ha-proxy/update_geoip.py",
-		"/opt/authelia/.env", "/opt/haproxy-admin/.env",
-	} {
+	for _, root := range installerOwnedRoots() {
 		if isSameOrBelow(path, root) {
 			return true
 		}
@@ -660,7 +665,7 @@ var configScopeMembers = func(payload string) ([]string, error) {
 	preserved := effectiveRestorePreservedPaths()
 	dnsDir := configuredDNSCredentialsDir()
 	selectedPath := func(name string) bool {
-		if pathIsPreserved(name, preserved) {
+		if isInstallerOwnedPayloadPath(name) || pathIsPreserved(name, preserved) {
 			return false
 		}
 		for _, root := range configScopePaths {

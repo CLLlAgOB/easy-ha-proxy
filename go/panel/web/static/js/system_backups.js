@@ -132,8 +132,7 @@
     // Archives made before the history was backed up do not carry the field,
     // and they do not carry the history either.
     byId("backup-metrics-state").textContent = manifest.metrics_included ? t("Yes") : t("No");
-    if (!manifest.ssh_included) byId("backup-restore-ssh").checked = false;
-    updateScopeControls();
+    byId("backup-restore-ssh-note").hidden = !manifest.ssh_included;
     updateRestoreButton();
   }
 
@@ -543,19 +542,6 @@
   function selectedRestoreScope() {
     return document.querySelector('input[name="backup_restore_scope"]:checked')?.value || "full";
   }
-  function updateScopeControls() {
-    const configScope = selectedRestoreScope() === "config";
-    const sshAvailable = Boolean(currentManifest && currentManifest.ssh_included);
-    const sshCheckbox = byId("backup-restore-ssh");
-    // Keep the option visible so its state is explicit, but make it
-    // unusable when the archive has no keys or the scope excludes them.
-    sshCheckbox.disabled = configScope || !sshAvailable;
-    if (sshCheckbox.disabled) sshCheckbox.checked = false;
-    byId("backup-restore-ssh-row").hidden = false;
-    byId("backup-restore-ssh-row").classList.toggle(
-      "backup-option-disabled", sshCheckbox.disabled
-    );
-  }
 
   async function restoreBackup() {
     const passphrase = byId("backup-restore-passphrase").value;
@@ -577,7 +563,7 @@
         upload_id: currentUploadId,
         inspection_job_id: currentInspectionJobId,
         passphrase,
-        restore_ssh: configScope ? false : byId("backup-restore-ssh").checked,
+        restore_ssh: false,
         confirmation: "RESTORE",
         scope: selectedRestoreScope()
       });
@@ -620,9 +606,6 @@
     setMessage("backup-upload-status", "");
   });
   byId("backup-restore-button").addEventListener("click", restoreBackup);
-  document.querySelectorAll('input[name="backup_restore_scope"]').forEach((input) => {
-    input.addEventListener("change", updateScopeControls);
-  });
   byId("backup-replace-confirm").addEventListener("change", updateRestoreButton);
   byId("backup-restore-confirmation").addEventListener("input", updateRestoreButton);
   byId("backup-artifacts-body").addEventListener("click", (event) => {

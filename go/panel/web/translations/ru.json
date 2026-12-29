@@ -1543,7 +1543,7 @@
     "Consistent snapshot": "Согласованный снимок",
     "SSH keys included": "SSH-ключи включены",
     "Monitoring history included": "История мониторинга включена",
-    "Restore archived SSH keys and merge current authorized_keys": "Восстановить архивные SSH-ключи и объединить текущие authorized_keys",
+    "This backup also contains SSH keys. The panel does not restore them: run sudo easy-ha-proxy restore-full on the server itself.": "В этой копии есть и ключи SSH. Панель их не восстанавливает: выполните sudo easy-ha-proxy restore-full на самом сервере.",
     "I understand that all managed state on this server will be replaced": "Я понимаю, что всё управляемое состояние этого сервера будет заменено",
     "Type RESTORE to continue": "Введите RESTORE для продолжения",
     "Restore and reconcile server": "Восстановить и применить на сервере",

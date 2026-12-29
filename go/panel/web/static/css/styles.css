@@ -344,7 +344,7 @@
   .authelia-mail-mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
   .authelia-mail-mode-option, .backup-option { padding: 16px; border: 1px solid var(--border); border-radius: 8px; display: flex; align-items: flex-start; gap: 10px; }
   .authelia-mail-mode-option:has(input:checked), .backup-option:has(input:checked) { border-color: var(--accent-primary); background: var(--accent-soft); }
-  .authelia-mail-mode-option--disabled, .backup-option-disabled { opacity: .6; }
+  .authelia-mail-mode-option--disabled { opacity: .6; }
   .authelia-mail-test-controls { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-top: 20px; }
   .authelia-notification-metadata { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; font-size: 12px; }
   .authelia-notification-preview { padding-top: 14px; }

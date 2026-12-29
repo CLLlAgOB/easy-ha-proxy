@@ -131,10 +131,7 @@
           </div>
         </fieldset>
 
-        <label class="backup-option backup-option-danger" for="backup-restore-ssh" id="backup-restore-ssh-row">
-          <input id="backup-restore-ssh" type="checkbox" disabled>
-          Restore archived SSH keys and merge current authorized_keys
-        </label>
+        <p class="vars-field-help" id="backup-restore-ssh-note" hidden>This backup also contains SSH keys. The panel does not restore them: run sudo easy-ha-proxy restore-full on the server itself.</p>
         <label class="backup-option backup-option-danger" for="backup-replace-confirm">
           <input id="backup-replace-confirm" type="checkbox">
           I understand that all managed state on this server will be replaced

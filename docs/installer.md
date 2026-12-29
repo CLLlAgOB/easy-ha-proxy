@@ -523,7 +523,8 @@ HAProxy Admin interface. The page supports two common operations:
    freshly installed easy-ha-proxy server, upload the downloaded `.enc` file.
    Enter its passphrase to inspect and validate it without changing the host,
    review the source hostname/date/SSH metadata, and type `RESTORE` to replace
-   the managed state and run full reconciliation.
+   the managed state and run full reconciliation. SSH keys in the archive are
+   restored only with `sudo easy-ha-proxy restore-full` on the server.
 
 `easy-ha-proxy-backupd.service` owns the privileged work. The application can
 only submit fixed job IDs and stream files through a dedicated spool outside the
@@ -622,7 +623,9 @@ Restore:
    recovery source from the controller, installs dependencies, and applies
    configuration with the host agent. Restored iptables runtime snapshots are
    disabled before the playbook starts.
-6. Does not reissue certificates automatically; restored certificates and
+6. Over an installed gateway, keeps that gateway's own values for keys that
+   name software sources, paths, sockets and accounts, and lists them.
+7. Does not reissue certificates automatically; restored certificates and
    Certbot renewal state are used.
 
 The passphrase is never stored or restored. Keep it separately from the `.enc`

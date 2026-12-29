@@ -491,9 +491,10 @@ func TestTheLiveDatabaseWritersAreStoppedAndTheTimerFirst(t *testing.T) {
 
 func TestConfigScopeSelectsExactArchiveNames(t *testing.T) {
 	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
-	writeTar(t, payload, []tarEntry{file("etc/haproxy/haproxy.cfg", "config"), file("./opt/haproxy-admin/config/websites.yml", "sites"), file("etc/easy-ha-proxy/vars.yml", "vars")})
+	writeTar(t, payload, []tarEntry{file("etc/haproxy/whitelist.ip", "list"), file("etc/haproxy/haproxy.cfg", "config"),
+		file("etc/haproxy/easy-ha-proxy.env", "LD_PRELOAD=/x"), file("./opt/haproxy-admin/config/websites.yml", "sites"), file("etc/easy-ha-proxy/vars.yml", "vars")})
 	got, err := configScopeMembers(payload)
-	if err != nil || !reflect.DeepEqual(got, []string{"etc/haproxy/haproxy.cfg", "./opt/haproxy-admin/config/websites.yml"}) {
+	if err != nil || !reflect.DeepEqual(got, []string{"etc/haproxy/whitelist.ip", "./opt/haproxy-admin/config/websites.yml"}) {
 		t.Fatalf("members %v err %v", got, err)
 	}
 	dest := t.TempDir()
@@ -631,6 +632,8 @@ func TestCandidatePayloadRestoresDataWithoutInstallerFiles(t *testing.T) {
 		file("etc/systemd/system/haproxy.service.d/override.conf", "installer state"),
 		file("usr/local/bin/update-geoip.sh", "installer state"),
 		file("opt/easy-ha-proxy/source/install-local.sh", "installer state"),
+		file("etc/haproxy/haproxy.cfg", "installer state"),
+		file("etc/haproxy/easy-ha-proxy.env", "installer state"),
 	})
 	members, err := candidatePayloadMembers(payload)
 	if err != nil || !reflect.DeepEqual(members, []string{"etc/easy-ha-proxy/vars.yml"}) {

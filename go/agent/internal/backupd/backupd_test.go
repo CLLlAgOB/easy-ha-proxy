@@ -316,6 +316,23 @@ func backupInspectRestoreRoundTrip(t *testing.T, d *Daemon) {
 	if len(uploads) != 1 || uploads[0]["staged_backup_id"] != backupID || uploads[0]["inspection_job_id"] != ijob["id"] {
 		t.Fatalf("uploads: %v", uploads)
 	}
+	// The panel's container can make its own archive: its SSH keys are never
+	// restored for it, and the refusal starts nothing.
+	for _, scope := range []string{"full", "config"} {
+		_, err := call(t, d, map[string]any{"action": "start_restore", "upload_id": uploadID, "passphrase": pass,
+			"inspection_job_id": ijob["id"], "restore_ssh": true, "confirmation": "RESTORE", "scope": scope})
+		if err == nil || !strings.Contains(err.Error(), "SSH keys are restored only on the server itself") {
+			t.Fatalf("restore_ssh with scope %s: %v", scope, err)
+		}
+	}
+	for _, j := range d.listJobs() {
+		if j["operation"] == "restore" {
+			t.Fatalf("a refused restore left a job: %v", j)
+		}
+	}
+	if lexistsForTest(d.Opts.RestoreActiveMarker) {
+		t.Fatal("a refused restore left its marker")
+	}
 	if _, err := call(t, d, map[string]any{"action": "start_restore", "upload_id": uploadID, "passphrase": pass,
 		"inspection_job_id": ijob["id"], "restore_ssh": false, "confirmation": "RESTORE", "scope": "config"}); err != nil {
 		t.Fatal(err)
@@ -349,6 +366,11 @@ func backupInspectRestoreRoundTrip(t *testing.T, d *Daemon) {
 	if files := del["deleted"].(map[string]any)["files"].([]string); len(files) != 3 {
 		t.Fatalf("delete: %v", del)
 	}
+}
+
+func lexistsForTest(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 func TestBusyAndFailedJob(t *testing.T) {

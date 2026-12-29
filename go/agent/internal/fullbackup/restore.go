@@ -790,6 +790,15 @@ func restoreBackup(o restoreOptions) error {
 		sshText = "restore"
 	}
 	fmt.Printf("  SSH keys:     %s\n", sshText)
+	if installed {
+		// Read again below, once nothing writes the settings any more; here a
+		// backup that cannot be used is refused before anything stops.
+		settings, err := planRestoredSettings(opened.payload)
+		if err != nil {
+			return err
+		}
+		settings.report()
+	}
 	if !o.yes && strings.TrimSpace(input("Type RESTORE to continue: ")) != "RESTORE" {
 		return backupErrorf("Restore cancelled.")
 	}
@@ -809,6 +818,11 @@ func restoreBackup(o restoreOptions) error {
 	candidateMembers, err := candidatePayloadMembers(opened.payload)
 	if err != nil {
 		return err
+	}
+	if installed {
+		if candidateMembers, err = withoutSettingsFiles(opened.payload, candidateMembers); err != nil {
+			return err
+		}
 	}
 	// The rollback set comes from the code-owned allowlist and its capacity
 	// is verified before any service stops or file changes.
@@ -835,6 +849,13 @@ func restoreBackup(o restoreOptions) error {
 		resumed := false
 		restoreErr := func() error {
 			defer stop()
+			var settings *restoredSettings
+			if installed {
+				var err error
+				if settings, err = planRestoredSettings(opened.payload); err != nil {
+					return err
+				}
+			}
 			if o.replaceManaged {
 				var replacePaths []string
 				for _, path := range rollbackPaths {
@@ -848,6 +869,11 @@ func restoreBackup(o restoreOptions) error {
 			}
 			if err := extractPayload(opened.payload, candidateMembers); err != nil {
 				return err
+			}
+			if settings != nil {
+				if err := settings.write(); err != nil {
+					return err
+				}
 			}
 			if _, err := installRestoredMetrics(); err != nil {
 				return err

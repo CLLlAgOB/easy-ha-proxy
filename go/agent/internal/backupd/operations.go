@@ -503,7 +503,7 @@ func (d *Daemon) requestSelfRestartIfNeeded() {
 }
 
 func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map[string]any, passphrase string,
-	restoreSSH bool, scope string, lock *os.File) {
+	scope string, lock *os.File) {
 	staged, recovery := "", ""
 	var safeOut, safeErr string
 	returncode := 0
@@ -523,7 +523,7 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 		fail(err)
 		return
 	}
-	if _, err := restoreExpandedBytes(manifest, restoreSSH); err != nil {
+	if _, err := restoreExpandedBytes(manifest, false); err != nil {
 		fail(err)
 		return
 	}
@@ -572,12 +572,7 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 	if scope == "config" {
 		argv = append(argv, "--scope", "config", "--skip-ssh")
 	} else {
-		argv = append(argv, "--replace-managed")
-		if restoreSSH {
-			argv = append(argv, "--restore-ssh")
-		} else {
-			argv = append(argv, "--skip-ssh")
-		}
+		argv = append(argv, "--replace-managed", "--skip-ssh")
 	}
 	res, err := d.runHelper(argv, passphrase, jobID, recovery)
 	if err != nil {
@@ -670,6 +665,11 @@ func (d *Daemon) startRestore(req map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The caller made the archive, chose its passphrase and typed the
+	// confirmation: its keys would let it sign in here as root.
+	if restoreSSH {
+		return nil, bErr("invalid", "SSH keys are restored only on the server itself, with sudo easy-ha-proxy restore-full")
+	}
 	scopeValue, present := req["scope"]
 	if !present {
 		scopeValue = "full"
@@ -677,9 +677,6 @@ func (d *Daemon) startRestore(req map[string]any) (map[string]any, error) {
 	scope, _ := scopeValue.(string)
 	if scope != "full" && scope != "config" {
 		return nil, bErr("invalid", "restore scope must be full or config")
-	}
-	if scope == "config" && restoreSSH {
-		return nil, bErr("invalid", "SSH keys are not part of a configuration-scope restore")
 	}
 	if req["confirmation"] != "RESTORE" {
 		return nil, bErr("invalid", "restore confirmation must be exactly RESTORE")
@@ -709,7 +706,7 @@ func (d *Daemon) startRestore(req map[string]any) (map[string]any, error) {
 		inspection["upload_id"] != uploadID || !outOK || !sha256Re.MatchString(pyStr(output["sha256"])) || !manOK {
 		return abort(bErr("conflict", "restore requires a successful inspection of the same uploaded archive"))
 	}
-	if _, err := restoreExpandedBytes(manifest, restoreSSH); err != nil {
+	if _, err := restoreExpandedBytes(manifest, false); err != nil {
 		return abort(err)
 	}
 	f, err := os.OpenFile(d.Opts.RestoreActiveMarker, os.O_WRONLY|os.O_CREATE|os.O_EXCL|oNoFollow, 0o600)
@@ -732,7 +729,7 @@ func (d *Daemon) startRestore(req map[string]any) (map[string]any, error) {
 		return abort(err)
 	}
 	jobID := job["id"].(string)
-	go d.restoreWorker(jobID, uploadID, pyStr(output["sha256"]), manifest, passphrase, restoreSSH, scope, lock)
+	go d.restoreWorker(jobID, uploadID, pyStr(output["sha256"]), manifest, passphrase, scope, lock)
 	return map[string]any{"ok": true, "job_id": jobID}, nil
 }
 
