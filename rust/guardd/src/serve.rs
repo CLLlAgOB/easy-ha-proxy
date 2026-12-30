@@ -7,10 +7,10 @@ use guardd_core::api::{
 use guardd_core::constants::{
     utc_now_f, DATABASE_RESET_RULE, ENGINE_FAILING_RULE, MODE_OFF, SETTINGS_UNREADABLE_RULE,
 };
-use guardd_core::engine::{self, Engine, Shared};
+use guardd_core::engine::{self, effective_mode, Engine, Shared};
 use guardd_core::reqlog::RequestLog;
-use guardd_core::runtime::load_config;
-use guardd_core::secdb::SecurityDatabase;
+use guardd_core::runtime::{load_config, GuardConfig};
+use guardd_core::secdb::{SecurityDatabase, DAMAGE_SEEN};
 use guardd_core::watchdog;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +99,23 @@ fn wait_with_pings(deadline: Instant) -> bool {
 /// not end cleanly, and the database is checked before it is used.
 fn running_marker(path: &str) -> String {
     format!("{path}.running")
+}
+
+/// Ends a run: the marker goes, unless the database was found damaged. The
+/// next start then checks it as after a crash, and replaces it.
+fn clear_running_marker(path: &str) {
+    if DAMAGE_SEEN.load(Ordering::SeqCst) {
+        eprintln!("[WARNING] easy-ha-proxy-guardd: security database {path} is damaged; the next start checks it");
+        return;
+    }
+    let _ = std::fs::remove_file(running_marker(path));
+}
+
+/// Nothing to do: protection is off, in the file and in the panel's choice,
+/// and requests are not recorded. Switched off only in the panel, guardd
+/// still runs, or the panel could not switch it on again.
+fn stays_idle(db: &SecurityDatabase, config: &GuardConfig, want_requests: bool) -> bool {
+    config.mode == MODE_OFF && effective_mode(db, config) == MODE_OFF && !want_requests
 }
 
 /// Whether an open error says the file is damaged, not merely unreachable.
@@ -243,6 +260,7 @@ fn open_database(
                         }
                     }
                 }
+                DAMAGE_SEEN.store(false, Ordering::SeqCst);
                 let _ = std::fs::write(running_marker(path), std::process::id().to_string());
                 if failed > 0 {
                     eprintln!("[INFO] easy-ha-proxy-guardd: security database {path} opened");
@@ -316,7 +334,7 @@ pub fn run(paths: Paths) -> ExitCode {
     let overrides = load_overrides(&db);
     let merged = Arc::new(apply_overrides(&shipped, &overrides));
     let want_requests = request_log_wanted(&db, &config);
-    if config.mode == MODE_OFF && !want_requests {
+    if stays_idle(&db, &config, want_requests) {
         eprintln!(
             "[INFO] easy-ha-proxy-guardd: Adaptive protection is off in {}; idling",
             paths.config
@@ -334,7 +352,7 @@ pub fn run(paths: Paths) -> ExitCode {
         while !STOP.load(Ordering::SeqCst) {
             wait_with_pings(Instant::now() + Duration::from_secs(5));
         }
-        let _ = std::fs::remove_file(running_marker(&paths.database));
+        clear_running_marker(&paths.database);
         return ExitCode::SUCCESS;
     }
     let requests = if want_requests {
@@ -513,7 +531,7 @@ pub fn run(paths: Paths) -> ExitCode {
     eprintln!("[INFO] easy-ha-proxy-guardd: Received signal; shutting down");
     match served {
         Ok(()) if collected.is_ok() && !crashed.load(Ordering::SeqCst) => {
-            let _ = std::fs::remove_file(running_marker(&paths.database));
+            clear_running_marker(&paths.database);
             ExitCode::SUCCESS
         }
         Ok(()) => {
@@ -523,6 +541,82 @@ pub fn run(paths: Paths) -> ExitCode {
         Err(e) => {
             eprintln!("[ERROR] easy-ha-proxy-guardd: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guardd_core::secdb::NewEvent;
+
+    // Damage that appears while guardd runs is repaired by the next start,
+    // though the stop before it was a clean one.
+    #[test]
+    fn a_database_damaged_while_running_is_replaced_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("guardd-damage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("security.db").to_string_lossy().into_owned();
+        let events: Vec<NewEvent> = (0..5000)
+            .map(|i| NewEvent {
+                ts: 1_800_000_000 + i,
+                ip: format!("192.0.2.{}", i % 250),
+                event_type: "SCANNER_PATH_PROBE".into(),
+                source: "test".into(),
+                detail: format!("/path-{i}"),
+                ..Default::default()
+            })
+            .collect();
+
+        let (db, note) = open_database(&path, None).unwrap();
+        assert!(note.is_none());
+        db.record_events(&events).unwrap();
+        drop(db);
+        clear_running_marker(&path);
+        assert!(!std::path::Path::new(&running_marker(&path)).exists());
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let from = bytes.len() * 3 / 4;
+        bytes[from..].fill(0xA5);
+        std::fs::write(&path, bytes).unwrap();
+        let (db, note) = open_database(&path, None).unwrap();
+        assert!(note.is_none(), "nothing says so yet");
+        assert!(db.record_events(&events).is_err());
+        drop(db);
+        clear_running_marker(&path);
+
+        let (db, note) = open_database(&path, None).unwrap();
+        assert!(note.is_some(), "replaced");
+        db.record_events(&events).unwrap();
+        drop(db);
+        clear_running_marker(&path);
+        assert!(!std::path::Path::new(&running_marker(&path)).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_mode_chosen_in_the_panel_keeps_guardd_running() {
+        for (file, chosen, want_requests, idle) in [
+            ("off", "enforce", false, false),
+            ("off", "monitor", false, false),
+            ("off", "", false, true),
+            ("off", "off", false, true),
+            ("off", "", true, false),
+            // The panel must be able to switch it on again.
+            ("enforce", "off", false, false),
+        ] {
+            let db = SecurityDatabase::open(":memory:").unwrap();
+            db.set_state("mode_override", chosen).unwrap();
+            let config = GuardConfig {
+                mode: file.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                stays_idle(&db, &config, want_requests),
+                idle,
+                "file {file}, panel {chosen:?}, request log {want_requests}"
+            );
         }
     }
 }

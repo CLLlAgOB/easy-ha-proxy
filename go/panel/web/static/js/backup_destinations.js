@@ -144,7 +144,7 @@
   async function remove(name) {
     status(t("Deleting…"));
     const { ok, payload } = await api("/api/destinations/delete", { name });
-    status(ok ? t("Deleted") : payload.error || t("Could not delete it"));
+    status(ok ? t("Deleted") : t(payload.error || "Could not delete it"));
     refresh();
   }
 

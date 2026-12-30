@@ -86,6 +86,8 @@
     "Enter true or false, a number of seconds, or a duration such as 365d.": "Введите true или false, число секунд или длительность, например 365d.",
     "The panel manages your Let's Encrypt certificate and lets you issue or renew it here.": "Панель управляет сертификатом Let's Encrypt. Здесь его можно выпустить или продлить.",
     "HTTP-01 verifies the domain over port 80. DNS-01 uses a saved DNS provider profile to create a TXT record. It can verify a domain when port 80 is unreachable and is required for a wildcard certificate.": "HTTP-01 проверяет домен через порт 80. DNS-01 создаёт TXT-запись через сохранённый профиль DNS-провайдера. Этот способ работает, даже если порт 80 недоступен, и требуется для сертификата с маской (например, *.example.com).",
+    "Invalid backend address on row ": "Неверный адрес бэкенда в строке ",
+    "Invalid backend port on row ": "Неверный порт бэкенда в строке ",
     "Enter one name per line. These names are included in the certificate only. Add a wildcard name here so that you can add new subdomains to the site's alternative names without reissuing the certificate.": "Введите по одному имени на строку. Эти имена используются только в сертификате. Добавьте сюда имя с маской, чтобы потом добавлять новые поддомены в список альтернативных имён сайта без перевыпуска сертификата.",
     "Pinning by IP address replaces the balance algorithm above.": "Привязка по IP-адресу заменяет алгоритм из поля balance выше.",
     "Not in the certificate:": "Нет в сертификате:",

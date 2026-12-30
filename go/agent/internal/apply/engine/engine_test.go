@@ -548,3 +548,42 @@ func TestLineInFileLeavesALineThatSaysTheSame(t *testing.T) {
 		t.Fatalf("another value is not replaced: %+v", c)
 	}
 }
+
+// A fresh server runs its own package updates right after the first boot.
+func TestAptWaitsForAnotherPackageManager(t *testing.T) {
+	saved := aptListsSleep
+	t.Cleanup(func() { aptListsSleep = saved })
+	aptListsSleep = func(time.Duration) {}
+	const locked = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 812 (apt-get)"
+	for _, tc := range []struct {
+		name, answer    string
+		failures, calls int
+		fails           bool
+	}{
+		{"held for a moment", locked, 2, 3, false},
+		{"held for good", locked, 1000, aptListsAttempts, true},
+		{"another error", "E: The repository has no Release file", 1000, 1, true},
+	} {
+		f := newFake(t)
+		calls := 0
+		f.System.Exec = func(string, ...string) (string, int, error) {
+			if calls++; calls <= tc.failures {
+				return tc.answer, 100, nil
+			}
+			return "", 0, nil
+		}
+		err := (&AptCache{}).Apply(f.System, Change{})
+		if (err != nil) != tc.fails || calls != tc.calls {
+			t.Errorf("%s: %d calls, %v", tc.name, calls, err)
+		}
+	}
+	for _, r := range []interface{ Apply(*System, Change) error }{&Packages{missing: []string{"socat"}}, &AptInstall{missing: []string{"socat"}}} {
+		f := newFake(t)
+		if err := r.Apply(f.System, Change{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(f.calls, "\n"); !strings.Contains(got, "-o DPkg::Lock::Timeout=300") {
+			t.Errorf("%T does not wait: %s", r, got)
+		}
+	}
+}

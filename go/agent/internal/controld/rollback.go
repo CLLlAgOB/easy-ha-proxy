@@ -650,7 +650,71 @@ func (d *Daemon) rollbackConfigTransactionLocked(state map[string]any, reason st
 	if err := d.persistConfigTransaction(state); err != nil {
 		return nil, err
 	}
+	if onlyChecksFailed(state) {
+		go d.recheckRollback(pyx.StrOr(state["transaction_id"]), rollbackRecheckPause)
+	}
 	return d.sanitizedStatus(state), nil
+}
+
+// After a restart of the host the panel and Authelia take longer to start than
+// the checks of a rollback wait.
+const rollbackRechecks = 40
+
+var rollbackRecheckPause = 15 * time.Second
+
+// onlyChecksFailed says that everything is back and only the services had not
+// answered yet.
+func onlyChecksFailed(state map[string]any) bool {
+	rb, _ := state["rollback"].(map[string]any)
+	return state["state"] == "rollback_failed" && pyx.Truthy(rb["sources_ok"]) && pyx.Truthy(rb["reload_ok"]) &&
+		pyx.Truthy(rb["admin_allowlist_ok"]) && pyx.Truthy(rb["geoip_ok"])
+}
+
+// recheckRollback settles such a rollback once the services answer.
+func (d *Daemon) recheckRollback(id string, pause time.Duration) {
+	for range rollbackRechecks {
+		time.Sleep(pause)
+		if !d.guarded.TryLock() {
+			continue
+		}
+		done, err := d.recheckRollbackLocked(id)
+		d.guarded.Unlock()
+		if err != nil {
+			log.Printf("The rolled back HAProxy configuration could not be checked again: %v", err)
+		}
+		if done {
+			return
+		}
+	}
+}
+
+func (d *Daemon) recheckRollbackLocked(id string) (bool, error) {
+	state, err := d.loadConfigTransaction()
+	if err != nil {
+		return false, err
+	}
+	if state == nil || !transactionMatches(state, id) || !onlyChecksFailed(state) {
+		return true, nil
+	}
+	stored, _ := state["control_plane_checks"].([]any)
+	checks := []map[string]any{}
+	for _, check := range checksFromState(stored) {
+		checks = append(checks, d.probeControlPlaneService(check))
+	}
+	if !allOK(checks) {
+		return false, nil
+	}
+	rb := state["rollback"].(map[string]any)
+	rb["ok"], rb["checks"], rb["failure"] = true, listOfMaps(checks), ""
+	state["state"], state["failure"] = "rolled_back", ""
+	for _, k := range []string{"previous_config_b64", "previous_sources", "admin_allowlist", "geoip"} {
+		delete(state, k)
+	}
+	if err := d.persistConfigTransaction(state); err != nil {
+		return false, err
+	}
+	log.Print("The critical services answer again: the HAProxy configuration is rolled back")
+	return true, nil
 }
 
 func (d *Daemon) expireConfigTransactionLocked() (map[string]any, error) {

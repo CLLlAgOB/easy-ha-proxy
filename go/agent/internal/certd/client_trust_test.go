@@ -98,12 +98,6 @@ func TestPrepareClientTrustKeepsTheLegacyBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := PrepareClientAuthMaterial(opts, []string{"office", "unselected"}); err == nil {
-		t.Fatal("prepared an authority outside the client trust selection")
-	}
-	if _, err := os.Stat(filepath.Join(mtlsDir, "trust-office.pem")); !os.IsNotExist(err) {
-		t.Fatalf("preparation wrote a partial trust store: %v", err)
-	}
 	if err := PrepareClientAuthMaterial(opts, []string{"office"}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +106,56 @@ func TestPrepareClientTrustKeepsTheLegacyBundle(t *testing.T) {
 	}
 	if got, err := os.ReadFile(legacy); err != nil || string(got) != "existing bundle" {
 		t.Fatalf("legacy bundle modified, read error %v", err)
+	}
+}
+
+// Releases before 1.3.4 let an authority be taken off the list, or deleted,
+// under a site that names it. Such a gateway must update, and nobody may get
+// in with a certificate of that authority.
+func TestARemovedAuthorityGetsAStoreThatAcceptsNobody(t *testing.T) {
+	root := t.TempDir()
+	caDir, mtlsDir := filepath.Join(root, "ca"), filepath.Join(root, "mtls")
+	authority, authorityPEM := testAuthority(t)
+	external := filepath.Join(caDir, "external")
+	writeTestFile(t, filepath.Join(external, "office.pem"), string(authorityPEM))
+	writeTestFile(t, filepath.Join(external, "unticked.pem"), string(authorityPEM))
+	list := filepath.Join(caDir, mtlsTrustFile)
+	writeTestFile(t, list, `{"ids": ["office", "deleted"]}`)
+	writeTestFile(t, filepath.Join(mtlsDir, mtlsRevokedName), "")
+	opts := Options{CARootDir: caDir, MTLSDir: mtlsDir}
+	ids := []string{"deleted", "office", "unticked"}
+	if removed, err := RemovedClientAuthorities(opts, ids); err != nil || !reflect.DeepEqual(removed, []string{"deleted", "unticked"}) {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	if err := PrepareClientAuthMaterial(opts, ids); err != nil {
+		t.Fatal(err)
+	}
+	for id, trusted := range map[string]bool{"office": true, "deleted": false, "unticked": false} {
+		raw, err := os.ReadFile(filepath.Join(mtlsDir, "trust-"+id+".pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(raw) {
+			t.Fatalf("%s: HAProxy needs a certificate in the store", id)
+		}
+		_, err = authority.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+		if (err == nil) != trusted {
+			t.Errorf("%s: trusted %v, want %v", id, err == nil, trusted)
+		}
+	}
+
+	// A damaged or missing list is no reason to shut everybody out.
+	for _, text := range []string{"{", `{"version": 1}`} {
+		writeTestFile(t, list, text)
+		if err := PrepareClientAuthMaterial(opts, []string{"office"}); err == nil {
+			t.Errorf("list %q: taken for an empty one", text)
+		}
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareClientAuthMaterial(opts, []string{"office"}); err == nil {
+		t.Error("a missing list: taken for an empty one")
 	}
 }

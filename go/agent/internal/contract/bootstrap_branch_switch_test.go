@@ -154,3 +154,59 @@ func TestBootstrapFailedFetchLeavesTheCurrentCheckoutUntouched(t *testing.T) {
 		t.Fatalf("payload %q", raw)
 	}
 }
+
+// replace executes the block that takes the place of a source without Git,
+// with these stand-ins for its commands.
+func replaceSource(t *testing.T, source, commands string) error {
+	t.Helper()
+	text := read(t, "install-local.sh")
+	_, block, ok := strings.Cut(text, "elif [[ -e \"${source_dir}\" ]]; then\n")
+	if !ok {
+		t.Fatal("the replacement block is not in install-local.sh")
+	}
+	block, _, _ = strings.Cut(block, "\nelse\n")
+	cmd := exec.Command("bash", "-c", "set -Eeuo pipefail\nlog() { :; }\ndie() { echo \"$*\" >&2; exit 1; }\n"+commands+"\n"+block)
+	cmd.Env = append(os.Environ(), "source_dir="+source, "branch=main", "repository=https://git.example.com/project.git")
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	return err
+}
+
+func TestAnUnmanagedSourceStaysUntilTheNewOneIsThere(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("needs bash")
+	}
+	const cloned = `git() { mkdir "${@: -1}"; echo new > "${@: -1}/payload"; }`
+	for _, tc := range []struct {
+		name, commands, payload string
+		entries                 int
+		fails                   bool
+	}{
+		{"no network", `git() { mkdir "${@: -1}"; return 128; }`, "old\n", 1, true},
+		{"cannot be moved in", cloned + "\n" + `mv() { [[ "$1" == *.new ]] && return 1; command mv "$@"; }`, "old\n", 2, true},
+		{"downloaded", cloned, "new\n", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			source := filepath.Join(root, "source")
+			// An earlier attempt was cut off.
+			for _, dir := range []string{source, source + ".new"} {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "payload"), []byte("old\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := replaceSource(t, source, tc.commands); (err != nil) != tc.fails {
+				t.Fatal(err)
+			}
+			if raw, _ := os.ReadFile(filepath.Join(source, "payload")); string(raw) != tc.payload {
+				t.Fatalf("source %q", raw)
+			}
+			if left, _ := os.ReadDir(root); len(left) != tc.entries {
+				t.Fatalf("%v", left)
+			}
+		})
+	}
+}

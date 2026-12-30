@@ -2036,3 +2036,21 @@ func TestRandomDraftsKeepEverySitesAnswers(t *testing.T) {
 		}
 	}
 }
+
+// The trash page restores a site the way its handler is registered: with the
+// access rule of the site following it.
+func TestASiteRestoredFromTheTrashTakesItsRuleAlong(t *testing.T) {
+	restorer := testDeps.trashRestorers["site"]
+	t.Cleanup(func() { testDeps.trashRestorers["site"] = restorer })
+	f := startSites(t, "- {domain: app.example.test, policy: two_factor, subject: ['group:admins']}\n", site("old", "app.example.test", true))
+	simpleFixture(t, accessBaseYML, "sites: []\n")
+	app := testApp(t)
+	app.registerSiteRoutes()
+	back := site("back", "back.example.test", true)
+	if ok, msg, _ := app.Deps.trashRestorers["site"](testDeps.NewOp(), back, nil); !ok {
+		t.Fatal(msg)
+	}
+	if got := decide(t, f.ruleList(t), "back.example.test", "user:gus", "192.0.2.1", "/"); got != "one_factor" {
+		t.Errorf("the restored site answers %s\n%s", got, f.rules)
+	}
+}

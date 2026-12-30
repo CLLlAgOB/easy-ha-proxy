@@ -548,3 +548,23 @@ func TestASettledOperationPublishesItsResultAgain(t *testing.T) {
 		t.Fatal("an older operation replaced the last one")
 	}
 }
+
+// The ban service may have lifted a ban since the snapshot was taken; an
+// update must insist on equal tables, the way back must not.
+func TestADifferentTableStopsTheUpdateButNotItsRollback(t *testing.T) {
+	s := newStoppedUpdate(t)
+	s.tables["seed.sock"] = errors.New("missing=1")
+	if _, err := s.e.awaitTables(filepath.Join(s.e.Directory, "seed.sock")); err == nil {
+		t.Fatal("the update went on with other tables")
+	}
+	if err := s.e.rollbackLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strVal(s.e.State["phase"]); got != "rolled_back" {
+		t.Fatalf("phase %s", got)
+	}
+	if len(strSlice(s.e.State["recovery_warnings"])) != 1 {
+		t.Fatalf("warnings: %v", s.e.State["recovery_warnings"])
+	}
+	s.settled(s.original)
+}

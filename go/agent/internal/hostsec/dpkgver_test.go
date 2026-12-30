@@ -111,3 +111,18 @@ func TestParseAptConfigShell(t *testing.T) {
 		t.Fatalf("unexpected apt-config parse: %+v", vals)
 	}
 }
+
+// A server with many packages lists more than the output tail kept for logs;
+// the names from the start of the alphabet must not get lost.
+func TestInstalledPackagesAreReadWhole(t *testing.T) {
+	saved := runCommand
+	t.Cleanup(func() { runCommand = saved })
+	runCommand = func(_ []string, opts cmdOpts) (int, string, error) {
+		return saved([]string{"/bin/sh", "-c", `i=1000; while [ $i -lt 6000 ]; do
+printf 'package%s:amd64\tinstalled\tinstall\t1.0-%s\n' $i $i; i=$((i+1)); done`}, opts)
+	}
+	got, err := queryInstalledPackages()
+	if err != nil || len(got) != 5000 || got[0].FullName != "package1000:amd64" {
+		t.Fatalf("%d packages, %v", len(got), err)
+	}
+}

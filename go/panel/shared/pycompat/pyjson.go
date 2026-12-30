@@ -116,6 +116,8 @@ func pyJSONValue(b *strings.Builder, v any, o JSONOpts, level int) error {
 			m.Set(k, x[k])
 		}
 		return writeJSONMap(b, m, o, level)
+	case pyyaml.Timestamp:
+		writeJSONString(b, string(x), o.EnsureASCII)
 	default:
 		if o.DefaultStr {
 			writeJSONString(b, jinja.Str(v), o.EnsureASCII)

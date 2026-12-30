@@ -41,16 +41,33 @@ func (a *AptCache) Check(sys *System) (Change, error) {
 	return Change{Needed: true, Summary: "refresh the package lists"}, nil
 }
 
+// AptLockTimeout makes apt-get wait for another package manager: a fresh
+// server runs its own updates right after the first boot.
+const AptLockTimeout = "DPkg::Lock::Timeout=300"
+
+// "apt-get update" has no such option for the lock of the package lists.
+const (
+	aptListsAttempts = 60
+	aptListsPause    = 5 * time.Second
+)
+
+var aptListsSleep = time.Sleep
+
 func (a *AptCache) Apply(sys *System, _ Change) error {
-	out, code, err := sys.Exec("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update", "-q",
-		"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
-	if err != nil {
-		return err
+	for attempt := 1; ; attempt++ {
+		out, code, err := sys.Exec("env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "apt-get", "update", "-q",
+			"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
+		if err != nil {
+			return err
+		}
+		if code == 0 {
+			return nil
+		}
+		if attempt >= aptListsAttempts || !strings.Contains(out, "Could not get lock") {
+			return fmt.Errorf("apt-get update: exit %d %s", code, strings.TrimSpace(out))
+		}
+		aptListsSleep(aptListsPause)
 	}
-	if code != 0 {
-		return fmt.Errorf("apt-get update: exit %d %s", code, strings.TrimSpace(out))
-	}
-	return nil
 }
 
 // AptInstall is the apt module installing packages, with optional version
@@ -167,7 +184,7 @@ func (a *AptInstall) Apply(sys *System, _ Change) error {
 	}
 	args := append(env, "apt-get", "install", "-y", "-q")
 	args = append(args, keepConffiles...)
-	args = append(args, "-o", "DPkg::Lock::Timeout=60",
+	args = append(args, "-o", AptLockTimeout,
 		"-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30")
 	args = append(args, a.missing...)
 	out, code, err := sys.Exec("env", args...)

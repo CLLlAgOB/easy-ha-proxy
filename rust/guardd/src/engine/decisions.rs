@@ -605,7 +605,7 @@ impl Engine {
                 "guardd",
                 Some(true),
                 format!("Adaptive protection keeps failing: {err}"),
-                "The summary names what fails. Bans that run out are still lifted; a failing database (a full disk is the usual cause) keeps new findings and bans from being recorded, a log read late or not at all keeps detection behind. The service journal of easy-ha-proxy-guardd has the details.".into(),
+                "The summary names what fails. Bans that run out are still lifted; a failing database keeps new findings and bans from being recorded (a full disk is the usual cause; a damaged file is replaced when guardd is restarted), a log read late or not at all keeps detection behind. The service journal of easy-ha-proxy-guardd has the details.".into(),
             );
         } else {
             self.queue_alert(

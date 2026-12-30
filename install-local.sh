@@ -37,6 +37,26 @@ die() {
   exit 1
 }
 
+# A fresh server runs its own package updates right after the first boot, and
+# "apt-get update" has no option to wait for them.
+apt_update() {
+  local attempt output
+  output="$(mktemp)"
+  for attempt in $(seq 1 60); do
+    if LC_ALL=C apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 2>&1 | tee "${output}"; then
+      rm -f -- "${output}"
+      return 0
+    fi
+    grep -qF 'Could not get lock' "${output}" || break
+    if [[ "${attempt}" -eq 1 ]]; then
+      log "Waiting for another package manager to finish"
+    fi
+    sleep 5
+  done
+  rm -f -- "${output}"
+  return 1
+}
+
 # The branch this gateway follows, which checks compare with and updates
 # fetch: an explicit EASY_HA_PROXY_BRANCH, else the branch the installer
 # recorded in metadata.yml (the alpha channel records alpha), else main.
@@ -114,7 +134,7 @@ fi
 if [[ "${skip_bootstrap_dependencies}" != "true" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   log "Installing bootstrap dependencies"
-  apt-get update -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+  apt_update || die "The package lists could not be updated."
   # On a fresh image this upgrades git and libraries. needrestart would then
   # restart the services using them, systemd-resolved among them, and the
   # clone below would fail with "Could not resolve host" while the resolver
@@ -122,7 +142,7 @@ if [[ "${skip_bootstrap_dependencies}" != "true" ]]; then
   # OS security page or by the next reboot.
   NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l \
     apt-get install -y --no-install-recommends ca-certificates curl git openssl \
-      -o DPkg::Lock::Timeout=60 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+      -o DPkg::Lock::Timeout=300 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
 fi
 
 # Any resolver restart (needrestart above, cloud-init, a DHCP renewal) leaves
@@ -160,10 +180,21 @@ elif [[ -d "${source_dir}/.git" ]]; then
   fetched_revision="$(git -C "${source_dir}" rev-parse --verify 'FETCH_HEAD^{commit}')"
   git -C "${source_dir}" reset --hard "${fetched_revision}"
 elif [[ -e "${source_dir}" ]]; then
+  # The source in place keeps working until the new one is complete.
+  staged_source="${source_dir}.new"
+  rm -rf -- "${staged_source}"
+  log "Downloading ${repository} (${branch})"
+  if ! git clone --depth=1 --branch "${branch}" "${repository}" "${staged_source}"; then
+    rm -rf -- "${staged_source}"
+    die "The source could not be downloaded; ${source_dir} was left as it is."
+  fi
   backup="${source_dir}.before-install.$(date -u +%Y%m%dT%H%M%SZ)"
   log "Moving the existing unmanaged source directory to ${backup}"
   mv "${source_dir}" "${backup}"
-  git clone --depth=1 --branch "${branch}" "${repository}" "${source_dir}"
+  if ! mv "${staged_source}" "${source_dir}"; then
+    mv "${backup}" "${source_dir}"
+    die "The downloaded source could not be put in place; ${source_dir} was left as it is."
+  fi
 else
   log "Downloading ${repository} (${branch})"
   git clone --depth=1 --branch "${branch}" "${repository}" "${source_dir}"

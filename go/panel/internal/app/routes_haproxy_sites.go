@@ -28,7 +28,6 @@ func (c *Ctx) File(name string) (string, []byte, bool, error) {
 }
 
 func (a *App) registerSiteRoutes() {
-	a.Deps.trashRestorers["site"] = a.Deps.sitesService().RestoreSite
 	a.Handle("routes.haproxy_site_save", func(c *Ctx) error {
 		payloadV, err := c.JSONBody()
 		if err != nil {

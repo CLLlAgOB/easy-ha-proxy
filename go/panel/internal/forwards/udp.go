@@ -486,9 +486,24 @@ func (service *Service) RestoreUDPForward(op *haproxy.Op, entry *pycompat.Map, _
 			return false, c, pyyaml.NewMap()
 		}
 	}
+	presets, err := service.loadPresets()
+	if err != nil {
+		return false, err.Error(), pyyaml.NewMap()
+	}
+	entry, warning := backendsets.Refresh(entry, presets, func(e *pycompat.Map) error {
+		ok, msg, clean := service.NormalizeUDPEntry(e, presets, true)
+		if !ok {
+			return &validation.ValueError{Msg: msg}
+		}
+		for _, k := range e.Keys() {
+			e.Delete(k)
+		}
+		clean.Each(func(k, v any) { e.Set(k, v) })
+		return nil
+	})
 	forwards = append(forwards, entry)
 	data.Delete("udp")
 	data.Set("udp_forwards", forwards)
 	ok, msg := service.WriteAndApplyUDP(data)
-	return ok, msg, pyyaml.NewMap()
+	return ok, msg, pycompat.NewMap("warning", warning)
 }

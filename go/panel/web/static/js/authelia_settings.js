@@ -300,7 +300,7 @@
         const prefix = error.status === 400
           ? t("Check the email settings")
           : t("Failed to save email settings");
-        setResult(`${prefix}: ${error.message}`, false);
+        setResult(`${prefix}: ${t(error.message)}`, false);
       }
     } finally {
       setBusy(false);

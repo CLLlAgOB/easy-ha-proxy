@@ -25,14 +25,22 @@ func OpenDirectory(path string, createMode uint32) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	at := ""
 	for name := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
 		if name == "" {
 			continue
 		}
+		at += "/" + name
 		next, err := unix.Openat(fd, name, flags, 0)
 		if createMode != 0 && errors.Is(err, unix.ENOENT) {
 			if err = unix.Mkdirat(fd, name, createMode); err == nil || errors.Is(err, unix.EEXIST) {
 				next, err = unix.Openat(fd, name, flags, 0)
+			}
+		}
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			var st unix.Stat_t
+			if unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				err = fmt.Errorf("%s is a symbolic link, which is refused here; use a bind mount instead: %w", at, err)
 			}
 		}
 		_ = unix.Close(fd)

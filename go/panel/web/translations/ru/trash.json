@@ -5,7 +5,7 @@
   },
   "messages": {
     "Trash": "Корзина",
-    "Deleted sites, TCP proxies, UDP forwards, certificates, certificate authorities, DNS profiles and certificate delivery targets wait here before they are removed for good. Restoring puts an item back exactly as it was, provided nothing of the same name has taken its place.": "Удалённые сайты, TCP-прокси, UDP-пробросы, сертификаты, центры сертификации, DNS-профили и цели доставки сертификатов хранятся здесь, прежде чем будут удалены окончательно. Восстановление возвращает объект в точности таким, каким он был, если его место не занял объект с тем же именем.",
+    "Deleted sites, TCP proxies, UDP forwards, certificates, certificate authorities, DNS profiles and certificate delivery targets wait here before they are removed for good. Restoring puts an item back as it was, provided nothing of the same name has taken its place; an entry that uses a backend set gets the addresses the set has now.": "Удалённые сайты, TCP-прокси, UDP-пробросы, сертификаты, центры сертификации, DNS-профили и цели доставки сертификатов хранятся здесь, прежде чем будут удалены окончательно. Восстановление возвращает объект в прежнем виде, если за это время его место не занял другой с тем же именем; запись, связанная с набором бэкендов, получает нынешние адреса набора.",
     "Deleted items": "Удалённые объекты",
     "Keeping": "Хранение",
     "A restored site or TCP proxy is saved but not yet in HAProxy: apply the configuration afterwards. A restored UDP forward is applied at once.": "Восстановленный сайт или TCP-прокси сохраняется, но ещё не попадает в HAProxy: после восстановления примените конфигурацию. Восстановленный UDP-проброс применяется сразу.",

@@ -41,6 +41,13 @@
     "The addresses, roles and weights below come from the set and are changed on the backend sets page; only the port is chosen here.": "Адреса, роли и веса ниже берутся из набора и меняются на странице наборов бэкендов; здесь выбирается только порт.",
     "The addresses and roles below come from the set and are changed on the backend sets page; only the port is chosen here.": "Адреса и роли ниже берутся из набора и меняются на странице наборов бэкендов; здесь выбирается только порт.",
     "Set the backend port for the backend set (1-65535)": "Укажите порт бэкенда для набора бэкендов (1–65535)",
+    "Backend set ": "Набор бэкендов ",
+    " does not exist. The entry keeps the addresses it had and no longer follows a backend set.": " не существует. Запись сохранила прежние адреса и больше не связана с набором бэкендов.",
+    "The entry keeps the addresses it had and no longer follows a backend set.": "Запись сохранила прежние адреса и больше не связана с набором бэкендов.",
+    "The addresses of the backend set are not written correctly; save it again on the Backend sets page": "Адреса набора бэкендов записаны неверно; сохраните его заново на странице «Наборы бэкендов»",
+    "backend_presets must be a list of backend sets": "backend_presets должен быть списком наборов бэкендов",
+    "Address ": "Адрес ",
+    " of a backend set must be an entry with a host": " набора бэкендов должен быть записью с полем host",
     "Type the address": "Указать адрес",
     "Type the addresses": "Указать адреса",
     "A forward takes the set's first primary address as the backend and its first backup address as the backup.": "Проброс берёт первый основной адрес набора как бэкенд, а первый резервный — как резерв."

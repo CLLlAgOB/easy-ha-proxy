@@ -1127,6 +1127,24 @@ func (c *Configd) startStopped() error {
 	return nil
 }
 
+// pullRelayImage downloads the relay's image while Authelia still runs. With
+// mail off the relay is behind a Compose profile, and no update pulls it.
+func (c *Configd) pullRelayImage(st *mailState) error {
+	image := pyStrOr(asMap(asMap(st.compose.Value("services")).Value("mail_relay")).Value("image"))
+	if image == "" {
+		return nil
+	}
+	if rc, _, _, err := c.docker(10*time.Second, nil, "image", "inspect", "--format", "{{.Id}}", image); err == nil && rc == 0 {
+		return nil
+	}
+	rc, _, stderr, err := c.dockerIn(filepath.Dir(c.Opts.ComposeFile), 5*time.Minute, "compose", "-f", c.Opts.ComposeFile,
+		"--profile", "mail-relay", "pull", "mail_relay")
+	if err == nil && rc != 0 {
+		err = newErr("RuntimeError", "docker compose pull failed (rc=%d): %s", rc, pyStrip(stderr))
+	}
+	return err
+}
+
 func (c *Configd) applyMailStack(mode string, recreate bool) (map[string]any, error) {
 	if mode != "relay" {
 		if err := c.restartOrErr(); err != nil {
@@ -1464,15 +1482,18 @@ func (c *Configd) handleMailUpdate(req *pyyaml.Map) map[string]any {
 	if err != nil {
 		return outer(err)
 	}
-	defer unlock()
+	defer func() { unlock() }()
 	st, err := c.loadMailState()
 	if err != nil {
 		return outer(err)
 	}
-	current := c.mailRevision(st)
-	if !hmac.Equal([]byte(revision), []byte(current)) {
+	conflict := func(current string) map[string]any {
 		return map[string]any{"ok": false, "conflict": true,
 			"error": "Mail settings changed after this page was loaded. Reload them and review your changes.", "revision": current}
+	}
+	current := c.mailRevision(st)
+	if !hmac.Equal([]byte(revision), []byte(current)) {
+		return conflict(current)
 	}
 	oldMode := mailMode(st.config)
 	recreate := settings.mode == "relay" && (oldMode != "relay" || c.mailTransportChanged(st, settings))
@@ -1495,6 +1516,34 @@ func (c *Configd) handleMailUpdate(req *pyyaml.Map) map[string]any {
 		r := c.mailSettingsModel(st)
 		r["applied"], r["message"] = true, "Mail settings are already active."
 		return r
+	}
+	if recreate {
+		// The download can take minutes, so other requests are served
+		// meanwhile. What they changed is looked at before anything is written.
+		unlock()
+		unlock = func() {}
+		pullErr := func() error {
+			c.turn.Unlock()
+			defer c.turn.Lock()
+			return c.pullRelayImage(st)
+		}()
+		if pullErr != nil {
+			log.Printf("Could not download the mail relay image: %v", pullErr)
+			return map[string]any{"ok": false, "revision": current,
+				"error": "The mail relay image could not be downloaded, so nothing was changed. Check the connection to Docker Hub, then save again."}
+		}
+		held, err := c.mailLock()
+		if err != nil {
+			return outer(err)
+		}
+		unlock = held
+		if st, err = c.loadMailState(); err != nil {
+			return outer(err)
+		}
+		// The same revision means the same files, so the prepared ones fit.
+		if now := c.mailRevision(st); now != current {
+			return conflict(now)
+		}
 	}
 	if err := c.commitMailFiles(order, updates, st.snapshots); err != nil {
 		if errKind(err) == "MailSettingsConflictError" {

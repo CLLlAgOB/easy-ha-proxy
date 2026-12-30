@@ -2,9 +2,11 @@ package healthd
 
 import (
 	"context"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/alerts"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/haproxy"
 
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -201,5 +203,68 @@ func TestSiteCondition(t *testing.T) {
 	}
 	if alertAfterSeconds("5m") != 300 || alertAfterSeconds(nil) != 300 || alertAfterSeconds(90) != 90 {
 		t.Fatal("alert_after parsing")
+	}
+}
+
+// Sites nobody watches any more take their alerts with them; one that is
+// watched, or a list that cannot be read, closes nothing.
+func TestAlertsOfUnwatchedSitesAreClosed(t *testing.T) {
+	dir := t.TempDir()
+	var retired []string
+	ln, err := net.Listen("unix", filepath.Join(dir, "alertd.sock"))
+	if err != nil {
+		t.Skipf("unix socket: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"active":[{"rule":"site.down","subject":"shop"},{"rule":"certificate.expiring","subject":"other"}],` +
+				`"pending":[{"rule":"site.down","subject":"blog"}]}`))
+			return
+		}
+		var obs alerts.Observation
+		_ = json.NewDecoder(r.Body).Decode(&obs)
+		if obs.Rule != "site.down" || !obs.Retired || obs.Active == nil || *obs.Active {
+			t.Errorf("unexpected report %+v", obs)
+		}
+		retired = append(retired, obs.Subject)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	oldSites, oldSocket := siteAlertsWebsites, siteAlertsSocket
+	siteAlertsWebsites, siteAlertsSocket = filepath.Join(dir, "websites.yml"), filepath.Join(dir, "no-haproxy.sock")
+	t.Cleanup(func() { siteAlertsWebsites, siteAlertsSocket = oldSites, oldSocket })
+	sa := &SiteAlerts{alerts: alerts.NewClient(filepath.Join(dir, "alertd.sock"), "tok"), incidents: map[string]*incident{}}
+	blog := "sites:\n- {name: blog, alert_enabled: true}\n"
+	for _, tc := range []struct{ name, sites, want string }{
+		{"both watched", blog + "- {domain: shop, alert_enabled: true}\n", ""},
+		{"unreadable", "sites: [", ""},
+		{"paused", blog + "- {name: shop, alert_enabled: true, paused: true}\n", "shop"},
+		{"alert off", blog + "- {name: shop, alert_enabled: false}\n", "shop"},
+		{"deleted", blog, "shop"},
+		{"no sites left", "sites: []\n", "shop blog"},
+	} {
+		retired = nil
+		if err := os.WriteFile(siteAlertsWebsites, []byte(tc.sites), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sa.cycle(t.Context())
+		if got := strings.Join(retired, " "); got != tc.want {
+			t.Errorf("%s: closed %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A crash trace goes to the second stream, usual log lines to the first.
+func TestDockerLogsHoldBothStreams(t *testing.T) {
+	for _, tc := range []struct{ out, err, want string }{
+		{"started\n", "panic: crash\n", "started\npanic: crash\n"},
+		{"started", "panic: crash", "started\npanic: crash"},
+		{"started\n", "", "started\n"},
+		{"", "panic: crash\n", "panic: crash\n"},
+	} {
+		st := NewState(testConfig(t), DefaultHealthUnit, func(time.Duration, ...string) (int, string, string) { return 0, tc.out, tc.err })
+		if got := st.LogsDocker("haproxy-admin", 100, 600); got["text"] != tc.want {
+			t.Errorf("%q and %q: %v", tc.out, tc.err, got)
+		}
 	}
 }

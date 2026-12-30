@@ -136,6 +136,7 @@ const (
 	restoreNoRevokedList  = "This ZIP has no list of refused client certificates, because an older version made it. Check the list on this page before you trust an authority for client certificates."
 	restoreRevokedFailed  = "The list of refused client certificates could not be restored. Check it on this page before you trust an authority for client certificates."
 	restoreCannotRenew    = "These Let's Encrypt certificates were restored, but cannot renew, because the ZIP has no matching archived copy. Delete each Let's Encrypt certificate first, then issue it again:"
+	restoreHeldKept       = "These names are held on a standby certificate, so their certificates from the ZIP were not restored:"
 	restoreRefusedRenewal = "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:"
 )
 
@@ -244,7 +245,7 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	}
 	hapTop, leTop, caTop := filepath.Base(hapDir), filepath.Base(leRoot), filepath.Base(caRoot)
 	written, skipped := 0, 0
-	lineages, refused := []string{}, []string{}
+	lineages, refused, held := []string{}, []string{}, []string{}
 	caRestored, revokedSeen, revokedRestored := false, false, false
 	budget := d.Opts.MaxArchiveExpanded
 	// Keep CA mutations and site pauses out of the restore's file updates.
@@ -315,6 +316,20 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 			skipped++
 			continue
 		}
+		// A hold means the operator chose what the name serves.
+		if name := stem(rel[0]); (top == hapTop || top == disabledCertificateFolder) && d.readPin(name) != "" {
+			current, err := os.ReadFile(filepath.Join(hapDir, rel[0]))
+			if os.IsNotExist(err) {
+				current, err = os.ReadFile(filepath.Join(d.disabledCertificateDir(), rel[0]))
+			}
+			if !os.IsNotExist(err) && !bytes.Equal(current, data) {
+				if !containsStr(held, name) {
+					held = append(held, name)
+				}
+				skipped++
+				continue
+			}
+		}
 		writeErr := func() error {
 			switch top {
 			case leTop:
@@ -351,6 +366,9 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	}
 	if len(refused) > 0 {
 		warnings = append(warnings, restoreRefusedRenewal+" "+strings.Join(refused, ", "))
+	}
+	if len(held) > 0 {
+		warnings = append(warnings, restoreHeldKept+" "+strings.Join(held, ", "))
 	}
 	revokedFailed := revokedSeen && !revokedRestored
 	if revokedFailed {

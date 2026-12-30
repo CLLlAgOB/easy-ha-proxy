@@ -2,9 +2,14 @@ package certd
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"os"
@@ -82,12 +87,29 @@ func (d *Daemon) loadClientAuthIDs() []string {
 	return out
 }
 
-func (d *Daemon) caCertificates(caID string) ([]*x509.Certificate, error) {
+// caPath is the certificate file of an authority, there or not.
+func (d *Daemon) caPath(caID string) (string, error) {
 	if caID == "internal" {
 		_, path, err := d.internalCAPaths()
-		if err != nil {
-			return nil, err
-		}
+		return path, err
+	}
+	safe, err := safeSlug(caID)
+	if err != nil {
+		return "", err
+	}
+	ext, err := d.prepareCASubdir("external", false)
+	if err != nil {
+		return "", err
+	}
+	return ensureWithin(ext, filepath.Join(ext, strings.ToLower(safe)+".pem"))
+}
+
+func (d *Daemon) caCertificates(caID string) ([]*x509.Certificate, error) {
+	path, err := d.caPath(caID)
+	if err != nil {
+		return nil, err
+	}
+	if caID == "internal" {
 		if !isFile(path) {
 			return nil, vErr("the internal certificate authority does not exist")
 		}
@@ -97,21 +119,8 @@ func (d *Daemon) caCertificates(caID string) ([]*x509.Certificate, error) {
 		}
 		return loadPEMCertificates(raw)
 	}
-	s, err := safeSlug(caID)
-	if err != nil {
-		return nil, err
-	}
-	safe := strings.ToLower(s)
-	ext, err := d.prepareCASubdir("external", false)
-	if err != nil {
-		return nil, err
-	}
-	path, err := ensureWithin(ext, filepath.Join(ext, safe+".pem"))
-	if err != nil {
-		return nil, err
-	}
 	if !isFile(path) {
-		return nil, vErr("certificate authority %s was not found", pyRepr(safe))
+		return nil, vErr("certificate authority %s was not found", pyRepr(stem(path)))
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -156,16 +165,79 @@ func LockClientAuthStores(dir string) (*os.File, error) {
 	return lock, nil
 }
 
+// RemovedClientAuthorities are the ids that a site names although the authority
+// is no longer trusted for client certificates, or is gone. Releases before
+// 1.3.4 let it be removed while a site used it.
+func RemovedClientAuthorities(opts Options, ids []string) ([]string, error) {
+	d := &Daemon{Opts: opts}
+	list, err := d.clientAuthTrustPath()
+	if err != nil {
+		return nil, err
+	}
+	// A list that cannot be read says nothing about what was removed.
+	raw, err := os.ReadFile(list)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		IDs *[]string `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.IDs == nil {
+		return nil, vErr("the list of authorities trusted for client certificates is damaged: %s", list)
+	}
+	var removed []string
+	for _, id := range ids {
+		path, err := d.caPath(id)
+		if err != nil {
+			return nil, err
+		}
+		if !containsStr(*payload.IDs, id) || !isFile(path) {
+			removed = append(removed, id)
+		}
+	}
+	return removed, nil
+}
+
+// emptyAuthority is a new authority whose key is thrown away: HAProxy needs a
+// certificate in every trust store, and nobody can have one signed by this.
+func emptyAuthority(id string) ([]byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "Removed authority " + id},
+		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(3650 * 24 * time.Hour),
+		BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
 // PrepareClientAuthMaterial prepares only the stores required to validate the
 // candidate. The caller must hold LockClientAuthStores through publication.
 // This never rewrites the bundle or issuer lists of a live legacy configuration.
 func PrepareClientAuthMaterial(opts Options, ids []string) error {
 	d := &Daemon{Opts: opts}
-	trusted := d.loadClientAuthIDs()
+	removed, err := RemovedClientAuthorities(opts, ids)
+	if err != nil {
+		return err
+	}
 	material := make(map[string][]byte, len(ids))
 	for _, id := range ids {
-		if !containsStr(trusted, id) {
-			return vErr("certificate authority %s is not enabled for client authentication", pyRepr(id))
+		if containsStr(removed, id) {
+			if material[id], err = emptyAuthority(id); err != nil {
+				return err
+			}
+			continue
 		}
 		certs, err := d.caCertificates(id)
 		if err != nil {

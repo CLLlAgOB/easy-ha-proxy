@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -857,5 +858,40 @@ func TestCLIReportsOriginalFailureWithAbortSummary(t *testing.T) {
 	}
 	if payload["failure"] != "Persisted guard decisions differ" || payload["phase"] != "aborted" {
 		t.Fatalf("unexpected CLI error payload: %v", payload)
+	}
+}
+
+func TestLongTablesDoNotDriftWhileTheyAreCompared(t *testing.T) {
+	saveMigGlobals(t)
+	rows := make([]TableRow, 50)
+	for i := range rows {
+		rows[i] = TableRow{Address: fmt.Sprintf("192.0.2.%d", i), ExpiryMS: 600_000, GPC0: 1, HasGPT0: true, GPT0: 40}
+	}
+	// Every look at the clock stands for the work on one row.
+	clock, step := time.Unix(1_800_000_000, 0), time.Duration(0)
+	nowFunc = func() time.Time { clock = clock.Add(step); return clock }
+	tableRowsFunc = func(string, string) ([]TableRow, error) { return rows, nil }
+	path := filepath.Join(t.TempDir(), "tables.sqlite")
+	tables := map[string]string{"tbl_ban": ""}
+	if _, err := SnapshotTables("/unused", path, tables); err != nil {
+		t.Fatal(err)
+	}
+	step = 100 * time.Millisecond
+	if _, err := VerifyTables("/unused", path, tables); err != nil {
+		t.Fatal(err)
+	}
+	// The snapshot itself must not promise the last rows more time either.
+	step = time.Second
+	if _, err := SnapshotTables("/unused", path, tables); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var different int
+	if err := db.QueryRow(`SELECT count(DISTINCT expiry) FROM entries`).Scan(&different); err != nil || different != 1 {
+		t.Fatalf("%d different ends, %v", different, err)
 	}
 }

@@ -277,7 +277,10 @@ func (service *Service) SetSitePause(op *haproxy.Op, name, key string, paused, d
 				}
 				others = append(others, o)
 			}
-			if c := service.siteIdentityConflict(updated, others); c != "" {
+			if c := service.siteIdentityConflict(updated, others, false); c != "" {
+				return false, c
+			}
+			if c := service.resumeRefusal(updated); c != "" {
 				return false, c
 			}
 		}
@@ -366,6 +369,31 @@ func (service *Service) normalizeSiteGeoCountries(value any) ([]any, error) {
 		return nil, &validation.ValueError{Msg: "Select these countries on the global GeoIP page first: " + strings.Join(unavailable, ", ")}
 	}
 	return pycompat.StrList(normalized...), nil
+}
+
+func (service *Service) untrustedClientCA(ca string) string {
+	if trusted := service.ClientAuthCAIDs(); trusted != nil && !trusted[ca] {
+		return fmt.Sprintf("The certificate authority %s is not trusted for client authentication. Enable it on the Certificates page first.", pycompat.Repr(ca))
+	}
+	return ""
+}
+
+// siteClientCARefusal is untrustedClientCA for a stored site.
+func (service *Service) siteClientCARefusal(site *pycompat.Map) string {
+	mode, ca := pycompat.OrStr(site.Value("mtls_mode")), pycompat.OrStr(site.Value("mtls_ca_id"))
+	if mode != "optional" && mode != "required" || ca == "" {
+		return ""
+	}
+	return service.untrustedClientCA(ca)
+}
+
+// resumeRefusal is what the editor would say about a site that comes back into
+// service: its country or authority may have gone while it was not in use.
+func (service *Service) resumeRefusal(site *pycompat.Map) string {
+	if _, err := service.normalizeSiteGeoCountries(site.Value("geo_countries")); err != nil {
+		return err.Error()
+	}
+	return service.siteClientCARefusal(site)
 }
 
 func normalizeNameList(value any, label string, limit int) ([]string, error) {
@@ -469,7 +497,7 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 		gate := pycompat.NewMap("name", name, "domain", domain, "access_gate", true, "authelia_enabled", true, "allow_ips", []any{},
 			"tcp_passthrough", false, "zero_trust", false, "redirect_to_https", true, "access_portal_enabled", true)
 		startWithDefaultCertificateSource(gate, cv)
-		if c := service.siteIdentityConflict(gate, sites); c != "" {
+		if c := service.siteIdentityConflict(gate, sites, false); c != "" {
 			return false, c
 		}
 		service.discardAccessPage(name)
@@ -528,7 +556,7 @@ func (service *Service) AddSiteMinimal(op *haproxy.Op, name, domain, backendIP s
 	if configErr == nil {
 		startWithDefaultCertificateSource(site, cv)
 	}
-	if c := service.siteIdentityConflict(site, sites); c != "" {
+	if c := service.siteIdentityConflict(site, sites, false); c != "" {
 		return false, c
 	}
 	sites = append(sites, site)
@@ -700,17 +728,19 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 	if err != nil {
 		return false, err.Error(), info
 	}
-	var ok bool
+	var ok, pageOnly bool
 	var msg string
 	func() {
 		defer release()
+		cv, err := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
+		if err != nil {
+			msg = err.Error()
+			return
+		}
 		if entry.Value("access_gate") == true {
-			cv, _ := haproxy.LoadYAML(service.config.Proxy.ConfigYAML)
-			if cv != nil {
-				if v, has := cv.Get("authelia_enabled"); has && v == false {
-					msg = "Enable Authelia before restoring a service site"
-					return
-				}
+			if v, has := cv.Get("authelia_enabled"); has && v == false {
+				msg = "Enable Authelia before restoring a service site"
+				return
 			}
 		}
 		data, err := haproxy.LoadYAML(service.config.Proxy.WebsitesYAML)
@@ -723,10 +753,35 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 			msg = "Invalid websites.yml structure (expected a sites list)"
 			return
 		}
-		if c := service.siteIdentityConflict(entry, sites); c != "" {
+		// The deletion of an access page took its text and files at once. When
+		// the site itself came back another way, they are still in the trash.
+		if entry.Value("access_gate") == true && page != "" && slices.ContainsFunc(sites, func(s any) bool {
+			return pycompat.Get(s, "access_gate") == true && validation.PyEqual(pycompat.Get(s, "name"), entry.Value("name"))
+		}) && service.config.RestoreTrashedPortal(pycompat.StrOrEmpty(entry.Value("name")), page) == "restored" {
+			ok, pageOnly = true, true
+			msg = "The site was there already and keeps its present settings; only the text and files of its access page were put back."
+			info.Set("page_only", true)
+			info.Set("warning", msg)
+			return
+		}
+		if c := service.siteIdentityConflict(entry, sites, false); c != "" {
 			msg = c
 			return
 		}
+		// Without the country nothing at all can be applied, not even a paused site.
+		if _, err := service.normalizeSiteGeoCountries(entry.Value("geo_countries")); err != nil {
+			msg = err.Error()
+			return
+		}
+		presets := backendsets.FromVars(cv)
+		var warning string
+		entry, warning = backendsets.Refresh(entry, presets, func(e *pycompat.Map) error { return backendsets.ApplyToSite(e, presets) })
+		if refusal := service.siteClientCARefusal(entry); refusal != "" && entry.Value("paused") != true {
+			entry = pycompat.CopyMap(entry)
+			entry.Set("paused", true)
+			warning = strings.TrimSpace(warning + " The site came back paused. " + refusal)
+		}
+		info.Set("warning", warning)
 		sites = append(sites, entry)
 		data.Set("sites", sites)
 		setDeletedSiteCertificateState(data, entry, false)
@@ -740,8 +795,8 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 			info.Set("access_page", service.config.RestoreTrashedPortal(pycompat.StrOrEmpty(entry.Value("name")), page))
 		}
 	}()
-	if !ok {
-		return false, msg, info
+	if !ok || pageOnly {
+		return ok, msg, info
 	}
 	if entry.Value("access_gate") == true {
 		domain := pycompat.StrOrEmpty(entry.Value("domain"))
@@ -755,7 +810,7 @@ func (service *Service) RestoreSite(op *haproxy.Op, entry, extra *pycompat.Map) 
 		}
 		ruleOK, message := service.syncGateRule(op, pycompat.StrOrEmpty(entry.Value("name")), nil, names)
 		if !ruleOK {
-			info.Set("warning", gateRuleWarning)
+			info.Set("warning", strings.TrimSpace(pycompat.OrStr(info.Value("warning"))+" "+gateRuleWarning))
 		}
 		return true, message, info
 	}
@@ -975,8 +1030,8 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 		if !validation.CaIDRe.MatchString(ca) {
 			return false, "Invalid client certificate authority identifier", nil
 		}
-		if trusted := service.ClientAuthCAIDs(); trusted != nil && !trusted[ca] {
-			return false, fmt.Sprintf("The certificate authority %s is not trusted for client authentication. Enable it on the Certificates page first.", pycompat.Repr(ca)), nil
+		if refusal := service.untrustedClientCA(ca); refusal != "" {
+			return false, refusal, nil
 		}
 		out.Set("mtls_mode", mtls)
 		out.Set("mtls_ca_id", ca)
@@ -1069,6 +1124,13 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 		if err != nil {
 			return false, err.Error(), nil
 		}
+		if len(cleaned) == 1 {
+			only := cleaned[0].(*pycompat.Map)
+			if only.Value("host") != h || !validation.PyEqual(only.Value("port"), p) {
+				return false, fmt.Sprintf("The server list has '%v:%v', but backend_ip and backend_port have '%v:%v'. HAProxy uses the list, so enter the same address in both.",
+					only.Value("host"), only.Value("port"), h, p), nil
+			}
+		}
 		out.Set("backend_ip", h)
 		out.Set("backend_port", p)
 	} else {
@@ -1128,7 +1190,10 @@ func (service *Service) SaveSiteFromJSON(op *haproxy.Op, siteV any, originalName
 			others = append(others, s)
 		}
 	}
-	if c := service.siteIdentityConflict(out, others); c != "" {
+	// A site that starts or stops being a passthrough one takes other names in haproxy.cfg.
+	inService := prevVal("name") == name && prevVal("paused") != true &&
+		jinja.Truthy(prevVal("tcp_passthrough")) == jinja.Truthy(out.Value("tcp_passthrough"))
+	if c := service.siteIdentityConflict(out, others, inService); c != "" {
 		return false, c, nil
 	}
 	if orig == "" {
@@ -1346,8 +1411,14 @@ func (service *Service) SaveAccessSiteIdentity(op *haproxy.Op, name string, doma
 			others = append(others, s)
 		}
 	}
-	if c := service.siteIdentityConflict(updated, others); c != "" {
+	resumed := raw.Value("paused") == true && !paused
+	if c := service.siteIdentityConflict(updated, others, !resumed); c != "" {
 		return false, c, nil
+	}
+	if resumed {
+		if c := service.resumeRefusal(updated); c != "" {
+			return false, c, nil
+		}
 	}
 	ok, message := service.SaveSiteRawLocked(op, name, updated)
 	if ok && !validation.PyEqual(d, raw.Value("domain")) {
@@ -1515,6 +1586,43 @@ func dumpYAML(data any) (string, error) {
 	return pyyaml.Dump(data, pyyaml.Options{AllowUnicode: true})
 }
 
-func (service *Service) siteIdentityConflict(site *pycompat.Map, others []any) string {
+var templateNames = map[string]bool{"admin": true, "authelia": true, "authelia_extra": true, "access_granted": true,
+	"access_portal": true, "maintenance": true, "stats": true, "http_challenge": true, "tls_terminator": true}
+
+var templateTLSNameRe = regexp.MustCompile(`^tls_mtls_[0-9]+$`)
+
+// A passthrough site x has the condition sni_x; these are the ones of the
+// router itself, sni_found and sni_mtls_1.
+var templateSNINameRe = regexp.MustCompile(`^mtls_[0-9]+$`)
+
+// templateUsesName: haproxy.cfg has a backend, a table or a condition of its
+// own under the site's name. A site already in service under a name that only
+// some configurations use keeps it.
+func (service *Service) templateUsesName(site *pycompat.Map, inService bool) bool {
+	id := validation.HAProxyName(site.Value("name"))
+	passthrough := jinja.Truthy(site.Value("tcp_passthrough"))
+	if id == "other" && !jinja.Truthy(site.Value("allow_ips")) || passthrough && id == "found" {
+		return true
+	}
+	if !inService && (templateNames[id] || templateTLSNameRe.MatchString(id) || passthrough && templateSNINameRe.MatchString(id)) {
+		return true
+	}
+	proxy, isTCP := strings.CutPrefix(validation.SiteBackendName(site), "tcp_")
+	if !isTCP {
+		return false
+	}
+	data, err := haproxy.LoadYAML(service.config.Proxy.TCPYAML)
+	if err != nil {
+		return false
+	}
+	list, _ := pycompat.AsList(pycompat.OrValue(data.Value("tcp_proxies"), data.Value("tcp")))
+	return slices.ContainsFunc(list, func(p any) bool { return validation.HAProxyName(pycompat.Get(p, "name")) == proxy })
+}
+
+// siteIdentityConflict: inService is a site that runs under this name already.
+func (service *Service) siteIdentityConflict(site *pycompat.Map, others []any, inService bool) string {
+	if site.Value("paused") != true && service.templateUsesName(site, inService) {
+		return fmt.Sprintf("Choose another name: %s is a name the HAProxy configuration uses itself.", pycompat.Repr(site.Value("name")))
+	}
 	return validation.SiteIdentityConflict(site, others, service.config.PortalConflict)
 }

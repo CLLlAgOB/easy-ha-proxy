@@ -220,7 +220,7 @@ type installedPkg struct {
 func queryInstalledPackages() ([]installedPkg, error) {
 	_, out, err := runCommand([]string{"/usr/bin/dpkg-query", "-W",
 		"-f=${binary:Package}\t${db:Status-Status}\t${db:Status-Want}\t${Version}\n"},
-		cmdOpts{timeout: 30 * time.Second, check: true})
+		cmdOpts{timeout: 30 * time.Second, check: true, rawOutput: true})
 	if err != nil {
 		return nil, err
 	}

@@ -25,9 +25,15 @@ const (
 	defaultScheduleTime        = "03:20"
 	defaultKeepLocal           = 3
 	maxSchedulePassphraseBytes = 64 << 10
+	// How long a scheduled backup waits for an update or another backup to end.
+	scheduledBusyWait = 2 * time.Hour
+	scheduleOff       = "the schedule is off"
 )
 
-var scheduleTimeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+var (
+	scheduleTimeRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
+	dropinTimeRe   = regexp.MustCompile(`(?m)^OnCalendar=\*-\*-\* ([0-9]{2}:[0-9]{2}):00$`)
+)
 
 func scheduleTime(value any, def string) (string, error) {
 	text := strings.TrimSpace(pyStr(value))
@@ -40,7 +46,55 @@ func scheduleTime(value any, def string) (string, error) {
 	return text, nil
 }
 
-func (d *Daemon) writeTimerTime(value string) error {
+// timerBehind tells whether the timer runs at another time than the schedule
+// says, as after a restore, which brings the schedule but not the drop-in. A
+// drop-in somebody edited by hand is left to them.
+func (d *Daemon) timerBehind(value string) bool {
+	raw, err := os.ReadFile(d.Opts.TimerDropinPath())
+	if os.IsNotExist(err) {
+		return value != defaultScheduleTime
+	}
+	m := dropinTimeRe.FindSubmatch(raw)
+	return m != nil && string(m[1]) != value
+}
+
+// syncTimerTime gives the timer the saved time. A timer the installation
+// switched off stays off, and one not installed yet reads the drop-in later.
+func (d *Daemon) syncTimerTime() {
+	d.scheduleEdit.Lock()
+	defer d.scheduleEdit.Unlock()
+	if record, err := d.safeJSONFile(d.Opts.SchedulePath); err != nil || pyStr(record["time"]) == "" {
+		return
+	}
+	value := d.loadSchedule()["time"].(string)
+	if !d.timerBehind(value) {
+		return
+	}
+	_, err := os.Lstat(strings.TrimSuffix(d.Opts.TimerDropinDir, ".d"))
+	if err := d.setTimerTime(value, false, os.IsNotExist(err)); err != nil {
+		log.Printf("Could not set the backup timer to %s: %v", value, err)
+	}
+}
+
+// setTimerTime puts the previous drop-in back when systemd did not take the new
+// one, unless keep is set: left in place, it would tell the next save or start
+// that all is done.
+func (d *Daemon) setTimerTime(value string, start, keep bool) error {
+	dropin := d.Opts.TimerDropinPath()
+	before, readErr := os.ReadFile(dropin)
+	err := d.writeTimerTime(value, start)
+	if err != nil && !keep {
+		if readErr == nil {
+			_ = hostfile.WriteAtomic(dropin, before, 0o644)
+		} else {
+			_ = os.Remove(dropin)
+		}
+	}
+	return err
+}
+
+// writeTimerTime starts the timer when start is set, or when it was running.
+func (d *Daemon) writeTimerTime(value string, start bool) error {
 	if err := os.MkdirAll(d.Opts.TimerDropinDir, 0o755); err != nil {
 		return err
 	}
@@ -59,15 +113,34 @@ func (d *Daemon) writeTimerTime(value string) error {
 	if err := hostfile.WriteAtomic(d.Opts.TimerDropinPath(), []byte(body), 0o644); err != nil {
 		return err
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"restart", backupTimerUnit}} {
-		rc, _, errb, err := runCapture(60*time.Second, []byte{}, nil, systemctlPath, args...)
-		if err != nil || rc != 0 {
+	if !start {
+		rc, _, _, err := runCapture(60*time.Second, []byte{}, nil, d.systemctl, "is-active", "--quiet", backupTimerUnit)
+		start = err == nil && rc == 0
+	}
+	// The timer is persistent and takes a time that has passed today for a
+	// missed run. So it is stopped while systemd reads the new time, and told
+	// that the last run was now; a running one would fire on the reload.
+	now := time.Now()
+	_ = os.Chtimes(d.Opts.TimerStampPath, now, now)
+	steps := [][]string{{"stop", backupTimerUnit}, {"daemon-reload"}}
+	if start {
+		steps = append(steps, []string{"start", backupTimerUnit})
+	}
+	var failed error
+	for _, args := range steps {
+		rc, _, errb, err := runCapture(60*time.Second, []byte{}, nil, d.systemctl, args...)
+		// Without a timer yet there is nothing to stop. After any other
+		// failure the timer is still started again.
+		if (err != nil || rc != 0) && args[0] != "stop" && failed == nil {
 			detail := strings.TrimSpace(string(errb))
 			if err != nil && detail == "" {
 				detail = err.Error()
 			}
-			return bErr("invalid", "the schedule was saved but the timer could not be updated: %s", truncRunes(detail, 200))
+			failed = bErr("invalid", "the schedule was saved but the timer could not be updated: %s", truncRunes(detail, 200))
 		}
+	}
+	if failed != nil {
+		return failed
 	}
 	d.timerMu.Lock()
 	d.timerAt = time.Time{}
@@ -279,8 +352,8 @@ func (d *Daemon) saveSchedule(req map[string]any) (map[string]any, error) {
 	}
 	d.scheduleMu.Unlock()
 	recordLocked = false
-	if wantedTime != currentTime {
-		if err := d.writeTimerTime(wantedTime); err != nil {
+	if wantedTime != currentTime || d.timerBehind(wantedTime) {
+		if err := d.setTimerTime(wantedTime, true, false); err != nil {
 			return nil, err
 		}
 	}
@@ -312,6 +385,34 @@ func (d *Daemon) recordScheduleOutcome(result string) {
 	_ = d.atomicJSON(d.Opts.SchedulePath, record, 0o600)
 }
 
+// readScheduledRun gives the schedule and the passphrase to run with now, and
+// no schedule when it is off.
+func (d *Daemon) readScheduledRun(onDemand bool) (map[string]any, string, error) {
+	d.scheduleMu.Lock()
+	schedule := d.loadSchedule()
+	var raw []byte
+	var passphraseErr error
+	if schedule["passphrase_stored"].(bool) {
+		raw, passphraseErr = hostfile.ReadRegular(d.Opts.SchedulePassphrase, maxSchedulePassphraseBytes)
+	}
+	d.scheduleMu.Unlock()
+	if !schedule["enabled"].(bool) && !onDemand {
+		return nil, "", nil
+	}
+	if onDemand && len(schedule["destinations"].([]string)) == 0 {
+		return nil, "", bErr("invalid", "choose at least one destination before running it")
+	}
+	if !schedule["passphrase_stored"].(bool) {
+		d.recordScheduleOutcome("no stored passphrase")
+		return nil, "", bErr("invalid", "no stored passphrase")
+	}
+	if passphraseErr != nil {
+		return nil, "", passphraseErr
+	}
+	passphrase, err := requirePassphrase(string(raw))
+	return schedule, passphrase, err
+}
+
 // runScheduledBackup queues the whole run, including delivery and retention.
 func (d *Daemon) runScheduledBackup(req map[string]any) (map[string]any, error) {
 	if !d.scheduledMu.TryLock() {
@@ -326,32 +427,13 @@ func (d *Daemon) runScheduledBackup(req map[string]any) (map[string]any, error) 
 	if d.shuttingDown() {
 		return nil, bErr("conflict", "backup daemon is shutting down")
 	}
-	d.scheduleMu.Lock()
-	schedule := d.loadSchedule()
-	var raw []byte
-	var passphraseErr error
-	if schedule["passphrase_stored"].(bool) {
-		raw, passphraseErr = hostfile.ReadRegular(d.Opts.SchedulePassphrase, maxSchedulePassphraseBytes)
-	}
-	d.scheduleMu.Unlock()
 	onDemand := truthy(req["on_demand"])
-	destinations := schedule["destinations"].([]string)
-	if !schedule["enabled"].(bool) && !onDemand {
-		return map[string]any{"ok": true, "skipped": "the schedule is off"}, nil
-	}
-	if onDemand && len(destinations) == 0 {
-		return nil, bErr("invalid", "choose at least one destination before running it")
-	}
-	if !schedule["passphrase_stored"].(bool) {
-		d.recordScheduleOutcome("no stored passphrase")
-		return nil, bErr("invalid", "no stored passphrase")
-	}
-	if passphraseErr != nil {
-		return nil, passphraseErr
-	}
-	passphrase, err := requirePassphrase(string(raw))
+	schedule, passphrase, err := d.readScheduledRun(onDemand)
 	if err != nil {
 		return nil, err
+	}
+	if schedule == nil {
+		return map[string]any{"ok": true, "skipped": scheduleOff}, nil
 	}
 	job, err := d.newJob("scheduled_backup", nil, map[string]any{"status": "running", "started_at": utcNow()})
 	if err != nil {
@@ -359,15 +441,15 @@ func (d *Daemon) runScheduledBackup(req map[string]any) (map[string]any, error) 
 	}
 	jobID := job["id"].(string)
 	queued = true
-	go d.scheduledBackupWorker(jobID, passphrase, schedule)
+	go d.scheduledBackupWorker(jobID, passphrase, schedule, !onDemand)
 	// "queued" is the protocol hint "accepted, poll the job", kept for older
 	// panels that only poll on it; the job itself is born running.
 	return map[string]any{"ok": true, "job_id": jobID, "status": "queued"}, nil
 }
 
-func (d *Daemon) scheduledBackupWorker(jobID, passphrase string, schedule map[string]any) {
+func (d *Daemon) scheduledBackupWorker(jobID, passphrase string, schedule map[string]any, waitBusy bool) {
 	defer d.scheduledMu.Unlock()
-	outcome, err := d.completeScheduledBackup(jobID, passphrase, schedule)
+	outcome, err := d.completeScheduledBackup(jobID, passphrase, schedule, waitBusy)
 	if err != nil {
 		message := truncRunes(err.Error(), 4096)
 		d.recordScheduleOutcome(message)
@@ -387,15 +469,30 @@ func (d *Daemon) scheduledBackupWorker(jobID, passphrase string, schedule map[st
 	}
 }
 
-func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[string]any) (map[string]any, error) {
-	started, err := d.startBackup(map[string]any{
-		"passphrase": passphrase, "include_ssh": schedule["include_ssh"], "quiesce": schedule["quiesce"],
-	})
+func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[string]any, waitBusy bool) (map[string]any, error) {
+	start := func() (map[string]any, error) {
+		return d.startBackup(map[string]any{
+			"passphrase": passphrase, "include_ssh": schedule["include_ssh"], "quiesce": schedule["quiesce"],
+		})
+	}
+	deadline := time.Now().Add(time.Duration(d.Opts.ScheduledTimeoutSeconds) * time.Second)
+	busyUntil := time.Now().Add(scheduledBusyWait)
+	started, err := start()
+	for busy := (*Error)(nil); waitBusy && errors.As(err, &busy) && busy.Code == "busy" && time.Now().Before(busyUntil); {
+		d.sleep(30 * time.Second)
+		// It may have been changed or switched off during the wait.
+		if schedule, passphrase, err = d.readScheduledRun(false); err != nil {
+			return nil, err
+		}
+		if schedule == nil {
+			return map[string]any{"skipped": scheduleOff, "errors": []string{}}, nil
+		}
+		started, err = start()
+	}
 	if err != nil {
 		return nil, err
 	}
 	backupJobID := started["job_id"].(string)
-	deadline := time.Now().Add(time.Duration(d.Opts.ScheduledTimeoutSeconds) * time.Second)
 	var state map[string]any
 	for {
 		state, err = d.loadJob(backupJobID, false)
@@ -422,7 +519,7 @@ func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[
 		backupID = pyStr(out["backup_id"])
 	}
 	uploads := []map[string]any{}
-	failures := []string{}
+	failures, warnings := []string{}, []string{}
 	for _, name := range schedule["destinations"].([]string) {
 		outcome, err := d.uploadBackup(map[string]any{"action": "upload", "backup_id": backupID, "destination": name})
 		if err != nil {
@@ -435,6 +532,9 @@ func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[
 			continue
 		}
 		uploads = append(uploads, outcome)
+		if warning := pyStr(outcome["warning"]); warning != "" {
+			warnings = append(warnings, name+": "+warning)
+		}
 		if !truthy(outcome["ok"]) {
 			failures = append(failures, fmt.Sprintf("%s: %s", name, pyNone(outcome["error"])))
 		}
@@ -452,6 +552,9 @@ func (d *Daemon) completeScheduledBackup(jobID, passphrase string, schedule map[
 	outcome := fmt.Sprintf("copied to %d destination(s)", len(uploads))
 	if len(failures) > 0 {
 		outcome = strings.Join(failures, "; ")
+	}
+	for _, warning := range warnings {
+		outcome += "; " + warning
 	}
 	if len(pruned) > 0 {
 		outcome += fmt.Sprintf("; removed %d older local backup(s)", len(pruned))
@@ -604,6 +707,7 @@ func Run(opts Options) error {
 	d.recoverStaleJobs()
 	d.cleanupStaleWorkerArtifacts()
 	d.expireOrphanedUploads()
+	go d.syncTimerTime()
 
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -117,7 +118,7 @@ func Normalize(raw any) (*pycompat.Map, error) {
 		index := i + 1
 		item, ok := pycompat.AsMap(it)
 		if !ok {
-			continue
+			return nil, validation.ValueErr("Address %d of a backend set must be an entry with a host", index)
 		}
 		hostText := pycompat.OrStr(item.Value("host"))
 		if hostText == "" {
@@ -168,12 +169,70 @@ func Normalize(raw any) (*pycompat.Map, error) {
 	return pycompat.NewMap("name", name, "servers", servers), nil
 }
 
-func expandServers(preset *pycompat.Map, port int64, weights bool) []any {
+// CheckChanged judges the backend sets a hand-written vars.yml adds or changes.
+// A stored one is left alone: it must not stand in the way of other settings.
+func CheckChanged(existing, candidate *pycompat.Map) error {
+	if candidate.Value(Key) == nil {
+		return nil
+	}
+	list, ok := pycompat.AsList(candidate.Value(Key))
+	if !ok {
+		if pycompat.Equal(candidate.Value(Key), existing.Value(Key)) {
+			return nil
+		}
+		return &validation.ValueError{Msg: "backend_presets must be a list of backend sets"}
+	}
+	stored, _ := pycompat.AsList(existing.Value(Key))
+	for _, item := range list {
+		if slices.ContainsFunc(stored, func(old any) bool { return pycompat.Equal(old, item) }) {
+			continue
+		}
+		if _, err := Normalize(item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Refresh gives an entry from the trash the addresses its backend set has now.
+// A set that is gone, or cannot be used, leaves the entry with the addresses
+// it was deleted with and no link; the text says so ("" otherwise).
+func Refresh(entry *pycompat.Map, presets []*pycompat.Map, apply func(*pycompat.Map) error) (*pycompat.Map, string) {
+	if pycompat.OrStr(entry.Value(PresetField)) == "" {
+		return entry, ""
+	}
+	out := pycompat.CopyMap(entry)
+	if p := FindByID(presets, out.Value(IDField)); p != nil {
+		out.Set(PresetField, p.Value("name"))
+	}
+	err := apply(out)
+	if err == nil {
+		return out, ""
+	}
+	out = pycompat.CopyMap(entry)
+	for _, f := range []string{PresetField, PortField, IDField} {
+		out.Delete(f)
+	}
+	return out, strings.TrimSuffix(err.Error(), ".") + ". The entry keeps the addresses it had and no longer follows a backend set."
+}
+
+func serverMap(server any) (*pycompat.Map, error) {
+	m, ok := pycompat.AsMap(server)
+	if !ok {
+		return nil, &validation.ValueError{Msg: "The addresses of the backend set are not written correctly; save it again on the Backend sets page"}
+	}
+	return m, nil
+}
+
+func expandServers(preset *pycompat.Map, port int64, weights bool) ([]any, error) {
 	var out []any
 	primary, backup := 0, 0
 	list, _ := pycompat.AsList(pycompat.OrValue(preset.Value("servers"), []any{}))
 	for _, s := range list {
-		server := s.(*pycompat.Map)
+		server, err := serverMap(s)
+		if err != nil {
+			return nil, err
+		}
 		isBackup := server.Value("role") == "backup"
 		var name string
 		if isBackup {
@@ -195,7 +254,7 @@ func expandServers(preset *pycompat.Map, port int64, weights bool) []any {
 	if out == nil {
 		out = []any{}
 	}
-	return out
+	return out, nil
 }
 
 func Reference(entry *pycompat.Map, presets []*pycompat.Map) (*pycompat.Map, error) {
@@ -232,7 +291,11 @@ func ApplyToSite(entry *pycompat.Map, presets []*pycompat.Map) error {
 		return err
 	}
 	entry.Set(PortField, port)
-	entry.Set("servers", expandServers(p, port, true))
+	servers, err := expandServers(p, port, true)
+	if err != nil {
+		return err
+	}
+	entry.Set("servers", servers)
 	entry.Delete("backend_ip")
 	entry.Delete("backend_port")
 	return nil
@@ -249,7 +312,11 @@ func ApplyToTCP(entry *pycompat.Map, presets []*pycompat.Map) error {
 		return err
 	}
 	entry.Set(PortField, port)
-	entry.Set("servers", expandServers(p, port, false))
+	servers, err := expandServers(p, port, false)
+	if err != nil {
+		return err
+	}
+	entry.Set("servers", servers)
 	entry.Delete("backend_host")
 	entry.Delete("backend_port")
 	return nil
@@ -266,7 +333,10 @@ func ApplyToUDP(entry *pycompat.Map, presets []*pycompat.Map) error {
 	list, _ := pycompat.AsList(pycompat.OrValue(p.Value("servers"), []any{}))
 	primary, backup := "", ""
 	for _, s := range list {
-		sm := s.(*pycompat.Map)
+		sm, err := serverMap(s)
+		if err != nil {
+			return err
+		}
 		if sm.Value("role") != "backup" && primary == "" {
 			primary = jinja.Str(sm.Value("host"))
 		}

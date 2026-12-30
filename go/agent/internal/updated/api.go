@@ -1094,6 +1094,7 @@ func Run(opts Options) error {
 	}
 	pending := d.pendingLegacyRecheck()
 	go func() {
+		d.recoverInterruptedRuntime()
 		if pending != nil {
 			d.runLegacyRecheck(pending)
 		}

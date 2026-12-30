@@ -3,6 +3,7 @@ package stages
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/engine"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/apply/vars"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
 )
 
 // The status check: roles/healthcheck/tasks/status.yml, the second play's
@@ -79,6 +81,18 @@ func jobFailedResult(out string) bool {
 		}
 	}
 	return false
+}
+
+// geoipFilterOff says that no request depends on the local GeoIP database.
+func geoipFilterOff(sys *engine.System) bool {
+	raw, err := hostfile.ReadRegular(sys.Path("/etc/haproxy/geoip/selection.json"), 1<<20)
+	if err != nil {
+		return false
+	}
+	var selection struct {
+		Enabled *bool `json:"access_filter_enabled"`
+	}
+	return json.Unmarshal(raw, &selection) == nil && selection.Enabled != nil && !*selection.Enabled
 }
 
 func healthcheck(b *Builder) []engine.Step {
@@ -213,6 +227,7 @@ func healthcheck(b *Builder) []engine.Step {
 				return err
 			}
 			b.Set.SetFact("status_check_systemd_jobs_failed", []any{})
+			b.Set.SetFact("status_check_systemd_jobs_tolerated", []any{})
 			b.Set.SetFact("status_check_systemd_jobs_never_run", []any{})
 			return nil
 		}),
@@ -254,7 +269,13 @@ func healthcheck(b *Builder) []engine.Step {
 				t.Set("stdout", strings.TrimRight(timers[i].Output, "\n"))
 				timerResults = append(timerResults, t)
 				if cmd.Code != 0 || jobFailedState.MatchString(out) || jobFailedResult(out) || jobFailedExec.MatchString(out) {
-					appendTo("status_check_systemd_jobs_failed", jinja.Str(list[i].Value("service")))
+					// Without the country filter the installation went on without
+					// the database; the timer tries again.
+					service, into := jinja.Str(list[i].Value("service")), "status_check_systemd_jobs_failed"
+					if service == "easy-ha-proxy-geoip-update.service" && geoipFilterOff(b.Sys) {
+						into = "status_check_systemd_jobs_tolerated"
+					}
+					appendTo(into, service)
 				}
 			}
 			jr, tr := pyyaml.NewMap(), pyyaml.NewMap()

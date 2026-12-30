@@ -773,7 +773,8 @@ func (d *Daemon) pruneCompletedJobs() {
 }
 
 func (d *Daemon) recoverStaleJobs() error {
-	if err := d.stopOrphanTransientJobs(); err != nil {
+	waited, err := d.stopOrphanTransientJobs()
+	if err != nil {
 		return err
 	}
 	d.removeAbandonedStateFiles()
@@ -792,8 +793,12 @@ func (d *Daemon) recoverStaleJobs() error {
 			"output": map[string]any{"log": logText},
 		})
 	}
-	for _, marker := range []string{d.Opts.ActiveMarker, d.Opts.RestartRequestMarker} {
-		_ = os.Remove(marker)
+	_ = os.Remove(d.Opts.ActiveMarker)
+	if waited {
+		// The job may have replaced the binary this process started from.
+		d.requestSelfRestartIfNeeded()
+	} else {
+		_ = os.Remove(d.Opts.RestartRequestMarker)
 	}
 	matches, _ := filepath.Glob(filepath.Join(d.Opts.JobsDir(), ".*.output"))
 	for _, path := range matches {
@@ -839,15 +844,20 @@ func (d *Daemon) removeAbandonedStateFiles() {
 	}
 }
 
-func (d *Daemon) stopOrphanTransientJobs() error {
+// stopOrphanTransientJobs waits for the jobs a crashed broker left running,
+// under the maintenance lock that broker held for them. It reports whether
+// there was one to wait for.
+func (d *Daemon) stopOrphanTransientJobs() (waited bool, err error) {
 	if !d.transient() {
-		return nil
+		return false, nil
 	}
 	rc, out, _, err := d.commandRunner(30*time.Second, nil, systemctlPath, "list-units", "--all", "--plain",
 		"--no-legend", "easy-ha-proxy-updated-job-*.service")
 	if err != nil || rc != 0 {
-		return uErr("invalid", "Could not inspect surviving update jobs")
+		return false, uErr("invalid", "Could not inspect surviving update jobs")
 	}
+	var lock *os.File
+	defer func() { dropMaintenanceLock(lock) }()
 	for _, line := range strings.Split(out, "\n") {
 		parts := strings.Fields(line)
 		if len(parts) == 0 || !strings.HasPrefix(parts[0], "easy-ha-proxy-updated-job-") {
@@ -857,7 +867,7 @@ func (d *Daemon) stopOrphanTransientJobs() error {
 		log.Printf("Waiting for surviving update job %s", unit)
 		for {
 			if d.shuttingDown() {
-				return uErr("invalid", "Broker stopped while waiting for surviving update jobs")
+				return waited, uErr("invalid", "Broker stopped while waiting for surviving update jobs")
 			}
 			props := d.systemctlProperties(unit, []string{"LoadState", "ActiveState", "SubState", "Job"})
 			if props["LoadState"] == "not-found" {
@@ -865,7 +875,7 @@ func (d *Daemon) stopOrphanTransientJobs() error {
 			}
 			active := props["ActiveState"]
 			if active == "" {
-				return uErr("invalid", "Could not inspect surviving update job %s", unit)
+				return waited, uErr("invalid", "Could not inspect surviving update job %s", unit)
 			}
 			jobField := props["Job"]
 			if jobField == "" {
@@ -875,11 +885,16 @@ func (d *Daemon) stopOrphanTransientJobs() error {
 			if !pending && (active == "inactive" || active == "failed" || (active == "active" && props["SubState"] == "exited")) {
 				break
 			}
+			waited = true
+			// Some jobs hold the lock themselves; it is taken once they let go.
+			if lock == nil {
+				lock = d.tryMaintenanceLock()
+			}
 			d.sleep(500 * time.Millisecond)
 		}
 		d.stopTransientUnit(unit)
 	}
-	return nil
+	return waited, nil
 }
 
 // sanitizeLog strips control characters and keeps the last MAX_CAPTURE bytes.

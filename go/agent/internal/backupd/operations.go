@@ -603,6 +603,7 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 	}); err != nil {
 		fail(err)
 	}
+	d.syncTimerTime()
 }
 
 func (d *Daemon) startBackup(req map[string]any) (map[string]any, error) {

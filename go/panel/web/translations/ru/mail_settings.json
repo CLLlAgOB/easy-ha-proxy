@@ -4,6 +4,7 @@
     "label": "Русский"
   },
   "messages": {
-    "Default (mail settings recipient)": "По умолчанию (получатель из настроек почты)"
+    "Default (mail settings recipient)": "По умолчанию (получатель из настроек почты)",
+    "The mail relay image could not be downloaded, so nothing was changed. Check the connection to Docker Hub, then save again.": "Не удалось загрузить образ почтового ретранслятора, поэтому ничего не изменено. Проверьте связь с Docker Hub и сохраните настройки ещё раз."
   }
 }

@@ -928,6 +928,16 @@ func RoutingNames(site *pycompat.Map) map[string]bool {
 	return out
 }
 
+// SiteBackendName is the backend of a site in haproxy.cfg without the "be_":
+// a passthrough site x has be_x_tcp, and so has a site x_tcp.
+func SiteBackendName(site any) string {
+	name := HAProxyName(pycompat.Get(site, "name"))
+	if jinja.Truthy(pycompat.Get(site, "tcp_passthrough")) {
+		return name + "_tcp"
+	}
+	return name
+}
+
 // SiteIdentityConflict is site_identity_conflict ("" for none).
 func SiteIdentityConflict(candidate *pycompat.Map, others []any, portalConflict func(*pycompat.Map) string) string {
 	name := pycompat.OrStr(candidate.Value("name"))
@@ -947,7 +957,7 @@ func SiteIdentityConflict(candidate *pycompat.Map, others []any, portalConflict 
 		if otherName == name {
 			return fmt.Sprintf("A site named %s already exists", pycompat.Repr(name))
 		}
-		if HAProxyName(otherName) == HAProxyName(name) {
+		if HAProxyName(otherName) == HAProxyName(name) || serving && other.Value("paused") != true && SiteBackendName(other) == SiteBackendName(candidate) {
 			return fmt.Sprintf("Choose another name: %s gives the same HAProxy backend name as the site %s.", pycompat.Repr(name), pycompat.Repr(otherName))
 		}
 		if serving && other.Value("paused") != true {
@@ -1074,6 +1084,15 @@ func ValidateEffectiveSites(config, websites *pyyaml.Map) error {
 		}
 	}
 	return nil
+}
+
+// ValidateSites judges websites.yml together with the site_defaults of
+// vars.yml, as an update does: a value the merged site does not use is no error.
+func ValidateSites(config, websites *pyyaml.Map) error {
+	if err := validateConfigData("websites", websites, false); err != nil {
+		return err
+	}
+	return ValidateEffectiveSites(config, websites)
 }
 
 func ValidateConfigData(kind string, data *pycompat.Map) error {

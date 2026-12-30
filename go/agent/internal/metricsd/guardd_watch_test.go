@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -199,5 +201,35 @@ func TestWatchGuardd(t *testing.T) {
 	}
 	if got := step(nil); len(got) != 1 || !got[0].Retired {
 		t.Fatalf("switched off: %+v", got)
+	}
+}
+
+// A backend that is gone, or a threshold that was switched off, takes its
+// alert with it; a minute without data closes nothing.
+func TestTrafficAlertsOfRemovedBackendsAreClosed(t *testing.T) {
+	db := openTestDatabase(t)
+	sink := &recordingSink{own: []alerts.OpenAlert{{Rule: "http.error_ratio", Subject: "be_gone"}, {Rule: "http.error_ratio", Subject: "be_site"},
+		{Rule: "response.slow", Subject: "be_site"}, {Rule: "monitoring.paused", Subject: "metrics"}}}
+	c := NewCollector(Config{PollIntervalSeconds: 10, AlertMinRequests: 1, AlertErrorRatioPercent: 50}, db, sink)
+	c.websitesPath = filepath.Join(t.TempDir(), "websites.yml")
+	c.hasBucket, c.bucketTS = true, 1000
+	if _, err := c.flush(true); err != nil || len(sink.obs) != 0 {
+		t.Fatalf("%v %+v", err, sink.obs)
+	}
+	id := objectID(t, db, "backend", "be_site", "")
+	c.objectIDs[objectKey{"backend", "be_site", ""}] = id
+	b := newBucket()
+	b.Samples = 1
+	c.buckets[id] = b
+	if _, err := c.flush(true); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range sink.obs {
+		got = append(got, fmt.Sprintf("%s %s %t", o.Rule, o.Subject, o.Retired))
+	}
+	want := []string{"http.error_ratio be_site false", "http.error_ratio be_gone true", "response.slow be_site true"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%q", got)
 	}
 }

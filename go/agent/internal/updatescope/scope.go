@@ -103,6 +103,18 @@ var Rules = []Rule{
 	// The installer agent's stages: a change there must reach those stages,
 	// not only the new binary.
 	{"go/agent/internal/apply/*", goInstaller},
+	// So must a change to the packages the stages take content or checks from.
+	{"go/agent/internal/appliedstate/*", goInstaller},
+	{"go/agent/internal/authelia/*", goInstaller},
+	{"go/agent/internal/certd/*", goInstaller},
+	{"go/agent/internal/haproxy/*", goInstaller},
+	{"go/agent/internal/haproxymigrate/*", goInstaller},
+	{"go/agent/internal/haproxypkg/*", goInstaller},
+	{"go/agent/internal/haproxypolicy/*", goInstaller},
+	{"go/agent/internal/hostfile/*", goInstaller},
+	{"go/agent/internal/ipsets/*", goInstaller},
+	{"go/agent/internal/pyx/*", goInstaller},
+	{"go/agent/internal/tools/*", goInstaller},
 	{"go/agent/*", tags("ha-adm-native")},
 	// Install entry points and the menu helper run from the source directory
 	// itself, and the refreshed source is already in place.

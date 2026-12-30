@@ -27,7 +27,7 @@ var healthcheckMsgs = map[string]string{
 {% else %}
 {%   for r in status_check_systemd_jobs_result.results %}
 {%     set timer = status_check_systemd_timer_result.results[loop.index0] %}
-[{{ 'FAIL' if r.item.service in status_check_systemd_jobs_failed else ('WAIT' if r.item.service in status_check_systemd_jobs_never_run else 'OK  ') }}] {{ r.item.label }} ({{ r.item.service }}): {{ r.stdout | default('no data') | replace('\n', ', ') }}; {{ timer.stdout | default('no schedule') | replace('\n', ', ') }}
+[{{ 'FAIL' if r.item.service in status_check_systemd_jobs_failed else 'WARN' if r.item.service in status_check_systemd_jobs_tolerated else ('WAIT' if r.item.service in status_check_systemd_jobs_never_run else 'OK  ') }}] {{ r.item.label }} ({{ r.item.service }}): {{ r.stdout | default('no data') | replace('\n', ', ') }}; {{ timer.stdout | default('no schedule') | replace('\n', ', ') }}
 {%   endfor %}
 {% endif %}
 `,
@@ -83,6 +83,7 @@ Helper daemons:
   need an update: {{ status_check_daemon_outdated | join(', ') | default('none', true) }}
 Scheduled oneshot jobs:
   failing: {{ status_check_systemd_jobs_failed | join(', ') | default('none', true) }}
+  failing, not needed now: {{ status_check_systemd_jobs_tolerated | join(', ') | default('none', true) }}
   not run yet: {{ status_check_systemd_jobs_never_run | join(', ') | default('none', true) }}
 Managed scripts and unit files:
   need an update: {{ status_check_managed_artifacts_outdated | join(', ') | default('none', true) }}

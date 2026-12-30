@@ -782,13 +782,14 @@ func ToggleCIDRInFile(path, cidr string, addable bool) (removed, added bool, err
 	return removed, added, err
 }
 
-func (service *Service) ToggleWhitelist(ip string, global bool) (string, int) {
+// ToggleWhitelist also says whether the address was removed rather than added.
+func (service *Service) ToggleWhitelist(ip string, global bool) (text string, code int, removed bool) {
 	cidr, addable, ok := ParseCIDR(ip)
 	if !ok {
-		return "Invalid IP/network", 400
+		return "Invalid IP/network", 400, false
 	}
 	path, action := service.config.WhitelistFile, ""
-	var removed, added bool
+	var added bool
 	var err error
 	if global {
 		path = service.config.WhitelistGlobalFile
@@ -800,30 +801,34 @@ func (service *Service) ToggleWhitelist(ip string, global bool) (string, int) {
 	}
 	if err != nil {
 		if global {
-			return "Global allow-list file write error: " + err.Error(), 500
+			return "Global allow-list file write error: " + err.Error(), 500, false
 		}
-		return "Allow-list file write error: " + err.Error(), 500
+		return "Allow-list file write error: " + err.Error(), 500, false
 	}
 	if !removed && !added {
-		return "Invalid IP/network", 400
+		return "Invalid IP/network", 400, false
 	}
 	if removed {
 		rt := service.safeRuntimeACL("remove"+action, path, "del", cidr)
 		rl := service.config.ReloadHAProxy()
+		label := "Removed"
 		if global {
-			return whitelistOutcome("Removed from global allow list", cidr, rt, rl)
+			label = "Removed from global allow list"
 		}
-		return whitelistOutcome("Removed", cidr, rt, rl)
+		text, code = whitelistOutcome(label, cidr, rt, rl)
+		return text, code, true
 	}
 	rt := service.safeRuntimeACL("add"+action, path, "add", cidr)
 	rl := service.config.ReloadHAProxy()
 	if global {
-		return whitelistOutcome("Added to global allow list", cidr, rt, rl)
+		text, code = whitelistOutcome("Added to global allow list", cidr, rt, rl)
+		return text, code, false
 	}
 	if !reloadOK(rl) {
-		return whitelistOutcome("Added", cidr, rt, rl)
+		text, code = whitelistOutcome("Added", cidr, rt, rl)
+		return text, code, false
 	}
-	return "Added: " + cidr, 200
+	return "Added: " + cidr, 200, false
 }
 
 // RemoveHostFromGlobalWhitelist is remove_host_from_global_whitelist.

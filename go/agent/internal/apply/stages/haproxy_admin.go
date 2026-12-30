@@ -515,6 +515,10 @@ func adminNative(b *Builder) []engine.Step {
 			Resource: tryRestart(false, "haproxy-healthd.service", "easy-ha-proxy-metricsd.service",
 				"easy-ha-proxy-alertd.service", "haproxy-controld.service", "haproxy-certd.service", "authelia-bansd.service",
 				"authelia-usersd.service", "authelia-configd.service")},
+		// The new agent builds these rules too. A forward it refuses is for the
+		// status check to report, not a reason to stop the update here.
+		engine.Step{Name: "native-daemons | Load the UDP forwarding rules with the replaced agent", When: agentChanged,
+			Resource: &engine.Command{Argv: []string{"systemctl", "try-restart", "iptables-haproxy-udp.service"}, Changes: true, IgnoreErrors: true}},
 		engine.Step{Name: "Ask the backup broker to restart after restore cleanup",
 			When:     func(r *engine.Run) bool { return agentChanged(r) && b.Exists(restoreMarker, true) },
 			Resource: &engine.Touch{Path: b.S("{{ backupd_restart_request_marker }}"), Owner: "root", Group: group, Mode: 0o600}},

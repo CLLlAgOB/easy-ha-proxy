@@ -58,3 +58,17 @@ func TestTheUpgradeGuardGetsMoreTimeThanItAllowsItself(t *testing.T) {
 		t.Fatalf("the guard's limit is %s", limit)
 	}
 }
+
+func TestAptUpgradeWaitsForAnotherPackageManager(t *testing.T) {
+	var got []string
+	sys := &engine.System{Exec: func(name string, args ...string) (string, int, error) {
+		got = append([]string{name}, args...)
+		return "", 0, nil
+	}}
+	if err := (AptUpgrade{}).Apply(sys, engine.Change{Needed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got, "DPkg::Lock::Timeout=300") {
+		t.Fatalf("%q", got)
+	}
+}

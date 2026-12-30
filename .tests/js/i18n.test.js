@@ -337,7 +337,8 @@ test("what the certificate service says about names translates whole", () => {
   );
   for (const text of [
     "These Let's Encrypt certificates were restored, but cannot renew, because the ZIP has no matching archived copy. Delete each Let's Encrypt certificate first, then issue it again:",
-    "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:"
+    "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:",
+    "These names are held on a standby certificate, so their certificates from the ZIP were not restored:"
   ]) {
     assert.equal(real(`${text} shop.example.org-ecdsa, example.net`), `${RUSSIAN[text]} shop.example.org-ecdsa, example.net`);
     // The panel shortens a long list and adds the number itself.
@@ -350,9 +351,18 @@ test("the certificate service's sentences are in the catalogue", () => {
   const sources = path.join(__dirname, "../../go/agent/internal/certd");
   const inventory = fs.readFileSync(path.join(sources, "inventory.go"), "utf8");
   const sentences = Array.from(inventory.matchAll(/^\trestore\w+\s+= "([^"]+)"/gm), (match) => match[1]);
-  assert.equal(sentences.length, 5);
+  assert.equal(sentences.length, 6);
   sentences.push(inventory.match(/"(This name is held on a standby certificate[^"]+)"/)[1]);
   assert.deepEqual(sentences.filter((text) => !RUSSIAN[text]), []);
+});
+
+test("refusals of the backup and mail services translate whole", () => {
+  for (const [file, start] of [["backupd/destinations.go", "the backup schedule sends copies"], ["authelia/configd_mail.go", "The mail relay image could not"]]) {
+    const source = fs.readFileSync(path.join(__dirname, "../../go/agent/internal", file), "utf8");
+    const text = source.match(new RegExp(`"(${start}[^"]+)"`))[1];
+    assert.ok(RUSSIAN[text], text);
+    assert.equal(real(text), RUSSIAN[text]);
+  }
 });
 
 test("a message the panel has translated already only gets its parameters", () => {

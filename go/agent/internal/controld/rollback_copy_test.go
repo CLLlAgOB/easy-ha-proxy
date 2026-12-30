@@ -329,3 +329,66 @@ func TestAFailedGeoIPUpdateStopsOnlyWhatNeedsIt(t *testing.T) {
 		t.Fatalf("status: %v", state)
 	}
 }
+
+// After a power cut controld starts long before the panel's containers.
+func TestARollbackIsSettledOnceTheServicesAnswer(t *testing.T) {
+	pause := rollbackRecheckPause
+	rollbackRecheckPause = 20 * time.Millisecond
+	t.Cleanup(func() { rollbackRecheckPause = pause })
+	for _, tc := range []struct {
+		name, haproxy, want string
+	}{
+		{"services start late", "#!/bin/sh\nexit 0\n", "rolled_back"},
+		{"HAProxy refuses the reload", "#!/bin/sh\nexit 1\n", "rollback_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newGuardedHost(t)
+			h.sources("sites: [new]\n")
+			state := h.begin("sites: [new]\n", "sites: [old]\n", "")
+			wantState(t, state, "pending_confirmation")
+			stored, err := h.loadConfigTransaction()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored["deadline_epoch"] = 1.0
+			if err := h.persistConfigTransaction(stored); err != nil {
+				t.Fatal(err)
+			}
+			h.write("bin/ok", tc.haproxy, 0o755)
+			certificate, err := os.ReadFile(h.path("certs", "admin.pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.write("certs/admin.pem", "", 0o600) // stands for a service that does not answer
+			if err := h.recoverConfigTransaction(); err != nil {
+				t.Fatal(err)
+			}
+			now, err := h.configTransactionStatus("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantState(t, now, "rollback_failed")
+			h.write("certs/admin.pem", string(certificate), 0o600)
+			for range 100 {
+				time.Sleep(20 * time.Millisecond)
+				if now, err = h.configTransactionStatus(""); err == nil && now["state"] == "rolled_back" {
+					break
+				}
+			}
+			wantState(t, now, tc.want)
+			if tc.want != "rolled_back" {
+				return
+			}
+			if now["failure"] != "" || now["ok"] != true {
+				t.Fatalf("%v", now)
+			}
+			if stored, _ = h.loadConfigTransaction(); stored["previous_config_b64"] != nil || stored["previous_sources"] != nil {
+				t.Fatal("the saved files are kept")
+			}
+			h.guarded.Lock() // until the check that settled it has let go
+			h.guarded.Unlock()
+			h.sources("sites: [next]\n")
+			wantState(t, h.begin("sites: [next]\n", "sites: [old]\n", ""), "pending_confirmation")
+		})
+	}
+}

@@ -414,6 +414,31 @@ func (sa *SiteAlerts) Run(ctx context.Context) {
 	}
 }
 
+func siteName(site map[string]any) string {
+	if name := fmt.Sprint(nilToEmpty(site["name"])); name != "" {
+		return name
+	}
+	return fmt.Sprint(nilToEmpty(site["domain"]))
+}
+
+// retireUnwatched closes the alerts of sites that were paused or deleted, or
+// whose alert was switched off, while they were down.
+func (sa *SiteAlerts) retireUnwatched(ctx context.Context, sites []map[string]any) {
+	if sa.alerts == nil {
+		return
+	}
+	watched := map[string]bool{}
+	for _, site := range sites {
+		watched[strings.TrimSpace(siteName(site))] = true
+	}
+	for _, subject := range sa.alerts.ActiveSubjects(ctx, "site.down") {
+		if !watched[subject] {
+			sa.alerts.Observe(ctx, alerts.Observation{Rule: "site.down", Subject: subject, Active: alerts.BoolPtr(false),
+				Retired: true, Summary: "The site is no longer watched"})
+		}
+	}
+}
+
 func (sa *SiteAlerts) cycle(ctx context.Context) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -433,6 +458,7 @@ func (sa *SiteAlerts) cycle(ctx context.Context) {
 	if !ok {
 		return
 	}
+	sa.retireUnwatched(ctx, sites)
 	if len(sites) == 0 {
 		if len(sa.incidents) > 0 {
 			sa.incidents = map[string]*incident{}
@@ -451,10 +477,7 @@ func (sa *SiteAlerts) cycle(ctx context.Context) {
 	seen := map[string]bool{}
 	changed := false
 	for _, site := range sites {
-		name := fmt.Sprint(nilToEmpty(site["name"]))
-		if name == "" {
-			name = fmt.Sprint(nilToEmpty(site["domain"]))
-		}
+		name := siteName(site)
 		if name == "" {
 			continue
 		}

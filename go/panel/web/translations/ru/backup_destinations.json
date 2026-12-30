@@ -26,6 +26,7 @@
     "Editing": "Редактируется",
     "Deleted": "Удалено",
     "Could not delete it": "Удалить не удалось",
+    "the backup schedule sends copies to this destination; clear it there and save the schedule, then delete the destination": "В это назначение отправляет копии расписание резервного копирования. Снимите с него отметку в расписании, сохраните расписание и затем удалите назначение.",
     "Testing": "Проверка",
     "The destination answered and the path is writable": "Назначение ответило, каталог доступен для записи",
     "The destination did not answer": "Назначение не ответило",

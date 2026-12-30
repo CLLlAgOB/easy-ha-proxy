@@ -217,9 +217,10 @@ func SnapshotTables(socketPath, destination string, tables map[string]string) (m
 			_ = tx.Rollback()
 			return nil, err
 		}
+		// The times left are as of the dump, however long the rows take.
+		nowMS := nowFunc().UnixMilli()
 		count := 0
 		for _, r := range rows {
-			nowMS := nowFunc().UnixMilli()
 			var gpt any
 			if r.HasGPT0 {
 				gpt = r.GPT0
@@ -277,6 +278,7 @@ func VerifyTables(socketPath, snapshotPath string, tables map[string]string) (ma
 		if err != nil {
 			return nil, err
 		}
+		nowMS := nowFunc().UnixMilli()
 		for _, r := range rows {
 			var snapExp, snapGPC int64
 			var snapGPT sql.NullInt64
@@ -288,7 +290,6 @@ func VerifyTables(socketPath, snapshotPath string, tables map[string]string) (ma
 			if err != nil {
 				return nil, err
 			}
-			nowMS := nowFunc().UnixMilli()
 			if snapExp <= nowMS+1000 {
 				continue
 			}

@@ -57,9 +57,11 @@ type Daemon struct {
 	transient func() bool
 	// helper is the full-backup command: the installed agent's
 	// "full-backup"; the tests put a stand-in there.
-	helper  []string
-	rootUID int // the owner trusted for daemon-written files (root)
-	sleep   func(time.Duration)
+	helper    []string
+	systemctl string // sets the backup timer; the tests replace it and sftp
+	sftp      string
+	rootUID   int // the owner trusted for daemon-written files (root)
+	sleep     func(time.Duration)
 }
 
 type uploadLock struct {
@@ -78,6 +80,8 @@ func NewDaemon(opts Options) *Daemon {
 		stop:         make(chan struct{}),
 		sleep:        time.Sleep,
 		helper:       []string{"/usr/local/sbin/easy-ha-proxy-agent", "full-backup"},
+		systemctl:    systemctlPath,
+		sftp:         "/usr/bin/sftp",
 	}
 	d.transient = d.transientJobsSupported
 	return d

@@ -129,3 +129,10 @@ func SeverityRank(s string) int {
 		return 0
 	}
 }
+
+func higherSeverity(a, b string) string {
+	if SeverityRank(b) > SeverityRank(a) {
+		return b
+	}
+	return a
+}

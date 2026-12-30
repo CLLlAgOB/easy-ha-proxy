@@ -1,5 +1,6 @@
 //! Bounded per-IP SLRU memory, IPv4 /24 subnet correlator, and rotation-safe log cursor.
 
+use crate::constants::MASS_ENUM_MIN;
 use crate::signatures::MAX_LOG_LINE_BYTES;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ pub fn hash32(s: &str) -> u32 {
     h
 }
 
-/// Compact bounded LRU backed by a flat `Vec` (cache-friendly for <= 64 items).
+/// Compact bounded LRU backed by a flat `Vec` (cache-friendly for <= 100 items).
 #[derive(Debug, Clone, Default)]
 struct SmallLru<K: PartialEq, V> {
     items: Vec<(K, V)>,
@@ -43,6 +44,19 @@ impl<K: PartialEq, V> SmallLru<K, V> {
         }
     }
 
+    /// Of what does not fit in `limit`, drop what was not touched since `before`.
+    fn drop_aged(&mut self, limit: usize, before: i64)
+    where
+        V: Copy + Into<i64>,
+    {
+        let over = self.items.len().saturating_sub(limit);
+        let aged = self.items[..over]
+            .iter()
+            .take_while(|(_, at)| (*at).into() < before)
+            .count();
+        self.items.drain(..aged);
+    }
+
     fn clear(&mut self) {
         self.items.clear();
     }
@@ -54,6 +68,14 @@ impl<K: PartialEq, V> SmallLru<K, V> {
     fn iter(&self) -> std::slice::Iter<'_, (K, V)> {
         self.items.iter()
     }
+}
+
+/// Distinct refused paths of one address, counted per window.
+#[derive(Debug, Clone, Default)]
+struct RefusedBurst {
+    paths: SmallLru<u32, i64>,
+    start: i64,
+    misses: u64,
 }
 
 /// Fixed-memory per-IP activity record matching Python `guardd.tracking.IpActivity`.
@@ -74,9 +96,8 @@ pub struct IpActivity {
     pub scanner_hits: u64,
     pub scanner_hits_denied: u64,
     missing_paths: SmallLru<u32, i64>,
-    refused_paths: SmallLru<u32, i64>,
-    pub burst_start: i64,
-    pub burst_misses: u64,
+    /// Paths a site refused, and paths the gateway refused on its own.
+    refused: [RefusedBurst; 2],
     invalid_host_keys: SmallLru<u32, i64>,
     pub invalid_host_since: i64,
     pub recurring_checked: i64,
@@ -107,17 +128,33 @@ impl IpActivity {
         self.missing_paths.touch(hash32(path), ts, limit)
     }
 
-    pub fn note_refused(&mut self, path: &str, ts: i64, limit: usize, window: i64) -> bool {
-        let fresh = self.refused_paths.touch(hash32(path), ts, limit);
-        if !fresh {
-            return false;
+    /// The number of distinct refused paths in this window, when `path` is a
+    /// new one. What the gateway refused (`handled`) is counted apart: it
+    /// must neither hide a scan of an open site nor add to one.
+    pub fn note_refused(
+        &mut self,
+        path: &str,
+        ts: i64,
+        limit: usize,
+        window: i64,
+        handled: bool,
+    ) -> Option<u64> {
+        let burst = &mut self.refused[usize::from(handled)];
+        // Up to the mass-enumeration mark every path of the window is
+        // remembered: one forgotten earlier counted again at each repeat.
+        burst.paths.drop_aged(limit, ts - window);
+        if !burst
+            .paths
+            .touch(hash32(path), ts, limit.max(MASS_ENUM_MIN as usize))
+        {
+            return None;
         }
-        if ts - self.burst_start > window {
-            self.burst_start = ts;
-            self.burst_misses = 0;
+        if ts - burst.start > window {
+            burst.start = ts;
+            burst.misses = 0;
         }
-        self.burst_misses += 1;
-        true
+        burst.misses += 1;
+        Some(burst.misses)
     }
 
     pub fn note_invalid_host(
@@ -834,6 +871,23 @@ impl LogCursor {
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+
+    // The same paths asked for again after an hour are a new round of them;
+    // a small set that is polled is not, as before.
+    #[test]
+    fn a_later_round_of_refused_paths_counts_again() {
+        for (paths, again) in [(60, 0), (61, 61), (100, 100)] {
+            let mut a = IpActivity::new(0);
+            let mut round = |at: i64| {
+                (0..paths)
+                    .filter_map(|i| a.note_refused(&format!("/p{i}"), at, 60, 600, false))
+                    .count()
+            };
+            assert_eq!(round(1000), paths);
+            assert_eq!(round(1300), 0, "{paths} paths within the window");
+            assert_eq!(round(5000), again, "{paths} paths an hour later");
+        }
+    }
 
     #[test]
     fn advances_past_a_line_that_exceeds_the_read_budget() {

@@ -516,8 +516,10 @@ and runtime package downgrades are not attempted automatically.
 An unsuccessful runtime upgrade still attempts to restore containers and
 records a failure. If installation has not started and the original containers
 are restored successfully, the next window can retry without manual recovery.
-An installation failure or interrupted/failed recovery blocks the next automatic
-cycle for review. After a broker crash, surviving systemd jobs are allowed to
+An installation failure or a failed recovery blocks the next automatic cycle for
+review. After a power cut or a killed job the update broker starts the recorded
+containers by itself, with up to five attempts, and raises an alert if that does
+not succeed. After a broker crash, surviving systemd jobs are allowed to
 finish, including container restoration. The update API remains unavailable
 while the broker waits; new operations cannot overlap the surviving job.
 The interrupted broker job retains the child's output for operator review.
@@ -650,7 +652,9 @@ What the engine holds back is the point:
   that are sent count, and less severe ones never use up the room of more
   severe ones: notices about banned addresses cannot hold back a critical alert;
 - recovery is announced, and is never held back by the cap;
-- a condition that gets worse says so at once instead of waiting.
+- a condition that gets worse than the messages already said does not wait: it
+  says so at once, but only once however often it comes and goes. A reminder
+  that says it is less severe by now starts that over.
 
 A level still inside its delay is listed as **waiting** on the Alerts page
 only: most of them pass by themselves, so the monitoring page and the header
@@ -985,8 +989,10 @@ Files are restored under a temporary name and renamed into place only when
 whole. Restoring goes through the same
 checks as creating: a site, proxy or forward whose name, domain or port has
 been taken meanwhile stays in the trash, and so does a file whose place is
-occupied. A restored site or TCP proxy is saved but not yet in HAProxy -- apply
-the configuration afterwards; a restored UDP forward is applied at once, as
+occupied. An entry that uses a backend set comes back with the addresses the set
+has now, or, if the set is gone, with its own old addresses. A site whose client
+authority is no longer trusted comes back paused. A restored site or TCP proxy
+is saved but not yet in HAProxy -- apply the configuration afterwards; a restored UDP forward is applied at once, as
 adding one is. A restored HAProxy certificate file is picked up at the next
 apply or reload, just as its deletion was.
 
@@ -1527,11 +1533,11 @@ is still in force is never swept, however many come after it. The full
 backup carries them (the engine is stopped while its database is copied); the
 request log stays out of it. If the engine cannot write to its database (for
 example, a full disk), expiring bans are still lifted in HAProxy and the
-firewall while scoring and recording pause; if the database is damaged after an
-unclean shutdown, the engine moves the damaged file aside at startup, starts a
-fresh one and raises **Adaptive protection started a new database**. When
-cycles keep failing, the alert **Adaptive protection is not working** says
-so after five minutes, with the error, and closes once it works again. The
+firewall while scoring and recording pause; if the database is damaged, after an
+unclean shutdown or while the engine runs, the engine moves the damaged file
+aside the next time it starts, starts a fresh one and raises **Adaptive
+protection started a new database**. When cycles keep failing,
+the alert **Adaptive protection is not working** says so after five minutes, with the error, and closes once it works again. The
 **Ban decisions** tab of the live page lists them for every address, newest
 first, a page at a time, read from that database rather than from the stream
 of requests. An address's page

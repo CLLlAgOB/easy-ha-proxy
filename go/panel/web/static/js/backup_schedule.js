@@ -11,6 +11,9 @@
   const t = window.t || ((value) => String(value));
   const clock = window.EasyHaProxyTime;
   let dirty = false;
+  // The form shows the stored schedule only after the first good answer. Saved
+  // before that, its empty fields would switch the nightly backup off.
+  let loaded = false;
 
   function byId(id) {
     return document.getElementById(id);
@@ -86,7 +89,7 @@
   }
 
   function renderSchedule(schedule) {
-    if (!dirty) {
+    if (!dirty || !loaded) {
       byId("schedule-enabled").checked = Boolean(schedule.enabled);
       byId("schedule-quiesce").checked = schedule.quiesce !== false;
       byId("schedule-include-ssh").checked = Boolean(schedule.include_ssh);
@@ -113,24 +116,29 @@
   }
 
   async function refresh() {
-    const [scheduleReply, destinationReply] = await Promise.all([
+    const replies = await Promise.all([
       api("/api/schedule"),
       api("/api/destinations")
-    ]);
-    if (!scheduleReply.ok) {
-      status(reason(scheduleReply.payload, "The backup service is not answering"));
+    ]).catch(() => [{ ok: false, payload: {} }]);
+    const failed = replies.find((reply) => !reply.ok);
+    if (failed) {
+      status(reason(failed.payload, "The backup service is not answering"));
       return;
     }
-    const schedule = scheduleReply.payload.schedule || {};
+    const schedule = replies[0].payload.schedule || {};
     renderSchedule(schedule);
-    if (!dirty) renderDestinations(
-      (destinationReply.payload || {}).destinations || [],
+    if (!dirty || !loaded) renderDestinations(
+      replies[1].payload.destinations || [],
       schedule.destinations || []
     );
+    if (!loaded) status("");
+    loaded = true;
+    byId("schedule-save").disabled = false;
   }
 
   async function save(event) {
     event.preventDefault();
+    if (!loaded) return;
     const body = {
       enabled: byId("schedule-enabled").checked,
       destinations: chosen(),
@@ -208,6 +216,7 @@
     if (form) form.addEventListener("input", () => { dirty = true; });
     if (form) setInterval(refresh, 30000);
     if (!form) return;
+    byId("schedule-save").disabled = true;
     form.addEventListener("submit", save);
     byId("schedule-run").addEventListener("click", runNow);
     refresh();

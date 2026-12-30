@@ -136,6 +136,8 @@ type Configd struct {
 	revealedAt        map[string]time.Time
 	// Protected domains are read at call time in Python (os.environ).
 	protectedDomains func() string
+	// turn is held while a request is handled, so there is one at a time.
+	turn sync.Mutex
 }
 
 // NewConfigd builds the daemon with fresh per-process revision keys.
@@ -708,7 +710,6 @@ func (c *Configd) saveConfigData(root *pyyaml.Map, previous []byte) error {
 	} else if err != syscall.ENOENT {
 		log.Printf("Failed to stat %s before save: %v", cfg, err)
 	}
-	c.backupConfigFile()
 	uid, gid := -1, -1
 	if prev != nil {
 		uid, gid = int(prev.Uid), int(prev.Gid)
@@ -765,6 +766,8 @@ func (c *Configd) saveConfigData(root *pyyaml.Map, previous []byte) error {
 			return errConfigReplaced
 		}
 	}
+	// Only now: a refused save must not push an older version out.
+	c.backupConfigFile()
 	if err := os.Rename(tmpPath, cfg); err != nil {
 		return err
 	}
@@ -1176,7 +1179,7 @@ func (c *Configd) notificationPeerAllowed(peerUID int) bool {
 }
 
 // HandleRequest is handle_request; it returns the reply or an error that
-// the server turns into "internal error: ...".
+// the server turns into "internal error: ...". The caller holds c.turn.
 func (c *Configd) HandleRequest(reqAny any, peerUID int) (map[string]any, error) {
 	req, ok := reqAny.(*pyyaml.Map)
 	if !ok {
@@ -1311,11 +1314,14 @@ func jsonErrText(err error) string {
 	return "Expecting value: line 1 column 1 (char 0)"
 }
 
-// Serve accepts connections on ln one at a time until ctx is canceled or ln fails.
+// Serve accepts connections on ln until ctx is canceled or ln fails. They are
+// handled one at a time; a request that only waits may lend its turn.
 func (c *Configd) Serve(ctx context.Context, ln net.Listener) error {
 	ln = unixrpc.PanelListener(ln)
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
+	var running sync.WaitGroup
+	defer running.Wait()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -1324,11 +1330,15 @@ func (c *Configd) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		c.serveConn(conn)
+		c.turn.Lock()
+		running.Go(func() {
+			defer c.turn.Unlock()
+			c.serveConn(conn)
+		})
 	}
 }
 
-// RunConfigd is main(): serve the socket one request at a time.
+// RunConfigd is main(): serve the socket.
 func RunConfigd(opts ConfigdOptions) error {
 	c := NewConfigd(opts)
 	ln, err := unixrpc.ListenUnix(opts.SocketPath, "", opts.SocketGroup, 0o660)

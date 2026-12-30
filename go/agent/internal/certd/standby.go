@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -637,6 +638,50 @@ func (d *Daemon) switchCertificateFiles(changes []pemChange, pin *string) (bool,
 	return false, rc, errText, nil
 }
 
+// keepReplacedCertificates stores as a standby each certificate a switch is
+// about to replace when this gateway has no other copy of it: Certbot has no
+// lineage for the name, or it is the operator's own.
+func (d *Daemon) keepReplacedCertificates(changes []pemChange) (kept []string, err error) {
+	defer func() {
+		if err != nil {
+			for _, path := range kept {
+				_ = os.Remove(path)
+			}
+		}
+	}()
+	for _, c := range changes {
+		served := filepath.Join(d.Opts.HAProxyCertsDir, c.stem+".pem")
+		if d.readPin(c.stem) != "" || !validToday(firstCertificate(served)) ||
+			(!d.isOwnCertificate(c.stem) && isFile(filepath.Join(d.leLiveDir(), c.stem, "fullchain.pem"))) {
+			continue
+		}
+		data, err := os.ReadFile(served)
+		if err != nil {
+			return kept, err
+		}
+		if slices.ContainsFunc(globSorted(filepath.Join(d.Opts.CertsAvailableDir, c.stem, "*.pem")), func(path string) bool {
+			stored, err := os.ReadFile(path)
+			return err == nil && bytes.Equal(stored, data)
+		}) {
+			continue
+		}
+		slot, err := d.freeStandbySlot("previous", data, []string{c.stem})
+		if err != nil {
+			return kept, err
+		}
+		path, err := d.standbyPath(c.stem, slot)
+		if err != nil {
+			return kept, err
+		}
+		if err := replaceServerPEMWithoutReload(path, data); err != nil {
+			return kept, err
+		}
+		kept = append(kept, path)
+		log.Printf("Kept the certificate served for %s until now as standby %s", c.stem, slot)
+	}
+	return kept, nil
+}
+
 func (d *Daemon) activateStandbyCertificate(domain, slot any) (map[string]any, error) {
 	checkedDomain, err := standbyKey(domain)
 	if err != nil {
@@ -686,7 +731,21 @@ func (d *Daemon) activateStandbyCertificate(domain, slot any) (map[string]any, e
 		changes = append(changes, pemChange{s, data})
 		descriptions = append(descriptions, described)
 	}
+	kept, err := d.keepReplacedCertificates(changes)
+	if err != nil {
+		d.standbyMu.Unlock()
+		return nil, err
+	}
 	ok, rc, stderr, err := d.switchCertificateFiles(changes, &checkedSlot)
+	if err != nil || !ok {
+		for _, path := range kept {
+			// Where putting the replaced one back failed, this is its last copy.
+			served, readErr := os.ReadFile(filepath.Join(d.Opts.HAProxyCertsDir, filepath.Base(filepath.Dir(path))+".pem"))
+			if stored, err := os.ReadFile(path); readErr == nil && err == nil && bytes.Equal(served, stored) {
+				_ = os.Remove(path)
+			}
+		}
+	}
 	d.standbyMu.Unlock()
 	if err != nil {
 		return nil, err

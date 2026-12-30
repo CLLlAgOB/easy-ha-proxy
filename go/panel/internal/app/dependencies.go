@@ -196,7 +196,7 @@ func (deps *Deps) restoreSite(op *Op, entry, extra *pycompat.Map) (bool, string,
 	ok, message, info := deps.sitesService().RestoreSite(op, entry, extra)
 	if ok && entry.Value("access_gate") != true { // a service site has got its rule already
 		if note := deps.syncNewSite(op, pycompat.StrOrEmpty(entry.Value("name"))); note != "" && !loginNoteOK(note) {
-			info.Set("warning", note)
+			info.Set("warning", strings.TrimSpace(pycompat.OrStr(info.Value("warning"))+" "+note))
 		}
 	}
 	return ok, message, info

@@ -654,6 +654,17 @@ func (service *Service) configSourcePayload(cfgText string, allowDrift bool, exp
 	if err != nil {
 		return nil, "", err
 	}
+	// Only for the candidate: a value already in the safe snapshot, such as a
+	// date, must not stand in the way of the configuration that removes it.
+	for _, name := range ConfigSourceOrder {
+		document, err := loadYAMLBytes(current[name], name)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := validation.RejectUnsafeScalars(document); err != nil {
+			return nil, "", validation.ValueErr("%s: %s", name, err.Error())
+		}
+	}
 	rendered, err := service.renderHAProxyCfgFromSourceBundle(current, nil)
 	if err != nil {
 		return nil, "", err

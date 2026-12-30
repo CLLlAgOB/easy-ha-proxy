@@ -2,6 +2,7 @@ package alertd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,126 @@ func TestAcknowledgedAlertsStayQuiet(t *testing.T) {
 	quieten(0, "clear")
 	if down(0); len(ch.sent) != 6 || !strings.Contains(ch.sent[5], "STILL") {
 		t.Fatalf("no reminder after the acknowledgement was taken back: %q", ch.sent)
+	}
+}
+
+// A site whose last server comes and goes is said to be worse once, not every
+// time; the next outage starts over.
+func TestAConditionThatFlapsIsWorseOnce(t *testing.T) {
+	eng, _, ch, now := quietEngine(t)
+	site := func(active bool, severity string) {
+		*now += 15
+		observeRule(t, eng, map[string]any{"rule": "site.down", "subject": "shop", "active": active, "severity": severity, "trigger_delay": 0})
+	}
+	want := []string{}
+	for range 2 {
+		for range 120 {
+			site(true, SeverityWarning)
+			site(true, SeverityCritical)
+		}
+		site(true, SeverityWarning)
+		site(false, SeverityWarning)
+		want = append(want, "[gw] ALERT warning: Site is down (shop)", "[gw] WORSE critical: Site is down (shop)",
+			"[gw] RESOLVED critical: Site is down (shop)")
+	}
+	if !slices.Equal(ch.sent, want) {
+		t.Fatalf("%d mails: %q", len(ch.sent), ch.sent)
+	}
+}
+
+// After a reminder that says "warning", an outage that is critical again is
+// news, also when it comes while the reminder is still on its way.
+func TestAConditionWorseThanItsReminderIsReported(t *testing.T) {
+	eng, _, _, now := quietEngine(t)
+	ch := scriptedChannel{calls: make(chan scriptedCall)}
+	eng.channels = []Channel{ch}
+	site := func(severity string, want string) (scriptedCall, chan struct{}) {
+		t.Helper()
+		*now += 60
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = eng.Observe(t.Context(), map[string]any{"rule": "site.down", "subject": "shop", "active": true, "severity": severity, "trigger_delay": 0})
+		}()
+		if want == "" {
+			select {
+			case call := <-ch.calls:
+				close(call.answer)
+				t.Fatalf("mailed again: %q", call.subject)
+			case <-done:
+			}
+			return scriptedCall{}, done
+		}
+		select {
+		case call := <-ch.calls:
+			if call.subject != "[gw] "+want+": Site is down (shop)" {
+				t.Errorf("got %q, want %s", call.subject, want)
+			}
+			return call, done
+		case <-done:
+			t.Fatalf("no message, want %s", want)
+			return scriptedCall{}, done
+		}
+	}
+	deliver := func(call scriptedCall, done chan struct{}) {
+		call.answer <- true
+		<-done
+	}
+	deliver(site(SeverityCritical, "ALERT critical"))
+	site(SeverityWarning, "")
+	site(SeverityCritical, "")
+	site(SeverityWarning, "")
+	*now += 6 * 3600
+	deliver(site(SeverityWarning, "STILL warning"))
+	deliver(site(SeverityCritical, "WORSE critical"))
+	site(SeverityWarning, "")
+	site(SeverityCritical, "") // still once per reminder
+	*now += 6 * 3600
+	reminder, reminded := site(SeverityWarning, "STILL warning")
+	deliver(site(SeverityCritical, "WORSE critical"))
+	deliver(reminder, reminded)
+	site(SeverityWarning, "")
+	site(SeverityCritical, "")
+}
+
+// Whoever was told of a critical outage is told of its end, though a site
+// that works is reported with a lower severity than the configured minimum.
+func TestTheEndOfACriticalAlertPassesTheMinimumSeverity(t *testing.T) {
+	eng, store, ch, _ := quietEngine(t)
+	eng.config.MinSeverity = SeverityCritical
+	site := func(subject string, active bool, severity string) map[string]any {
+		return observeRule(t, eng, map[string]any{"rule": "site.down", "subject": subject, "active": active, "severity": severity, "trigger_delay": 0})
+	}
+	site("shop", true, SeverityCritical)
+	site("shop", true, SeverityWarning)
+	eng.told = map[[2]string]string{} // alertd was restarted
+	if res := site("shop", false, SeverityWarning); res["notified"] != true || len(ch.sent) != 2 {
+		t.Fatalf("%+v, mails %q", res, ch.sent)
+	}
+	// Nobody was told of this one.
+	site("blog", true, SeverityWarning)
+	if res := site("blog", false, SeverityWarning); res["notified"] != false || len(ch.sent) != 2 {
+		t.Fatalf("%+v, mails %q", res, ch.sent)
+	}
+	if _, events := store.Events(EventFilter{Limit: 1}); events[0].DeliveryError != "below the configured minimum severity" {
+		t.Fatalf("history: %+v", events)
+	}
+}
+
+// An address alertd cannot use costs the alert its address, not the alert.
+func TestAnAlertWithABadAddressGoesToTheDefaultRecipient(t *testing.T) {
+	eng, store, ch, _ := quietEngine(t)
+	res := observeRule(t, eng, map[string]any{"rule": "site.down", "subject": "shop", "active": true, "trigger_delay": 0,
+		"detail": "Backend servers up: 0/1", "recipient": "\u0430\u0434\u043c\u0438\u043d@example.org"})
+	if res["notified"] != true || len(ch.sent) != 1 {
+		t.Fatalf("%+v, mails %q", res, ch.sent)
+	}
+	row, _ := store.GetState("site.down", "shop")
+	if row.Recipient != "" || row.Detail != "Backend servers up: 0/1\n"+badRecipientNote {
+		t.Fatalf("%+v", row)
+	}
+	observeRule(t, eng, map[string]any{"rule": "site.down", "subject": "blog", "active": true, "trigger_delay": 0, "recipient": "ops@example.org"})
+	if row, _ = store.GetState("site.down", "blog"); row.Recipient != "ops@example.org" || row.Detail != "" {
+		t.Fatalf("%+v", row)
 	}
 }

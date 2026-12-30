@@ -36,6 +36,8 @@ case "$(realpath -m -- "$dest")" in
   "$certs_dir"/*.pem) ;;
   *) echo "Skip $lineage: $dest is not a .pem file in $certs_dir" >&2; exit 0 ;;
 esac
+# What an interrupted run of an older release left; HAProxy refuses to load it.
+rm -f -- "$dest".tmp.[0-9]*
 
 full="/etc/letsencrypt/live/$lineage/fullchain.pem"
 key="/etc/letsencrypt/live/$lineage/privkey.pem"
@@ -61,11 +63,12 @@ if [ -s "$pin" ]; then
   exit 0
 fi
 ` + pemOwn + `
-tmp="$dest.tmp.$$"
+# HAProxy loads every file in this directory whose name does not start with a dot.
+tmp="$(mktemp -- "$certs_dir/.pem.XXXXXX")"
+trap 'rm -f -- "$tmp"' EXIT
 cat "$full" "$key" > "$tmp"
 if [ -f "$dest" ] && cmp -s "$tmp" "$dest" \
     && [ "$(stat -c '%a %U:%G' "$dest")" = "600 root:root" ]; then
-  rm -f "$tmp"
   exit 0
 fi
 chown root:root "$tmp"
@@ -87,6 +90,8 @@ case "$(realpath -m -- "$dest")" in
   "$certs_dir"/*.pem) ;;
   *) echo "Skip $lineage: $dest is not a .pem file in $certs_dir" >&2; exit 0 ;;
 esac
+# What an interrupted run of an older release left; HAProxy refuses to load it.
+rm -f -- "$dest".tmp.[0-9]*
 
 full="/etc/letsencrypt/live/$lineage/fullchain.pem"
 key="/etc/letsencrypt/live/$lineage/privkey.pem"
@@ -110,11 +115,12 @@ if [ -s "$pin" ]; then
   exit 0
 fi
 ` + pemOwn + `
-tmp="$dest.tmp.$$"
+# HAProxy loads every file in this directory whose name does not start with a dot.
+tmp="$(mktemp -- "$certs_dir/.pem.XXXXXX")"
+trap 'rm -f -- "$tmp"' EXIT
 cat "$full" "$key" > "$tmp"
 if [ -f "$dest" ] && cmp -s "$tmp" "$dest" \
     && [ "$(stat -c '%a %U:%G' "$dest")" = "600 root:root" ]; then
-  rm -f "$tmp"
   exit 0
 fi
 chown root:root "$tmp"

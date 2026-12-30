@@ -12,12 +12,15 @@ use crate::scoring::{enforceable, StoredEvent, Verdict};
 use crate::watchers::{Episode, RATE_WARNING};
 use regex::Regex;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{
+    params, params_from_iter, Connection, ErrorCode, OpenFlags, OptionalExtension, Row,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -155,7 +158,17 @@ const RATE_WARNING_COLUMNS: [&str; 14] = [
 
 pub type DbResult<T> = Result<T, String>;
 
+/// Set once SQLite has called the database damaged; serve.rs clears it when
+/// it opens one and leaves the next start a check when it is set.
+pub static DAMAGE_SEEN: AtomicBool = AtomicBool::new(false);
+
 fn e(err: rusqlite::Error) -> String {
+    if matches!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    ) {
+        DAMAGE_SEEN.store(true, Ordering::SeqCst);
+    }
     err.to_string()
 }
 

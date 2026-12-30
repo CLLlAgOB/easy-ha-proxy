@@ -18,6 +18,20 @@ import (
 // remembers what was closed.
 func failureBoard(t *testing.T, d *Daemon, open func() []string) func() []string {
 	t.Helper()
+	taken := failureReports(t, d, open)
+	return func() []string {
+		out := []string{}
+		for _, o := range taken() {
+			out = append(out, map[bool]string{true: "closed ", false: "raised "}[o.Retired]+o.Subject)
+		}
+		slices.Sort(out)
+		return out
+	}
+}
+
+// failureReports hands over the update.failed reports themselves.
+func failureReports(t *testing.T, d *Daemon, open func() []string) func() []alerts.Observation {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ehp-alerts-")
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +42,7 @@ func failureBoard(t *testing.T, d *Daemon, open func() []string) func() []string
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	closed := []string{}
+	reports := []alerts.Observation{}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			active := []map[string]string{{"rule": "backup.failed", "subject": "other"}}
@@ -42,19 +56,18 @@ func failureBoard(t *testing.T, d *Daemon, open func() []string) func() []string
 		_ = json.NewDecoder(r.Body).Decode(&o)
 		if o.Rule == "update.failed" {
 			mu.Lock()
-			closed = append(closed, map[bool]string{true: "closed ", false: "raised "}[o.Retired]+o.Subject)
+			reports = append(reports, o)
 			mu.Unlock()
 		}
 	})}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	d.Alerts = alerts.NewClient(filepath.Join(dir, "a.sock"), "test")
-	return func() []string {
+	return func() []alerts.Observation {
 		mu.Lock()
 		defer mu.Unlock()
-		out := closed
-		closed = []string{}
-		slices.Sort(out)
+		out := reports
+		reports = nil
 		return out
 	}
 }

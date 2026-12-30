@@ -1,9 +1,13 @@
 package hostfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestReadRegularRefusesOversizeAndSymlinks(t *testing.T) {
@@ -113,5 +117,27 @@ func TestWriteAtomicPublishesAndReplaces(t *testing.T) {
 	}
 	if err := WriteAtomic(filepath.Join(alias, "escape.txt"), []byte("x"), 0o600); err == nil {
 		t.Fatal("WriteAtomic followed symlinked parent directory")
+	}
+}
+
+func TestALinkedDirectoryIsNamed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "disk/config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "opt")
+	if err := os.Symlink(filepath.Join(root, "disk"), link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadRegular(filepath.Join(link, "config/vars.yml"), 100)
+	if err == nil || !strings.Contains(err.Error(), link+" is a symbolic link") || !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("err %v", err)
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadRegular(filepath.Join(file, "vars.yml"), 100); err == nil || strings.Contains(err.Error(), "symbolic") {
+		t.Fatalf("a plain file: %v", err)
 	}
 }

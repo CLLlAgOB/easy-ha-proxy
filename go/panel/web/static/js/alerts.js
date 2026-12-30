@@ -23,6 +23,9 @@
     [7 * 86400, "7 days"]
   ];
   const SUPERADMIN = (document.getElementById("al-role") || { dataset: {} }).dataset.superadmin === "true";
+  // The term chosen for an alert and not used yet: the table is drawn anew
+  // every 20 seconds.
+  const muteChosen = new Map();
   let catalogue = [];
   let historyRows = [];
   let historyTotal = 0;
@@ -182,10 +185,15 @@
         option.textContent = t(label);
         choice.appendChild(option);
       });
+      const alertKey = JSON.stringify([entry.rule, entry.subject]);
+      if (muteChosen.has(alertKey)) choice.value = muteChosen.get(alertKey);
+      choice.addEventListener("change", () => muteChosen.set(alertKey, choice.value));
       td.appendChild(choice);
-      td.appendChild(smallButton("Mute", () =>
-        act("/api/alerts/quieten", { ...key, mode: "mute", seconds: Number(choice.value) })
-      ));
+      td.appendChild(smallButton("Mute", async () => {
+        if (await act("/api/alerts/quieten", { ...key, mode: "mute", seconds: Number(choice.value) })) {
+          muteChosen.delete(alertKey);
+        }
+      }));
     }
     // A condition its source stopped reporting keeps its last state, marked
     // as unconfirmed; once the source is gone for good it can be closed.
@@ -432,8 +440,8 @@
   // was being typed (a recipient, a webhook secret) before it was saved.
   let formDrawn = false;
 
-  async function refresh(options) {
-    const drawForm = Boolean(options && options.form) || !formDrawn;
+  // saved: the form that was just saved. What is typed in the other one stays.
+  async function refresh(saved) {
     const status = byId("al-status");
     try {
       const state = await getJson("/api/alerts/state", { limit: 1 });
@@ -441,11 +449,9 @@
       renderActive(state.active, state.pending, state.catalogue);
       renderRuleFilter(state.catalogue);
       if (!historyBusy()) await loadHistory(false);
-      if (drawForm) {
-        renderRules(state.catalogue);
-        renderConfig(state.config);
-        formDrawn = true;
-      }
+      if (!formDrawn || saved === "rules") renderRules(state.catalogue);
+      if (!formDrawn || saved === "delivery") renderConfig(state.config);
+      formDrawn = true;
       const firing = (state.active || []).length;
       const pending = (state.pending || []).length;
       byId("al-count-firing").textContent = String(firing);
@@ -496,7 +502,7 @@
     return { rules };
   }
 
-  async function save(payload, resultId) {
+  async function save(form, payload, resultId) {
     const target = byId(resultId);
     if (target) target.textContent = t("Saving…");
     const { ok, payload: response } = await postJson("/api/alerts/config", payload);
@@ -505,8 +511,8 @@
         ? t("Saved")
         : response.error || t("The settings were not saved");
     }
-    // Saved: the forms show what is stored now.
-    if (ok) await refresh({ form: true });
+    // Saved: the form shows what is stored now.
+    if (ok) await refresh(form);
   }
 
   function wireHistory() {
@@ -549,13 +555,13 @@
     const saveDelivery = byId("al-save");
     if (saveDelivery) {
       saveDelivery.addEventListener("click", () =>
-        save(deliveryPayload(), "al-save-result")
+        save("delivery", deliveryPayload(), "al-save-result")
       );
     }
     const saveRules = byId("al-save-rules");
     if (saveRules) {
       saveRules.addEventListener("click", () =>
-        save(rulesPayload(), "al-rules-result")
+        save("rules", rulesPayload(), "al-rules-result")
       );
     }
     const test = byId("al-test");
@@ -580,6 +586,6 @@
   document.addEventListener("DOMContentLoaded", () => {
     wire();
     refresh();
-    window.setInterval(refresh, REFRESH_MS);
+    window.setInterval(() => refresh(), REFRESH_MS);
   });
 })();

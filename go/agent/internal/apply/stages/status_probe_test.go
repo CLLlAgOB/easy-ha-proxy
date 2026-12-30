@@ -222,3 +222,50 @@ func TestTheStatusProbeWaitsForHealthThatHasNotSettled(t *testing.T) {
 		t.Fatalf("waited %v for the stuck container", slept)
 	}
 }
+
+// Without the country filter an installation goes on when DB-IP cannot be
+// reached; the check at its end must not call that run failed.
+func TestAFailedGeoIPUpdateFailsTheCheckOnlyWithTheFilterOn(t *testing.T) {
+	const geoip = "easy-ha-proxy-geoip-update.service"
+	for _, tc := range []struct {
+		name, selection, broken string
+		fails                   bool
+	}{
+		{"filter off", `{"access_filter_enabled": false}`, geoip, false},
+		{"filter on", `{"access_filter_enabled": true}`, geoip, true},
+		{"selection unknown", "", geoip, true},
+		{"another job", `{"access_filter_enabled": false}`, "journal-vacuum.service", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := &engine.System{Root: t.TempDir(), Exec: func(_ string, args ...string) (string, int, error) {
+				if args[1] == tc.broken {
+					return "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nInactiveExitTimestamp=n/a\n", 0, nil
+				}
+				return "ActiveState=inactive\nResult=success\nExecMainStatus=0\nInactiveExitTimestamp=Wed\n", 0, nil
+			}}
+			if tc.selection != "" {
+				path := sys.Path("/etc/haproxy/geoip/selection.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.selection), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := parts["healthcheck/status"]
+			b := &Builder{Set: mustSetWith(t, repoRoot(t), p, map[string]any{"status_check_fail_on_error": true}), Sys: sys}
+			for _, empty := range []string{"status_check_systemd_failed_unique", "status_check_managed_artifacts_outdated",
+				"status_check_package_failed", "status_check_docker_failed_unique"} {
+				b.Set.SetFact(empty, []any{})
+			}
+			err := engine.NewRun(engine.Plan, sys, nil).Do("status", pick(t, p.Build(b),
+				"Status check | prepare scheduled oneshot jobs", "Status check | inspect scheduled oneshot results",
+				"Status check | inspect timer schedules", "Status check | collect failed scheduled oneshot jobs",
+				"Status check | collect scheduled oneshot jobs that have not run yet", "Status check | summary for scheduled oneshot jobs",
+				"Status check | fail if there are problems (optional)"))
+			if (err != nil) != tc.fails {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+}

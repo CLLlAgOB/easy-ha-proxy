@@ -241,7 +241,7 @@
       if (!body) return [];
       var rows = body.querySelectorAll("tr.backend-row");
       var servers = [];
-      rows.forEach(function (row) {
+      rows.forEach(function (row, index) {
         var nameInput = row.querySelector(".backend-name");
         var hostInput = row.querySelector(".backend-host");
         var portInput = row.querySelector(".backend-port");
@@ -250,10 +250,16 @@
 
         var host = hostInput && hostInput.value.trim();
         var portStr = portInput && portInput.value.trim();
-        if (!host || !portStr) return; // empty lines are ignored
+        // Empty lines are ignored; the page fills in a port of its own.
+        if (!host && (!portStr || portStr === portInput.defaultValue)) return;
+        if (!host) {
+          throw new Error("Invalid backend address on row " + (index + 1));
+        }
 
         var port = parseInt(portStr, 10);
-        if (!port || port <= 0 || port > 65535) return;
+        if (!port || port <= 0 || port > 65535) {
+          throw new Error("Invalid backend port on row " + (index + 1));
+        }
 
         var srv = {
           host: host,
@@ -697,8 +703,11 @@ if (effTcpPassForCheck === true) {
         dnsChallengeEl &&
         dnsChallengeEl.checked &&
         dnsProfileEl &&
-        dnsProfileEl.value
+        (dnsProfileEl.value || effTcpPassForCheck !== true)
       ) {
+        if (!dnsProfileEl.value) {
+          throw new Error("Select a DNS provider profile");
+        }
         site.dns_profile = dnsProfileEl.value;
 
         // Certificate-only names, where a wildcard is allowed.
@@ -901,7 +910,7 @@ delete site.geo_countries;
           payload = buildSitePayloadFromForm(editForm);
         } catch (err) {
           console.error("[haproxy_site_edit] buildSitePayload error", err);
-          setSaveStatus(String(err), true);
+          setSaveStatus(err.message || String(err), true);
           return;
         }
 
@@ -1001,6 +1010,36 @@ delete site.geo_countries;
       console.warn("[haproxy_site_edit] edit form not found");
     }
 
+    // HAProxy uses the table. While it has one row, that row and the
+    // backend_ip and backend_port fields above are the same server.
+    function onlyBackendRow() {
+      var setSelect = document.getElementById("field-servers-preset");
+      if (!backendBody || !backendIpInput || !backendPortInput || (setSelect && setSelect.value)) return null;
+      var rows = backendBody.querySelectorAll("tr.backend-row");
+      if (rows.length !== 1) return null;
+      return { host: rows[0].querySelector(".backend-host"), port: rows[0].querySelector(".backend-port") };
+    }
+
+    function fieldsFromRow() {
+      var row = onlyBackendRow();
+      if (!row || !backendIpInput.value.trim() || !row.host.value.trim()) return;
+      backendIpInput.value = row.host.value;
+      if (row.port.value) backendPortInput.value = row.port.value;
+    }
+
+    if (backendBody && backendIpInput && backendPortInput) {
+      backendIpInput.addEventListener("change", function () {
+        var row = onlyBackendRow();
+        if (row && backendIpInput.value.trim()) row.host.value = backendIpInput.value;
+      });
+      backendPortInput.addEventListener("change", function () {
+        var row = onlyBackendRow();
+        if (row && backendPortInput.value) row.port.value = backendPortInput.value;
+      });
+      backendBody.addEventListener("change", fieldsFromRow);
+      fieldsFromRow();
+    }
+
     // Delegated click on the "✕" button that removes a backend row
     if (backendBody) {
       backendBody.addEventListener("click", function (e) {
@@ -1010,6 +1049,7 @@ delete site.geo_countries;
           var row = target.closest("tr");
           if (row && backendBody.contains(row)) {
             backendBody.removeChild(row);
+            fieldsFromRow();
           }
         }
       });

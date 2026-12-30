@@ -320,6 +320,7 @@ func pyValuesRepr(values map[string]any) string {
 const (
 	autoInstallAttempts   = 3
 	autoInstallRetryDelay = time.Minute
+	maintenanceBusyPause  = 30 * time.Second
 )
 
 func (d *Daemon) autoInstallOnce() (string, error) {
@@ -543,6 +544,28 @@ func (d *Daemon) unifiedSecurityStage(action string) error {
 	return nil
 }
 
+// whenFree repeats a stage's step while another operation, such as a
+// scheduled backup, holds the maintenance lock, until the window closes.
+func (d *Daemon) whenFree(value map[string]any, step func() error) error {
+	for {
+		err := step()
+		if code, _ := codeOf(err); code != "busy" {
+			return err
+		}
+		d.pauseUnlessShutdown(maintenanceBusyPause)
+		if d.shuttingDown() {
+			return err
+		}
+		current, perr := d.unifiedPolicy()
+		if perr != nil {
+			return perr
+		}
+		if current == nil || current["id"] != value["id"] || mwCurrent(current, d.localTime()) == nil {
+			return uErr("window_closed", "The maintenance window closed before application")
+		}
+	}
+}
+
 func (d *Daemon) unifiedReboot(value, window, cycle map[string]any) (string, error) {
 	if !exists(d.Opts.RebootRequiredPath) {
 		services, err := d.serviceRebootReason()
@@ -648,6 +671,8 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 	d.autoMu.Unlock()
 	outcome := "completed"
 	verified := false
+	// What waits for the operator where HAProxy is not updated by the panel.
+	manualUpdate, manualReload := false, false
 	stageErr := func() error {
 		runtimeState := filepath.Join(d.Opts.OSSecurityRoot(), "runtime-maintenance.json")
 		if exists(runtimeState) {
@@ -690,12 +715,20 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 				// under the same subject by this very cycle.
 				verified = !pyx.Truthy(d.lastAutoInstall()["error"])
 			case "security":
-				if err := d.unifiedSecurityStage("install"); err != nil {
+				if err := d.whenFree(value, func() error { return d.unifiedSecurityStage("install") }); err != nil {
 					return err
 				}
 			case "haproxy":
-				if d.autoCheckOnce() != "done" {
+				if err := d.whenFree(value, func() error {
+					switch answer := d.autoCheckOnce(); {
+					case answer == "done":
+						return nil
+					case answer == "busy" && !d.haproxyPatchActive():
+						return uErr("busy", "another maintenance operation is active")
+					}
 					return uErr("invalid", "Could not check HAProxy after installing system packages")
+				}); err != nil {
+					return err
 				}
 				plan, err := d.loadLatestPlan()
 				if err != nil {
@@ -713,8 +746,11 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 				maint["revision"] = value["id"]
 				maint["runtime"] = value["runtime"]
 				if entry["state"] == "available" && entry["actionable"] == true {
-					lock, err := d.acquireOperation(false, false)
-					if err != nil {
+					var lock *os.File
+					if err := d.whenFree(value, func() (err error) {
+						lock, err = d.acquireOperation(false, false)
+						return err
+					}); err != nil {
 						return err
 					}
 					job, err := d.newJob("apply", map[string]any{"components": []any{"haproxy"}, "plan_id": plan["id"],
@@ -737,39 +773,51 @@ func (d *Daemon) unifiedMaintenanceTick() (string, error) {
 					if !pyx.Truthy(candidate) {
 						candidate = entry["available"]
 					}
-					if pyx.Truthy(details["needs_reload"]) ||
-						(pyx.Truthy(candidate) && pyx.Truthy(installed) && pyx.Str(candidate) != pyx.Str(installed)) ||
-						details["qualified"] == true {
+					if details["qualified"] == true {
 						return uErr("invalid", "Pending HAProxy application requires operator review")
 					}
+					// Elsewhere HAProxy is always updated by hand: no reason
+					// to hold back the service restarts and the reboot.
+					manualReload = pyx.Truthy(details["needs_reload"])
+					manualUpdate = pyx.Truthy(candidate) && pyx.Truthy(installed) && pyx.Str(candidate) != pyx.Str(installed)
 				}
 			case "services":
-				if err := d.unifiedSecurityStage("restart"); err != nil {
+				if err := d.whenFree(value, func() error { return d.unifiedSecurityStage("restart") }); err != nil {
 					return err
 				}
 			default:
-				answer, err := d.unifiedReboot(value, window, record)
-				if err != nil {
+				if err := d.whenFree(value, func() (err error) {
+					outcome, err = d.unifiedReboot(value, window, record)
+					return err
+				}); err != nil {
 					return err
 				}
-				outcome = answer
 			}
 		}
 		return nil
 	}()
 	if stageErr != nil {
 		var ue *Error
-		deferred := errors.As(stageErr, &ue) && ue.Code == "window_closed"
-		record["outcome"] = map[bool]string{true: "deferred", false: "failed"}[deferred]
+		outcome = "failed"
+		if errors.As(stageErr, &ue) && ue.Code == "window_closed" {
+			outcome = "deferred"
+		}
 		record["error"] = pyx.TruncRunes(stageErr.Error(), 1000)
-		if !deferred {
-			d.reportAlert("update.failed", "unified-maintenance", "Unified maintenance failed", pyx.TruncRunes(stageErr.Error(), 1000))
+	}
+	record["outcome"] = outcome
+	finished := outcome == "completed" || outcome == "reboot-scheduled"
+	switch {
+	case stageErr != nil && outcome == "failed":
+		d.reportAlert("update.failed", "unified-maintenance", "Unified maintenance failed", pyx.TruncRunes(stageErr.Error(), 1000))
+	// The restart of the server also reloads HAProxy.
+	case manualUpdate || manualReload && outcome != "reboot-scheduled":
+		title := "HAProxy has to be updated or reloaded by hand on this system; the rest of the maintenance went on"
+		if !finished {
+			title = "HAProxy has to be updated or reloaded by hand on this system; the rest of the maintenance was not finished"
 		}
-	} else {
-		record["outcome"] = outcome
-		if verified && (outcome == "completed" || outcome == "reboot-scheduled") {
-			d.settleFailure("unified-maintenance")
-		}
+		d.reportAlert("update.failed", "unified-maintenance", title, "")
+	case verified && finished:
+		d.settleFailure("unified-maintenance")
 	}
 	record["completed_at"] = pyx.UTCNow()
 	if err := d.atomicJSON(path, record); err != nil {
@@ -1054,7 +1102,12 @@ func (d *Daemon) applyWorker(jobID string, lock *os.File, plan map[string]any, c
 	lockHeld := true
 	defer func() {
 		_ = os.Remove(d.Opts.ActiveMarker)
+		// Read before the lock is free: later the record may belong to a new job.
+		interrupted := contains(components, "os") && d.runtimeInterrupted()
 		d.releaseOperation(lock)
+		if interrupted {
+			d.recoverInterruptedRuntime()
+		}
 		d.requestSelfRestartIfNeeded()
 	}()
 	err := func() error {

@@ -199,8 +199,6 @@
     const offered = Boolean(versionId) && !NOW.includes(versionId)
       && (!right || NOW.includes(right.value));
     if (block) block.hidden = !offered;
-    const confirm = byId("ch-confirm");
-    if (confirm && !offered) confirm.hidden = true;
   }
 
   function askRestore() {
@@ -268,6 +266,9 @@
   async function loadDiff() {
     const left = byId("ch-left");
     const right = byId("ch-right");
+    // The question names one version; it is asked again for another.
+    const confirm = byId("ch-confirm");
+    if (confirm) confirm.hidden = true;
     if (!left || !left.value) return;
     try {
       const payload = await getJson("/api/haproxy/config/versions/diff", {

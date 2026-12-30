@@ -69,7 +69,9 @@ func (d *Daemon) runTransientCommand(jobID string, argv []string, timeout int, l
 	_ = f.Close()
 	command := []string{systemdRunPath, "--quiet", "--no-block", "--unit", unit, "--service-type=oneshot",
 		"-p", "RemainAfterExit=yes", "-p", "StandardOutput=append:" + outputPath, "-p", "StandardError=inherit",
-		"-p", "KillMode=control-group", "-p", fmt.Sprintf("TimeoutStopSec=%d", transientStopTimeout)}
+		"-p", "KillMode=control-group", "-p", fmt.Sprintf("TimeoutStopSec=%d", transientStopTimeout),
+		// Ends the job when no broker is left to do it.
+		"-p", fmt.Sprintf("TimeoutStartSec=%d", timeout+60)}
 	if len(argv) > 1 && argv[0] == agentBinary && argv[1] == "apt-metadata" {
 		command = append(command, "-p", "CPUQuota=100%", "-p", "MemoryMax=512M")
 	}
@@ -406,6 +408,8 @@ func componentSignature(component map[string]any) string {
 			details["apt"] = map[string]any{"fresh": apt["fresh"], "sources": apt["sources"]}
 		}
 		delete(details, "last_operation")
+		// Left out when the history could not be fetched in time.
+		delete(details, "changelog")
 		material["details"] = details
 	}
 	sum := sha256.Sum256(pyx.Compact(material, true))
@@ -820,13 +824,8 @@ func (d *Daemon) acquireOperation(allowScheduledReboot, allowSecurityRecovery bo
 	if !d.opMu.TryLock() {
 		return nil, uErr("busy", "another maintenance operation is active")
 	}
-	f, err := os.OpenFile(d.Opts.MaintenanceLockPath, os.O_RDWR|os.O_CREATE|pyx.NoFollow, 0o600)
-	if err == nil {
-		if err = pyx.FlockTry(f); err != nil {
-			_ = f.Close()
-		}
-	}
-	if err != nil {
+	f := d.tryMaintenanceLock()
+	if f == nil {
 		d.opMu.Unlock()
 		return nil, uErr("busy", "another maintenance operation is active")
 	}
@@ -838,10 +837,7 @@ func (d *Daemon) acquireOperation(allowScheduledReboot, allowSecurityRecovery bo
 }
 
 func (d *Daemon) releaseOperation(f *os.File) {
-	if f != nil {
-		pyx.FlockRelease(f)
-		_ = f.Close()
-	}
+	dropMaintenanceLock(f)
 	d.opMu.Unlock()
 	if d.shuttingDown() {
 		d.requestStop()
@@ -913,17 +909,31 @@ func (d *Daemon) runCheck(jobID, imageChannel, sourceChannel, branch string, ale
 	return true
 }
 
-func (d *Daemon) maintenanceLockBusy() bool {
+// tryMaintenanceLock takes the lock file shared with backupd and the CLI, or
+// returns nil when somebody holds it.
+func (d *Daemon) tryMaintenanceLock() *os.File {
 	f, err := os.OpenFile(d.Opts.MaintenanceLockPath, os.O_RDWR|os.O_CREATE|pyx.NoFollow, 0o600)
 	if err != nil {
-		return true
+		return nil
 	}
-	defer f.Close()
 	if err := pyx.FlockTry(f); err != nil {
-		return true
+		_ = f.Close()
+		return nil
 	}
-	pyx.FlockRelease(f)
-	return false
+	return f
+}
+
+func dropMaintenanceLock(f *os.File) {
+	if f != nil {
+		pyx.FlockRelease(f)
+		_ = f.Close()
+	}
+}
+
+func (d *Daemon) maintenanceLockBusy() bool {
+	f := d.tryMaintenanceLock()
+	dropMaintenanceLock(f)
+	return f == nil
 }
 
 // autoCheckOnce is one scheduled check; only its APT refresh holds the lock.

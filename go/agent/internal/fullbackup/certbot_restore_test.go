@@ -84,6 +84,7 @@ func TestALeftOutNameIsNoPattern(t *testing.T) {
 	own := filepath.Join(root, "renewal", "example.test.conf")
 	writeText(t, own, "the server's own")
 	swap(t, &DefaultBackupRoot, filepath.Join(root, "backups"))
+	swap(t, &validateRollbackPayload, func(string, bool) error { return nil })
 	swap(t, &restoreLeavesOut, []string{filepath.Join(root, "renewal", "*.conf"), filepath.Join(root, "renewal", "[a-z]xample.test.conf")})
 	archive, err := createPreRestoreBackup([]string{filepath.Join(root, "renewal")})
 	if err != nil {
@@ -92,6 +93,28 @@ func TestALeftOutNameIsNoPattern(t *testing.T) {
 	out, err := exec.Command("tar", "-tzf", archive).Output()
 	if err != nil || !strings.Contains(string(out), "renewal/example.test.conf") {
 		t.Fatalf("%s %v", out, err)
+	}
+}
+
+// A snapshot that cannot be put back is found before anything is replaced, not
+// by the rollback that needs it.
+func TestASnapshotTheRollbackWouldRefuseStopsTheRestore(t *testing.T) {
+	requireTools(t, "tar")
+	root := t.TempDir()
+	writeText(t, filepath.Join(root, "authelia", "configuration.yml"), "x")
+	swap(t, &DefaultBackupRoot, filepath.Join(root, "backups"))
+	swap(t, &validateRollbackPayload, func(archive string, _ bool) error {
+		if !isFile(archive) {
+			t.Fatal("nothing to check")
+		}
+		return backupErrorf("Unsafe bundle link: opt/authelia/ca.pem")
+	})
+	if _, err := createPreRestoreBackup([]string{filepath.Join(root, "authelia")}); err == nil ||
+		!strings.Contains(err.Error(), "Unsafe bundle link: opt/authelia/ca.pem") {
+		t.Fatalf("err %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(DefaultBackupRoot, "pre-restore-*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }
 

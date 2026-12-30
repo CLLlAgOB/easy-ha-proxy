@@ -3,6 +3,7 @@ package audit
 // Port of audit.py: the change log in the SQLite file the Flask panel uses.
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -486,6 +487,31 @@ func (l *AuditLog) Stats() *pycompat.Map {
 		n = newest.Int64
 	}
 	return writing(pycompat.NewMap("available", true, "rows", rowsN, "oldest_ts", o, "newest_ts", n, "bytes", size))
+}
+
+// StartRetention removes what is too old, now and once a day until ctx is canceled.
+func (l *AuditLog) StartRetention(ctx context.Context) {
+	run := func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("Change log cleanup recovered from panic: %v", rec)
+			}
+		}()
+		l.ApplyRetention(time.Now().Unix(), auditDefaultDays, auditMaxRows)
+	}
+	go func() {
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		run()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				run()
+			}
+		}
+	}()
 }
 
 // ApplyRetention is apply_retention.

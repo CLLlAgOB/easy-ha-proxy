@@ -58,3 +58,22 @@ func TestTryRestartReportsAFailedRestart(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// Rules built by the old agent would stay in the kernel until a reboot.
+func TestAReplacedAgentLoadsTheUDPRulesAgain(t *testing.T) {
+	const step = "native-daemons | Load the UDP forwarding rules with the replaced agent"
+	var calls []string
+	sys := &engine.System{Exec: func(name string, args ...string) (string, int, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return "", 5, nil // a gateway without the unit, or a forward it refuses
+	}}
+	run := engine.NewRun(engine.Apply, sys, nil)
+	steps := buildPart(t, "native", sys, nil)
+	replaced := engine.Step{Name: "replace", Register: "_native_agent_copy", Resource: &engine.Command{Argv: []string{"true"}, Changes: true, IgnoreErrors: true}}
+	if err := run.Do("native", append([]engine.Step{replaced}, pick(t, steps, step)...)); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls[len(calls)-1]; got != "systemctl try-restart iptables-haproxy-udp.service" {
+		t.Fatalf("calls %q", calls)
+	}
+}

@@ -4,6 +4,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/validation"
@@ -425,6 +426,14 @@ func (deps *Deps) saveWithRevision(op *Op, content []byte, expected any, clientI
 	if err == nil {
 		var candidate *pycompat.Map
 		if candidate, err = parseVars(content); err == nil {
+			if _, aliases, _ := pyyaml.LoadAliases(content); aliases {
+				err = validation.ValueErr("YAML aliases are not allowed")
+			}
+		}
+		if err == nil {
+			err = backendsets.CheckChanged(existing, candidate)
+		}
+		if err == nil {
 			err = validation.ValidateProtectedVarsUnchanged(existing, candidate)
 			if err == nil && len(clientIP) > 0 && clientIP[0] != "" &&
 				(!validation.PyEqual(existing.Value("admin_ips_enabled"), candidate.Value("admin_ips_enabled")) ||

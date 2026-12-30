@@ -205,12 +205,12 @@ func (service *Service) SaveTCPFromJSON(op *haproxy.Op, tcp any, originalName st
 		if err := haproxy.CheckEntryRevision(proxies[idx], expectedRevision, "This TCP proxy"); err != nil {
 			return false, "", err
 		}
-		if c := validation.TCPIdentityConflict(out, without(proxies, idx)); c != "" {
+		if c := service.tcpConflict(out, without(proxies, idx)); c != "" {
 			return false, c, nil
 		}
 		proxies[idx] = out
 	} else {
-		if c := validation.TCPIdentityConflict(out, proxies); c != "" {
+		if c := service.tcpConflict(out, proxies); c != "" {
 			return false, c, nil
 		}
 		proxies = append(proxies, out)
@@ -307,9 +307,14 @@ func (service *Service) RestoreTCPProxy(op *haproxy.Op, entry *pycompat.Map, _ *
 	if !ok {
 		return false, "Invalid tcp.yml structure (expected a tcp_proxies/tcp list)", pyyaml.NewMap()
 	}
-	if c := validation.TCPIdentityConflict(entry, proxies); c != "" {
+	if c := service.tcpConflict(entry, proxies); c != "" {
 		return false, c, pyyaml.NewMap()
 	}
+	presets, err := service.loadPresets()
+	if err != nil {
+		return false, err.Error(), pyyaml.NewMap()
+	}
+	entry, warning := backendsets.Refresh(entry, presets, func(e *pycompat.Map) error { return backendsets.ApplyToTCP(e, presets) })
 	proxies = append(proxies, entry)
 	data.Set("tcp_proxies", proxies)
 	dumped, dumpErr := dumpYAML(data)
@@ -317,7 +322,27 @@ func (service *Service) RestoreTCPProxy(op *haproxy.Op, entry *pycompat.Map, _ *
 		return false, "Failed to serialize YAML: " + dumpErr.Error(), pyyaml.NewMap()
 	}
 	ok, msg := service.Proxy.UpdateYAMLFile(op, "tcp", dumped)
-	return ok, msg, pyyaml.NewMap()
+	return ok, msg, pycompat.NewMap("warning", warning)
+}
+
+// tcpConflict: the proxy db has the backend be_tcp_db, and so has a site
+// tcp_db; the proxy db_tcp shares its backend with a passthrough site tcp_db.
+func (service *Service) tcpConflict(proxy *pycompat.Map, others []any) string {
+	if c := validation.TCPIdentityConflict(proxy, others); c != "" {
+		return c
+	}
+	websites, err := haproxy.LoadYAML(service.Proxy.WebsitesYAML)
+	if err != nil {
+		return ""
+	}
+	sites, _ := pycompat.AsList(websites.Value("sites"))
+	for _, site := range sites {
+		if pycompat.Get(site, "paused") != true && validation.SiteBackendName(site) == "tcp_"+validation.HAProxyName(proxy.Value("name")) {
+			return fmt.Sprintf("Choose another name: %s gives the same HAProxy backend name as the site %s.",
+				pycompat.Repr(proxy.Value("name")), pycompat.Repr(pycompat.Get(site, "name")))
+		}
+	}
+	return ""
 }
 
 func (service *Service) StoredTCP(name string) any {

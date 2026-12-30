@@ -758,7 +758,7 @@ func (c *Collector) trafficObservationsLocked(rows map[int64]map[string]int64) [
 		names[id] = k
 	}
 	own := c.slowThresholds()
-	var obs []alerts.Observation
+	obs := []alerts.Observation{} // not nil: a minute was looked at
 	for _, id := range sortedIDs(rows) {
 		row := rows[id]
 		key, ok := names[id]
@@ -809,11 +809,20 @@ func (c *Collector) trafficObservationsLocked(rows map[int64]map[string]int64) [
 }
 
 func (c *Collector) sendObservations(obs []alerts.Observation) {
-	if c.storage.alerts == nil || len(obs) == 0 {
+	if c.storage.alerts == nil || obs == nil {
 		return
 	}
+	reported := map[[2]string]bool{}
 	for _, o := range obs {
 		observe(c.storage.alerts, o)
+		reported[[2]string{o.Rule, o.Subject}] = true
+	}
+	// The backend is gone, or the threshold was switched off.
+	for _, open := range openAlerts(c.storage.alerts) {
+		if (open.Rule == "http.error_ratio" || open.Rule == "response.slow") && !reported[[2]string{open.Rule, open.Subject}] {
+			observe(c.storage.alerts, alerts.Observation{Rule: open.Rule, Subject: open.Subject, Active: alerts.BoolPtr(false),
+				Retired: true, Summary: "The backend is no longer checked"})
+		}
 	}
 }
 

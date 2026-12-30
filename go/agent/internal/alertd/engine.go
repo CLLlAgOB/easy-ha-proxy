@@ -56,7 +56,8 @@ type Engine struct {
 	flights      map[[2]string]*flight // conditions with a message on its way
 	sent         []sentMessage         // messages of the last StormWindowSeconds
 	withheld     map[[2]string]withheldRow
-	saveReported bool // an alert that alerts cannot be saved may be open
+	told         map[[2]string]string // highest severity said since the last reminder, per open condition
+	saveReported bool                 // an alert that alerts cannot be saved may be open
 }
 
 // sentMessage is one message the storm limit counts.
@@ -96,6 +97,7 @@ func NewEngine(opts DaemonOptions, cfg Config, store *Store, channels []Channel)
 		retryCancel: retryCancel,
 		flights:     make(map[[2]string]*flight),
 		withheld:    make(map[[2]string]withheldRow),
+		told:        make(map[[2]string]string),
 		// One left open by an earlier run is closed at the first check.
 		saveReported: true,
 	}
@@ -169,6 +171,8 @@ func (e *Engine) reportDatabase(ctx context.Context) {
 	}
 }
 
+const badRecipientNote = "The email address set for this alert is not valid, so the default recipient is used."
+
 // Observe records one producer observation and fires/recovers/repeats notifications as configured.
 func (e *Engine) Observe(ctx context.Context, payload map[string]any) (map[string]any, error) {
 	ruleName := strings.TrimSpace(asString(payload["rule"]))
@@ -214,7 +218,9 @@ func (e *Engine) Observe(ctx context.Context, payload map[string]any) (map[strin
 	}
 	recipient := strings.TrimSpace(asString(payload["recipient"]))
 	if recipient != "" && !emailRe.MatchString(recipient) {
-		return nil, invalidErr("the recipient is not a valid email address")
+		// The alert matters more than its address.
+		recipient = ""
+		detail = strings.TrimSpace(detail + "\n" + badRecipientNote)
 	}
 
 	store := e.store.operation()
@@ -327,6 +333,8 @@ func (e *Engine) apply(
 			transition = TransitionRecovered
 			state = StateOK
 			since = now
+			// The end is as severe as the alert it answers.
+			severity = higherSeverity(severity, higherSeverity(row.Severity, e.told[key]))
 		} else if state == StatePending {
 			if rule.KeepBrief {
 				store.AddEvent(AlertEvent{
@@ -354,11 +362,13 @@ func (e *Engine) apply(
 			state = StateFiring
 			since = now
 			transition = TransitionFired
+			delete(e.told, key)
 			if f := e.flights[key]; f != nil && f.owed != nil {
 				store.SetDelivery(f.owed.eventID, "", "it began again before this message was sent")
 				f.owed = nil
 			}
-		} else if state == StateFiring && hasRow && SeverityRank(severity) > SeverityRank(row.Severity) {
+		} else if state == StateFiring && hasRow && SeverityRank(severity) > SeverityRank(row.Severity) &&
+			SeverityRank(severity) > SeverityRank(e.told[key]) { // not each time one goes up and down
 			transition = TransitionEscalated
 		} else if state == StateFiring && e.flights[key] == nil && now-lastNotified >= int64(settings.RepeatAfter) {
 			transition = TransitionRepeated
@@ -410,6 +420,11 @@ func (e *Engine) apply(
 		} else {
 			f.sending++
 			f.told = f.told && transition != TransitionRecovered
+			if transition == TransitionRepeated {
+				// The reminder says how bad it is now: a rise after it is news
+				// again, also one that comes while it is on its way.
+				e.told[key] = severity
+			}
 		}
 	}
 	e.mu.Unlock()
@@ -426,6 +441,9 @@ func (e *Engine) apply(
 				cur.LastNotifiedTS = max(cur.LastNotifiedTS, now)
 				cur.NotifyCount++
 				store.PutState(cur)
+				if state == StateFiring {
+					e.told[key] = higherSeverity(severity, e.told[key])
+				}
 			}
 		}
 		owed := e.landLocked(store, key, notified && transition != TransitionRecovered)
@@ -483,14 +501,14 @@ func (e *Engine) sendOwed(ctx context.Context, store *Store, key [2]string, owed
 	return e.landLocked(store, key, false)
 }
 
-func (e *Engine) shouldNotifyLocked(rule Rule, severity string) (bool, string) {
+func (e *Engine) shouldNotifyLocked(rule Rule, severity string, answersAlert bool) (bool, string) {
 	if !e.config.Enabled {
 		return false, "alerting is switched off"
 	}
 	if !e.config.SettingsFor(rule).Enabled {
 		return false, "the rule is switched off"
 	}
-	if !rule.Report && SeverityRank(severity) < SeverityRank(e.config.MinSeverity) {
+	if !answersAlert && !rule.Report && SeverityRank(severity) < SeverityRank(e.config.MinSeverity) {
 		return false, "below the configured minimum severity"
 	}
 	return true, ""
@@ -511,7 +529,9 @@ func (e *Engine) quietReasonLocked(store *Store, rule Rule, subject, transition 
 }
 
 func (e *Engine) prepareNotifyLocked(store *Store, rule Rule, subject, transition, severity, summary, detail string, now int64) *preparedDelivery {
-	allowed, reason := e.shouldNotifyLocked(rule, severity)
+	row, ok := store.GetState(rule.Name, subject)
+	told := !ok || row.NotifyCount > 0 || e.flights[[2]string{rule.Name, subject}] != nil
+	allowed, reason := e.shouldNotifyLocked(rule, severity, transition == TransitionRecovered && told)
 	if allowed {
 		if quiet := e.quietReasonLocked(store, rule, subject, transition, now); quiet != "" {
 			allowed, reason = false, quiet
@@ -520,11 +540,8 @@ func (e *Engine) prepareNotifyLocked(store *Store, rule Rule, subject, transitio
 	if allowed && transition == TransitionRecovered && severity == SeverityInfo {
 		allowed, reason = false, "information: no message when it ends"
 	}
-	if allowed && transition == TransitionRecovered {
-		row, ok := store.GetState(rule.Name, subject)
-		if ok && row.NotifyCount == 0 && e.flights[[2]string{rule.Name, subject}] == nil {
-			allowed, reason = false, undeliveredIncident
-		}
+	if allowed && transition == TransitionRecovered && !told {
+		allowed, reason = false, undeliveredIncident
 	}
 	event := AlertEvent{
 		TS:         now,
@@ -729,6 +746,7 @@ func (e *Engine) forgetWithheldLocked(open []AlertState) {
 		still[[2]string{row.Rule, row.Subject}] = true
 	}
 	maps.DeleteFunc(e.withheld, func(key [2]string, _ withheldRow) bool { return !still[key] })
+	maps.DeleteFunc(e.told, func(key [2]string, _ string) bool { return !still[key] })
 }
 
 // Quieten acknowledges, mutes, or clears quiet state for an alert.

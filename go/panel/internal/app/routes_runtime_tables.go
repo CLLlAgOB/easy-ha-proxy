@@ -88,8 +88,12 @@ func (a *App) registerRuntimeTables() {
 			if ip == "" {
 				return c.textResponse("IP is required", 400)
 			}
-			text, code := a.Deps.runtime.ToggleWhitelist(ip, global)
-			c.recordOutcome("whitelist.add", ip, text, code, "scope: "+scope)
+			text, code, removed := a.Deps.runtime.ToggleWhitelist(ip, global)
+			action := "whitelist.add"
+			if removed {
+				action = "whitelist.remove"
+			}
+			c.recordOutcome(action, ip, text, code, "scope: "+scope)
 			return c.textResponse(text, code)
 		}
 	}

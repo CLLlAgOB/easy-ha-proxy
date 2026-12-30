@@ -18,7 +18,7 @@
     "are intended for debugging.": "предназначены для отладки.",
     "Which identifiers are tracked for bans (for example:": "Какие идентификаторы учитываются при блокировке (например:",
     "Number of time steps tolerated in each direction to account for clock skew.": "Количество допустимых временных шагов в каждую сторону для учёта рассинхронизации часов.",
-    "May be left empty if a backend server list is defined below. Used for a single backend and as the default value.": "Можно оставить пустым, если ниже задан список backend-серверов. Используется для одного backend и как значение по умолчанию.",
+    "May be left empty if a backend server list is defined below. With a single server, these fields and its row in the list change together; with several, only the list is used.": "Можно оставить пустым, если ниже задан список backend-серверов. Если сервер один, эти поля и его строка в списке меняются вместе; если серверов несколько, используется только список.",
     "You can define several backend servers for one site.": "Для одного сайта можно задать несколько backend-серверов.",
     "Enter one domain per line. In HTTP mode it is added as a SAN to the Let's Encrypt certificate; in TCP passthrough it is used for SNI routing.": "Введите по одному домену на строку. В HTTP-режиме они добавляются как SAN в сертификат Let's Encrypt; в TCP passthrough используются для SNI-маршрутизации.",
     "In this mode the helper manages the Let's Encrypt certificate. You can issue or renew it through the interface.": "В этом режиме сертификатом Let's Encrypt управляет helper. Его можно выпустить или обновить через интерфейс.",

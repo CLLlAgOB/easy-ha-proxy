@@ -226,6 +226,30 @@ func TestAGoInstallerChangeRunsTheStagesItTakesOver(t *testing.T) {
 	}
 }
 
+func TestPackagesTheStagesUseReachThoseStages(t *testing.T) {
+	importRe := regexp.MustCompile(`"github\.com/CLLlAgOB/easy-ha-proxy/(go/agent/internal/[^"]+)"`)
+	seen := 0
+	err := filepath.Walk(filepath.Join(repoRoot(), "go/agent/internal/apply"), func(path string, _ os.FileInfo, err error) error {
+		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, m := range importRe.FindAllStringSubmatch(string(raw), -1) {
+			seen++
+			if got, _ := TagsForPath(m[1] + "/x.go"); !reflect.DeepEqual(got, goInstaller) {
+				t.Errorf("%s uses %s, which maps to %v", filepath.Base(path), m[1], got)
+			}
+		}
+		return nil
+	})
+	if err != nil || seen == 0 {
+		t.Fatalf("%d imports read, %v", seen, err)
+	}
+}
+
 func TestNativeSourcesTargetTheNativeStage(t *testing.T) {
 	// Only the panel changed: nothing on the host.
 	if scope := ScopeFor([]string{"go/panel/internal/app/app.go"}); scope["full"] != false || len(scopeTags(scope)) != 0 ||

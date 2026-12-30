@@ -246,8 +246,8 @@ func (e *Engine) awaitTables(source string) (map[string]int, error) {
 		lastErr = err
 		sleepFunc(250 * time.Millisecond)
 	}
-	if e.recovery.active {
-		// The first rollback insisted on equal tables. Refusing again would
+	if e.recovery.active || strVal(e.State["phase"]) == "rolling_back" {
+		// A ban lifted since the snapshot never comes back. Refusing would
 		// only leave the ban service and the panel's services stopped.
 		e.tablesUnverified(lastErr.Error())
 		return nil, nil

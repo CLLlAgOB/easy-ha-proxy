@@ -151,16 +151,21 @@ func (c *Collector) watchGuardd(now int64) {
 	c.guardd.cleared = observe(c.storage.alerts, over)
 }
 
-func guarddSpeaksForItself(sink alertSink, now int64) bool {
+// openAlerts is what alertd currently holds, if it can be asked.
+func openAlerts(sink alertSink) []alerts.OpenAlert {
 	board, ok := sink.(interface {
 		OpenAlerts(context.Context) []alerts.OpenAlert
 	})
 	if !ok {
-		return false
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for _, open := range board.OpenAlerts(ctx) {
+	return board.OpenAlerts(ctx)
+}
+
+func guarddSpeaksForItself(sink alertSink, now int64) bool {
+	for _, open := range openAlerts(sink) {
 		if open.Rule == "security.engine_failing" && open.Subject == "guardd" && now-open.LastSeen < guarddOwnReportSeconds {
 			return true
 		}

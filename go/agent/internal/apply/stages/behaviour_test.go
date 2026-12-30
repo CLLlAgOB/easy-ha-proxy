@@ -844,3 +844,47 @@ func TestAutheliaCopiesGoWhereTheRestoreLooks(t *testing.T) {
 		t.Errorf("keep %d", keep)
 	}
 }
+
+// HAProxy loads every file of its certificate directory that is not hidden:
+// one half-written file beside the PEMs stops its next start.
+func TestThePEMBuildLeavesNothingHAProxyWouldLoad(t *testing.T) {
+	for name, source := range map[string]string{"explicit": pemExplicit, "single": pemSingle} {
+		t.Run(name, func(t *testing.T) {
+			f := newPEMFixture(t)
+			f.issue("one")
+			stale := f.dest() + ".tmp.4711"
+			if err := os.WriteFile(stale, []byte("CERT"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !f.buildWith(source, "shop.example.com", f.dest()) {
+				t.Fatal("not written")
+			}
+			f.issue("two")
+			// The disk fills up, or the server loses power, half way.
+			seen := filepath.Join(f.root, "seen")
+			cat := "#!/bin/sh\necho half\nls '" + filepath.Join(f.root, "certs") + "' > '" + seen + "'\nexit 1\n"
+			if err := os.WriteFile(filepath.Join(f.root, "bin/cat"), []byte(cat), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script, err := f.b.Set.RenderLocal(source, map[string]any{"lineage": "shop.example.com", "dest": f.dest()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", strings.ReplaceAll(script, "/etc/letsencrypt/live/", f.root+"/live/"))
+			cmd.Env = append(os.Environ(), "PATH="+f.path)
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("a failed write was taken for a new PEM: %s", out)
+			}
+			visible, _ := os.ReadFile(seen)
+			if strings.TrimSpace(string(visible)) != "shop.example.com.pem" {
+				t.Fatalf("while it writes, HAProxy sees %q", visible)
+			}
+			if names := entries(t, filepath.Join(f.root, "certs")); strings.Join(names, ",") != "shop.example.com.pem" {
+				t.Fatalf("certs dir %q", names)
+			}
+			if raw, _ := os.ReadFile(f.dest()); string(raw) != "CERT one\nKEY one\n" {
+				t.Fatalf("PEM %q", raw)
+			}
+		})
+	}
+}

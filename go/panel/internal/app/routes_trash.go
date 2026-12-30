@@ -189,7 +189,7 @@ func (a *App) registerTrashRoutes() {
 			return c.JSON(409, result)
 		}
 		kind := result.Value("kind")
-		if (source == "panel" && (kind == "site" || kind == "tcp")) || (source == "certd" && kind == "haproxy_cert") {
+		if (source == "panel" && (kind == "site" && result.Value("page_only") != true || kind == "tcp")) || (source == "certd" && kind == "haproxy_cert") {
 			result.Set("apply_needed", true)
 		}
 		return c.JSON(200, result)

@@ -1606,3 +1606,134 @@ fn strike_level_sees_a_gap_after_a_long_burst() {
     shared.db.record_events(&busy).unwrap();
     assert_eq!(e.strike_level(ip2, ban_ts + 400 + 2660).unwrap(), 1);
 }
+
+/// One request as HAProxy logged it: `answer` is the frontend, the backend,
+/// the times, the status, the size and how it ended.
+fn logged(e: &mut Engine, at: i64, ip: &str, answer: &str, host: &str, path: &str) {
+    let sigs = e.sig();
+    let line = format!(
+        "2027-01-15T08:00:00+00:00 gw haproxy[1]: {ip}:40000 [15/Jan/2027:08:00:00.000] \
+         {answer} 1/1/0/0/0 0/0 id=r1 host={host} ua=curl/8.0 auth_user=- GET {path} HTTP/1.1"
+    );
+    let request = parse_access_line(&line, &sigs).expect("parse");
+    e.observe_request(&request, at, Some(at as f64), &sigs)
+        .unwrap();
+}
+
+const REFUSED_BY_ZERO_TRUST: &str = "fe_https~ fe_https/<NOSRV> 0/-1/-1/-1/0 401 120 PR--";
+const MISSING_ON_A_SITE: &str = "fe_https~ be_open/s1 0/0/1/2/3 404 120 ----";
+
+fn findings(e: &Engine, ip: &str, kind: &str) -> usize {
+    let events = e.db.events_for(ip, 0, 500).unwrap();
+    events.iter().filter(|ev| ev.event_type == kind).count()
+}
+
+// A client that asks the same refused addresses again and again is not one
+// that tries a hundred of them.
+#[test]
+fn repeated_paths_are_not_distinct_ones() {
+    for (paths, rounds, mass) in [(61, 4, 0), (99, 3, 0), (100, 1, 1)] {
+        let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+        let mut e = engine_on(&db);
+        let (ip, start) = ("192.0.2.61", utc_now() - 3600);
+        for i in 0..paths * rounds {
+            let path = format!("/api/item-{}", i % paths);
+            logged(
+                &mut e,
+                start + i,
+                ip,
+                MISSING_ON_A_SITE,
+                "open.example",
+                &path,
+            );
+        }
+        assert_eq!(
+            findings(&e, ip, EVENT_MASS_ENUM),
+            mass,
+            "{paths} paths, {rounds} rounds"
+        );
+        assert!(findings(&e, ip, EVENT_WIDE_ENUM) > 0, "{paths} paths");
+    }
+}
+
+// What a zero-trust site refused neither hides the same address's scan of an
+// open site nor counts towards one.
+#[test]
+fn a_refused_scan_is_counted_apart_from_a_real_one() {
+    for (refused, open, banned) in [(100, 100, true), (100, 1, false), (0, 100, true)] {
+        let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+        let mut e = engine_on(&db);
+        let (ip, start) = ("192.0.2.62", utc_now() - 3600);
+        for i in 0..refused + open {
+            let (answer, host) = if i < refused {
+                (REFUSED_BY_ZERO_TRUST, "closed.example")
+            } else {
+                (MISSING_ON_A_SITE, "open.example")
+            };
+            logged(&mut e, start + i, ip, answer, host, &format!("/item-{i}"));
+        }
+        let now = start + refused + open;
+        let verdict = e.reputation(ip, now, None, None).unwrap();
+        assert_eq!(
+            verdict.would_ban, banned,
+            "{refused} refused, {open} open: {}",
+            verdict.score
+        );
+    }
+}
+
+// Only a request for a name the gateway does not serve is one for a host
+// that does not exist.
+#[test]
+fn only_unknown_names_count_as_invalid_hosts() {
+    let cases = [
+        // The visitor left while the page was loading.
+        (
+            "fe_https~ be_app/s1 56/0/1/-1/301 400 0 CH--",
+            "app.example",
+            0,
+        ),
+        // The page of the ban, and a site's own list of addresses.
+        (
+            "fe_https~ fe_https/<NOSRV> 0/-1/-1/-1/0 403 900 PR--",
+            "app.example",
+            0,
+        ),
+        (
+            "fe_https~ fe_https/<NOSRV> 0/-1/-1/-1/0 403 900 PR--",
+            "APP.example:443",
+            0,
+        ),
+        (
+            "fe_https~ fe_https/<NOSRV> 0/-1/-1/-1/0 400 0 PR--",
+            "other.example",
+            1,
+        ),
+        (
+            "fe_https~ fe_https/<NOSRV> 0/-1/-1/-1/0 400 0 PR--",
+            "192.0.2.1",
+            1,
+        ),
+    ];
+    let known = HashSet::from(["app.example".to_string()]);
+    // The last one: the names could not be read, the site answered itself.
+    let unknown = (cases[0], HashSet::new());
+    let cases = cases.into_iter().map(|case| (case, known.clone()));
+    for ((answer, host, expected), names) in cases.chain([unknown]) {
+        let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+        let mut e = engine_on(&db);
+        e.site_names = SiteNames {
+            names,
+            checked: Some(Instant::now()),
+        };
+        let (ip, start) = ("192.0.2.63", utc_now() - 3600);
+        for i in 0..8 {
+            logged(&mut e, start + i, ip, answer, host, &format!("/page-{i}"));
+        }
+        assert_eq!(
+            findings(&e, ip, crate::constants::EVENT_INVALID_HOST),
+            expected,
+            "{answer} {host}"
+        );
+    }
+}

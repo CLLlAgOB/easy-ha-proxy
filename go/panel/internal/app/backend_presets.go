@@ -309,7 +309,7 @@ func (deps *Deps) SavePreset(op *Op, raw any, originalName, expectedRevision str
 			return err
 		}
 		if len(sites) > 0 {
-			if err := validation.ValidateConfigData("websites", websites); err != nil {
+			if err := validation.ValidateSites(varsData, websites); err != nil {
 				return err
 			}
 		}

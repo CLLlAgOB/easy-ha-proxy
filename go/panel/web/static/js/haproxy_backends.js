@@ -233,7 +233,16 @@
     });
   }
 
-  async function load() {
+  function editingWeight() {
+    const host = byId("rt-list");
+    const active = document.activeElement;
+    return Boolean(host && active && active.tagName === "INPUT" && host.contains(active));
+  }
+
+  // timed: a refresh nobody asked for, which must not take away a weight
+  // that is being typed.
+  async function load(timed) {
+    if (timed && editingWeight()) return;
     try {
       const response = await fetch("/api/haproxy/backends", {
         headers: { Accept: "application/json" },
@@ -244,6 +253,7 @@
         showError(payload.error || `HTTP ${response.status}`);
         return;
       }
+      if (timed && (busy || editingWeight())) return;
       render(payload.backends);
       const updated = byId("rt-updated");
       if (updated) updated.textContent = timeFormat.format(new Date());
@@ -259,7 +269,7 @@
     window.setInterval(() => {
       // Skip while a change is in flight so a refresh cannot overwrite the
       // row the operator is interacting with.
-      if (!document.hidden && !busy) load();
+      if (!document.hidden && !busy) load(true);
     }, REFRESH_INTERVAL_MS);
   });
 })();

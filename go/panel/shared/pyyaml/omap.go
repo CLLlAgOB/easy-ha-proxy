@@ -298,7 +298,7 @@ func marshalValue(v any) ([]byte, error) {
 			return []byte(FloatRepr(x)), nil
 		}
 	case Timestamp:
-		return nil, fmt.Errorf("Object of type datetime is not JSON serializable")
+		return marshalValue(string(x))
 	case []any:
 		buf.WriteByte('[')
 		for i, it := range x {

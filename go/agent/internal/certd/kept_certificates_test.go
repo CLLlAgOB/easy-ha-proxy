@@ -356,7 +356,7 @@ func TestPuttingTwoCertificatesAwayKeepsBoth(t *testing.T) {
 
 func TestARenewedStandbyIsNotShownAsServedUntilItIs(t *testing.T) {
 	f := newPauseFixture(t)
-	f.put(f.active(ownName), f.joined("Let's Encrypt", soon(), ownName))
+	f.put(f.active(ownName), f.lineage(ownName, "Let's Encrypt", soon()))
 	old, renewed := f.joined("Example CA", time.Now().AddDate(0, 0, 5), ownName), f.joined("Example CA", soon(), ownName)
 	store := func(data []byte) map[string]any {
 		out, err := f.storeStandbyCertificate(ownName, "other-ca", data, "tester")
@@ -436,6 +436,123 @@ func TestAHeldNameCannotLoseItsReleaseButton(t *testing.T) {
 	f.put(f.active(ownName), spare)
 	if out := remove(); out["ok"] != true {
 		t.Fatalf("delete after the release: %v", out)
+	}
+}
+
+// The operator's own certificate has no other copy on the gateway: the switch
+// must not be the end of it.
+func TestASwitchKeepsTheCertificateItReplaces(t *testing.T) {
+	previous := func(f *pauseFixture, slot string) string {
+		return filepath.Join(f.Opts.CertsAvailableDir, ownName, slot+".pem")
+	}
+	start := func(t *testing.T) (f *pauseFixture, spare []byte) {
+		f = newPauseFixture(t)
+		spare = f.joined("Other CA", soon(), ownName)
+		if _, err := f.storeStandbyCertificate(ownName, "other-ca", spare, ""); err != nil {
+			t.Fatal(err)
+		}
+		return f, spare
+	}
+	activate := func(f *pauseFixture, slot string, ok bool) {
+		f.t.Helper()
+		if out, err := f.activateStandbyCertificate(ownName, slot); err != nil || out["ok"] != ok {
+			f.t.Fatalf("activate %s: %v %v", slot, out, err)
+		}
+	}
+	for name, lineage := range map[string]bool{"no lineage": false, "an older lineage": true} {
+		t.Run(name, func(t *testing.T) {
+			f, spare := start(t)
+			if lineage {
+				f.lineage(ownName, "Let's Encrypt", soon())
+			}
+			own := f.joined("Example CA", soon(), ownName)
+			f.upload(own)
+			activate(f, "other-ca", true)
+			f.wantFile(f.active(ownName), spare)
+			f.wantFile(previous(f, "previous"), own)
+			// There and back again adds nothing.
+			activate(f, "previous", true)
+			f.wantFile(f.active(ownName), own)
+			activate(f, "other-ca", true)
+			f.wantFile(previous(f, "previous-2"), nil)
+		})
+	}
+	t.Run("Certbot has the replaced one", func(t *testing.T) {
+		f, _ := start(t)
+		f.put(f.active(ownName), f.lineage(ownName, "Let's Encrypt", soon()))
+		activate(f, "other-ca", true)
+		f.wantFile(previous(f, "previous"), nil)
+	})
+	refused := func(t *testing.T, first string) (f *pauseFixture, own, spare []byte) {
+		f, spare = start(t)
+		own = f.joined("Example CA", soon(), ownName)
+		f.upload(own)
+		f.Opts.DryRun = false
+		f.Opts.HAProxyBin, f.Opts.HAProxyCfg = filepath.Join(f.root, "haproxy"), filepath.Join(f.root, "haproxy.cfg")
+		f.put(f.Opts.HAProxyCfg, nil)
+		f.put(f.Opts.HAProxyBin, []byte("#!/bin/sh\n"+first+"\necho refused >&2\nexit 1\n"))
+		if err := os.Chmod(f.Opts.HAProxyBin, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		activate(f, "other-ca", false)
+		return f, own, spare
+	}
+	t.Run("a refused switch leaves no copy", func(t *testing.T) {
+		f, own, _ := refused(t, "")
+		f.wantFile(f.active(ownName), own)
+		f.wantFile(previous(f, "previous"), nil)
+	})
+	t.Run("the copy stays when the old one cannot be put back", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes to a read-only directory")
+		}
+		f, own, spare := refused(t, `chmod 555 "$(dirname "$0")/active"`)
+		if err := os.Chmod(f.Opts.HAProxyCertsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f.wantFile(f.active(ownName), spare)
+		f.wantFile(previous(f, "previous"), own)
+	})
+}
+
+// The operator put the name on a standby after the backup was made, usually
+// because the certificate in it was running out.
+func TestARestoreLeavesAHeldNameAlone(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		f := newPauseFixture(t)
+		f.put(f.active(ownName), f.joined("Let's Encrypt", soon(), ownName))
+		other := f.joined("Example CA", soon(), "other.example.org")
+		f.put(f.active("other.example.org"), other)
+		raw := f.backupZIP()
+		spare := f.joined("Example CA", soon(), ownName)
+		if _, err := f.storeStandbyCertificate(ownName, "other-ca", spare, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.activateStandbyCertificate(ownName, "other-ca"); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(f.active("other.example.org"))
+		served := f.active(ownName)
+		if paused {
+			f.put(f.archived(ownName), spare)
+			_ = os.Remove(served)
+			served = f.archived(ownName)
+		}
+		if _, warnings := f.restoreZIP(raw); !slices.Contains(warnings, restoreHeldKept+" "+ownName) {
+			t.Fatalf("warnings %q", warnings)
+		}
+		f.wantFile(served, spare)
+		if paused {
+			f.wantFile(f.active(ownName), nil)
+		}
+		f.wantFile(f.active("other.example.org"), other)
+		if f.readPin(ownName) != "other-ca" {
+			t.Fatal("the hold is gone")
+		}
+		// A ZIP made since the switch has the served one: nothing to report.
+		if _, warnings := f.restoreZIP(f.backupZIP()); slices.Contains(warnings, restoreHeldKept+" "+ownName) {
+			t.Fatalf("warnings %q", warnings)
+		}
 	}
 }
 

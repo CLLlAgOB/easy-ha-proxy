@@ -49,6 +49,8 @@ func (AptUpgrade) argv(simulate bool) []string {
 	argv = append(argv, "apt-get", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold")
 	if simulate {
 		argv = append(argv, "-s")
+	} else {
+		argv = append(argv, "-o", engine.AptLockTimeout)
 	}
 	return append(argv, "upgrade", "--with-new-pkgs")
 }

@@ -1233,15 +1233,14 @@ impl Engine {
                     )?;
                 }
             }
-            if activity.note_refused(
+            if let Some(count) = activity.note_refused(
                 &request.path,
                 observed_at,
                 max_paths.max(2 * WIDE_ENUM_MIN as usize),
                 WIDE_ENUM_WINDOW,
+                handled,
             ) {
-                let count = activity.burst_misses;
                 if count >= WIDE_ENUM_MIN {
-                    let handled = request.denied_by_gateway() && !activity.reached_backend;
                     let detail = format!("distinct={count} within {WIDE_ENUM_WINDOW}s");
                     sink.emit(
                         ip,
@@ -1273,8 +1272,11 @@ impl Engine {
         // Requests for names HAProxy does not serve. Counting every <NOSRV>
         // also counted the gateway's own redirects to https and to the
         // sign-in page, and a site's 503 while its server is down: a user
-        // opening a few pages scored like a host scanner.
-        if request.status == 400 || request.refused_by_frontend() {
+        // opening a few pages scored like a host scanner. So did a 400 of a
+        // chosen site: a page load the visitor gave up on is logged as one.
+        if request.refused_by_frontend()
+            && !site_names.get().contains(&normalize_host(&request.host))
+        {
             note_invalid_host(sink, ip, activity, observed_at, now, request, max_paths)?;
         }
         Ok(())

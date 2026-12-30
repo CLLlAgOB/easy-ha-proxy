@@ -166,7 +166,9 @@ impl Sink {
         fingerprint: Option<String>,
     ) -> Result<bool, String> {
         let window = cooldown_seconds(event_type);
-        let key = fingerprint.unwrap_or_else(|| format!("{ip}|{event_type}"));
+        // A refused scan must not hold back the finding about a real one.
+        let refused = if handled { "|1" } else { "" };
+        let key = fingerprint.unwrap_or_else(|| format!("{ip}|{event_type}{refused}"));
         if !self.db.cooldown_passed(&key, now, window)? {
             return Ok(false);
         }
@@ -274,6 +276,16 @@ impl Reputation {
                 .collect::<Vec<_>>());
         }
         v
+    }
+}
+
+/// The mode chosen in the panel, else the deployed one.
+pub fn effective_mode(db: &SecurityDatabase, config: &GuardConfig) -> String {
+    let chosen = db.get_state("mode_override", "");
+    if SUPPORTED_MODES.contains(&chosen.as_str()) {
+        chosen
+    } else {
+        config.mode.clone()
     }
 }
 
@@ -489,14 +501,8 @@ impl Engine {
         requests: Arc<RwLock<Option<Arc<RequestLog>>>>,
     ) -> Self {
         let now = utc_now();
-        let override_mode = db.get_state("mode_override", "");
-        let mode = if SUPPORTED_MODES.contains(&override_mode.as_str()) {
-            override_mode
-        } else {
-            config.mode.clone()
-        };
         let mut enforcer = Enforcer::new(&config, None);
-        enforcer.mode = mode;
+        enforcer.mode = effective_mode(&db, &config);
         let ban_durations = load_ban_durations(&db);
         let ban_durations_changed_at = safe_int_str(&db.get_state(BAN_DURATIONS_CHANGED_KEY, "0"));
         let sig_snapshot = sigs.read().unwrap_or_else(|p| p.into_inner()).clone();

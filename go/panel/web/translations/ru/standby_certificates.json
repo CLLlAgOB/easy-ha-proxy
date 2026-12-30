@@ -41,6 +41,7 @@
     "The list of refused client certificates could not be restored. Check it on this page before you trust an authority for client certificates.": "Не удалось восстановить список отклоняемых клиентских сертификатов. Проверьте его на этой странице, прежде чем доверять центру клиентские сертификаты.",
     "These Let's Encrypt certificates were restored, but cannot renew, because the ZIP has no matching archived copy. Delete each Let's Encrypt certificate first, then issue it again:": "Эти сертификаты Let's Encrypt восстановлены, но продлеваться не смогут: в ZIP нет подходящей архивной копии. Сначала удалите каждый сертификат Let's Encrypt, затем выпустите его заново:",
     "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:": "Настройки продления этих сертификатов не приняты, поэтому продлеваться они не будут. Сначала удалите каждый сертификат Let's Encrypt, затем выпустите его заново:",
+    "These names are held on a standby certificate, so their certificates from the ZIP were not restored:": "Эти имена закреплены на запасном сертификате, поэтому их сертификаты из ZIP не восстановлены:",
     "Failed to keep the standby certificate": "Не удалось сохранить запасной сертификат",
     "Failed to put the standby certificate into service": "Не удалось ввести запасной сертификат в строй",
     "Failed to remove the standby certificate": "Не удалось удалить запасной сертификат",

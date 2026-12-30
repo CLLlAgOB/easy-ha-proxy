@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -71,6 +72,35 @@ func TestBootstrapRepositoryHostParsing(t *testing.T) {
 		}
 		if string(out) != want {
 			t.Errorf("%s: host %q, want %q", repository, out, want)
+		}
+	}
+}
+
+func TestBootstrapWaitsForAnotherPackageManager(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("needs bash")
+	}
+	text := read(t, "install-local.sh")
+	start := strings.Index(text, "apt_update() {")
+	end := strings.Index(text[max(start, 0):], "\n}\n")
+	if start < 0 || end < 0 {
+		t.Fatal("apt_update is not in install-local.sh")
+	}
+	mustContain(t, text, "\n  apt_update || die ", "bootstrap APT step")
+	for answer, want := range map[string]string{
+		"E: Could not get lock /var/lib/apt/lists/lock": "0 calls=3",
+		"E: The repository has no Release file":         "1 calls=1",
+	} {
+		script := "set -Eeuo pipefail\nlog() { :; }\nsleep() { :; }\ncalls=\"$(mktemp)\"\n" +
+			`apt-get() { echo x >> "${calls}"; [[ "$(wc -l < "${calls}")" -gt 2 ]] || { echo "${answer}" >&2; return 100; }; }` + "\n" +
+			text[start:start+end+3] + `
+rc=0; apt_update >/dev/null || rc=$?
+echo "${rc} calls=$(wc -l < "${calls}")"; rm -f "${calls}"`
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = append(os.Environ(), "answer="+answer)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Errorf("%s: %q %v, want %q", answer, out, err, want)
 		}
 	}
 }

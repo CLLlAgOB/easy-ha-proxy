@@ -159,7 +159,7 @@ func (p *Packages) Check(sys *System) (Change, error) {
 var keepConffiles = []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 
 func (p *Packages) Apply(sys *System, _ Change) error {
-	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q"}, keepConffiles...)
+	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "-o", AptLockTimeout}, keepConffiles...)
 	args = append(args, p.missing...)
 	out, code, err := sys.Exec("env", args...)
 	if err != nil {

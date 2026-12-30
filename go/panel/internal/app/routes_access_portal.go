@@ -305,7 +305,18 @@ func (a *App) registerAccessPortal() {
 		if c.R.Method == http.MethodPost {
 			changed := false
 			op := c.op()
-			value, err = a.Deps.portals().PortalConfigure(name, c.SilentJSON(), func(enabled bool) error {
+			// The body comes at the pace of the browser, so it is read while
+			// nothing is locked: a stalled one would stop every site change.
+			payload := c.SilentJSON()
+			// Before the lock of the page, in the order the deletion and the
+			// restore of a site take the two; the other way round they can
+			// wait for each other for good.
+			release, lerr := op.Lock("websites")
+			if lerr != nil {
+				return lerr
+			}
+			defer release()
+			value, err = a.Deps.portals().PortalConfigure(name, payload, func(enabled bool) error {
 				ch, err := a.Deps.portalSetRouting(op, name, enabled)
 				changed = changed || ch
 				return err

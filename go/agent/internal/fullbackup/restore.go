@@ -185,6 +185,12 @@ var createPreRestoreBackup = func(paths []string) (string, error) {
 		_ = os.RemoveAll(destination)
 		return "", err
 	}
+	// A rollback refuses an archive that fails this check, and by then the
+	// state it was made from is gone.
+	if err := validateRollbackPayload(archive, true); err != nil {
+		_ = os.RemoveAll(destination)
+		return "", backupErrorf("Nothing was replaced: a failed restore could not put the current state back: %v", err)
+	}
 	return archive, nil
 }
 

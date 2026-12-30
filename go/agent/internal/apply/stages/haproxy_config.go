@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"easy-ha-proxy/panel/shared/jinja"
 	"easy-ha-proxy/panel/shared/proxyargs"
 	"easy-ha-proxy/panel/shared/pyyaml"
 	"easy-ha-proxy/panel/shared/validation"
@@ -125,12 +126,34 @@ type haproxyClientAuthConfig struct {
 	*engine.File
 	caRoot, mtlsDir string
 	ids             []string
+	sites           map[string][]string // the sites of each authority
 	restored        bool
+}
+
+func sitesByAuthority(sites any) map[string][]string {
+	names := map[string][]string{}
+	for _, s := range siteMaps(sites) {
+		if mode := jinja.Str(s.Value("mtls_mode")); mode == "optional" || mode == "required" {
+			id := jinja.Str(s.Value("mtls_ca_id"))
+			names[id] = append(names[id], jinja.Str(s.Value("name")))
+		}
+	}
+	return names
 }
 
 func (cfg *haproxyClientAuthConfig) Check(sys *engine.System) (engine.Change, error) {
 	change, err := cfg.File.Check(sys)
 	change.Run = cfg.restored
+	if err != nil || !change.Needed && !change.Run {
+		return change, err
+	}
+	removed, err := certificates.RemovedClientAuthorities(certificates.Options{
+		CARootDir: sys.Path(cfg.caRoot), MTLSDir: sys.Path(cfg.mtlsDir),
+	}, cfg.ids)
+	for _, id := range removed {
+		change.Summary += fmt.Sprintf("; WARNING: the authority '%s' is no longer trusted for client certificates, so none is accepted on: %s. Trust it again on the Certificates page, or change these sites",
+			id, strings.Join(cfg.sites[id], ", "))
+	}
 	return change, err
 }
 
@@ -396,8 +419,12 @@ func haproxyConfig(b *Builder) []engine.Step {
 			}
 			ids := certificates.ClientAuthStoreIDs(f.Content, filepath.Clean(mtlsDir))
 			if len(ids) != 0 {
+				sites, err := b.Set.Get("sites")
+				if err != nil {
+					return nil, err
+				}
 				return &haproxyClientAuthConfig{
-					File: f, caRoot: caRoot, mtlsDir: mtlsDir, ids: ids, restored: applyRestored,
+					File: f, caRoot: caRoot, mtlsDir: mtlsDir, ids: ids, sites: sitesByAuthority(sites), restored: applyRestored,
 				}, nil
 			}
 			return f, nil

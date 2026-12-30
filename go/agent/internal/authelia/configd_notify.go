@@ -201,8 +201,10 @@ func (c *Configd) notificationStateDirectory(path string) (string, error) {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 		return "", inboxErr("the local notification state directory is unsafe")
 	}
-	if int(st.Uid) != os.Geteuid() || st.Mode&0o077 != 0 {
-		return "", inboxErr("the local notification state directory is not root-only")
+	// The state directory is shared with the panel's group, which may read it;
+	// the file itself is 0600.
+	if int(st.Uid) != os.Geteuid() || st.Mode&0o022 != 0 {
+		return "", inboxErr("the local notification state directory is writable by others")
 	}
 	return dir, nil
 }

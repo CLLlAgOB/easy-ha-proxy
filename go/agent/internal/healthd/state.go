@@ -761,10 +761,12 @@ func (s *State) LogsDocker(container string, tail, since int) map[string]any {
 	}
 	argv := []string{"docker", "logs", "--since", fmt.Sprintf("%ds", since), "--tail", strconv.Itoa(tail), container}
 	rc, out, errText := s.Run(time.Duration(logsCmdTimeout)*time.Second, argv...)
+	// A container writes to both, a crash trace to the second.
 	text := out
-	if text == "" {
-		text = errText
+	if text != "" && errText != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
 	}
+	text += errText
 	resp := map[string]any{"ok": rc == 0, "container": container, "cmd": strings.Join(argv, " "), "rc": rc, "text": text}
 	s.logs.put(key, resp)
 	return resp

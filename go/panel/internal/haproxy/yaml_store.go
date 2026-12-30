@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/daemon"
 	"easy-ha-proxy/panel/shared/configsnapshot"
 	"easy-ha-proxy/panel/shared/jinja"
@@ -149,16 +150,17 @@ func (service *Service) persistAppliedStateBundle(cfgText string, b Bundle) erro
 	if err != nil {
 		return err
 	}
-	state := configsnapshot.Metadata([]byte(cfgText), b, spec)
+	// The text first: a failure after the files below would leave them newer
+	// than the state that describes them.
+	text, err := pycompat.PyJSON(configsnapshot.Metadata([]byte(cfgText), b, spec), pycompat.JSONOpts{Indent: 2})
+	if err != nil {
+		return err
+	}
 	snap := map[string]string{"vars.yml": service.StateVars, "websites.yml": service.StateWebsites, "tcp.yml": service.StateTCP}
 	for _, n := range []string{"vars.yml", "websites.yml", "tcp.yml"} {
 		if err := AtomicWriteSnapshot(snap[n], b[n], 0o600); err != nil {
 			return err
 		}
-	}
-	text, err := pycompat.PyJSON(state, pycompat.JSONOpts{Indent: 2})
-	if err != nil {
-		return err
 	}
 	return AtomicWriteSnapshot(service.StatePath, []byte(text+"\n"), 0o600)
 }
@@ -483,7 +485,7 @@ func (service *Service) replaceYAMLSourceForClient(kind, path, content, clientIP
 	if len(content) > 2*1024*1024 {
 		return false, "YAML file exceeds the 2 MB size limit"
 	}
-	if msg, rootErr := validateYAMLContentForClient(kind, path, content, clientIP, allow...); rootErr {
+	if msg, rootErr := service.validateYAMLContentForClient(kind, path, content, clientIP, allow...); rootErr {
 		return false, msg
 	} else if msg != "" {
 		return false, "YAML validation error: " + msg
@@ -509,7 +511,7 @@ func (service *Service) replaceYAMLSourceForClient(kind, path, content, clientIP
 	return true, fmt.Sprintf("File %s updated successfully", filepath.Base(path))
 }
 
-func validateYAMLContentForClient(kind, path, content, clientIP string, allow ...string) (string, bool) {
+func (service *Service) validateYAMLContentForClient(kind, path, content, clientIP string, allow ...string) (string, bool) {
 	v, aliases, err := pyyaml.LoadAliases([]byte(content))
 	if err == nil && aliases {
 		err = validation.ValueErr("YAML aliases are not allowed")
@@ -523,6 +525,16 @@ func validateYAMLContentForClient(kind, path, content, clientIP string, allow ..
 	data, ok := pycompat.AsMap(v)
 	if !ok {
 		return "The YAML root must be a mapping", true
+	}
+	if kind == "websites" {
+		config, err := LoadYAML(service.ConfigYAML)
+		if err != nil {
+			return "vars.yml: " + PyYAMLErrorText(err), false
+		}
+		if err := validation.ValidateSites(config, data); err != nil {
+			return err.Error() + siteOfError(err.Error(), data), false
+		}
+		return "", false
 	}
 	if err := validation.ValidateConfigData(kind, data); err != nil {
 		return err.Error(), false
@@ -538,6 +550,9 @@ func validateYAMLContentForClient(kind, path, content, clientIP string, allow ..
 		if err := validation.ValidateProtectedVarsUnchanged(existing, data, allow...); err != nil {
 			return err.Error(), false
 		}
+		if err := backendsets.CheckChanged(existing, data); err != nil {
+			return err.Error(), false
+		}
 		if clientIP != "" &&
 			(!pycompat.Equal(existing.Value("admin_ips_enabled"), data.Value("admin_ips_enabled")) ||
 				!pycompat.Equal(existing.Value("admin_allowed_ips"), data.Value("admin_allowed_ips"))) {
@@ -547,6 +562,26 @@ func validateYAMLContentForClient(kind, path, content, clientIP string, allow ..
 		}
 	}
 	return "", false
+}
+
+var siteErrorRe = regexp.MustCompile(`^sites\[([0-9]+)\]`)
+
+// siteOfError names the site a message such as "sites[3].hsts: ..." is about.
+func siteOfError(message string, websites *pycompat.Map) string {
+	match := siteErrorRe.FindStringSubmatch(message)
+	if match == nil {
+		return ""
+	}
+	sites, _ := pycompat.AsList(websites.Value("sites"))
+	index, err := strconv.Atoi(match[1])
+	if err != nil || index >= len(sites) {
+		return ""
+	}
+	name := pycompat.OrValue(pycompat.Get(sites[index], "name"), pycompat.Get(sites[index], "domain"))
+	if !jinja.Truthy(name) {
+		return ""
+	}
+	return " (site: " + pycompat.Repr(name) + ")"
 }
 
 // PyYAMLErrorText is str(yaml.YAMLError) as closely as the Go parser allows.

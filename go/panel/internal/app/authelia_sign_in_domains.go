@@ -87,7 +87,8 @@ func (deps *Deps) defaultSignInPortals() map[string]bool {
 }
 
 // signInPortalConflict is the site save's answer when one of a site's names
-// is a sign-in portal ("" when none is).
+// is a sign-in portal or the panel ("" when none is).
+const controlPlaneTaken = "This name is the address of the control panel or of the Authelia sign-in page, so no site can use it."
 const signInPortalTaken = "This name is the Authelia sign-in portal of an extra sign-in domain, so no site can use it."
 
 func (deps *Deps) signInPortalConflict(site *pycompat.Map) string {
@@ -95,7 +96,17 @@ func (deps *Deps) signInPortalConflict(site *pycompat.Map) string {
 		return ""
 	}
 	portals := deps.signInPortals()
+	own := map[string]bool{}
+	if vars, err := haproxy.LoadYAML(deps.ConfigYAML); err == nil {
+		own[strings.ToLower(pycompat.OrStr(vars.Value("admin_domain")))] = true
+		if enabled, set := vars.Get("authelia_enabled"); !set || truthy(enabled) {
+			own[strings.ToLower(pycompat.OrStr(vars.Value("aut_domain")))] = true
+		}
+	}
 	for n := range validation.RoutingNames(site) {
+		if own[n] {
+			return controlPlaneTaken
+		}
 		if portals[n] {
 			return signInPortalTaken
 		}

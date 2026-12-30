@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +39,7 @@ var (
 	remoteDateRe      = regexp.MustCompile(`^` + regexp.QuoteMeta(remotePrefix) + `(\d{4})(\d{2})(\d{2})`)
 	remoteGatewayRe   = regexp.MustCompile(`-gw([0-9a-f]{12})` + regexp.QuoteMeta(ArchiveSuffix) + `$`)
 	s3KeyRe           = regexp.MustCompile(`<Key>([^<]+)</Key>`)
+	s3NextPageRe      = regexp.MustCompile(`<NextContinuationToken>([^<]+)</NextContinuationToken>`)
 	s3ErrorCodeRe     = regexp.MustCompile(`<Code>([A-Za-z0-9._-]{1,64})</Code>`)
 	shlexSafeRe       = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 )
@@ -840,11 +843,16 @@ func (d *Daemon) saveS3Destination(req map[string]any, name, pathTarget string, 
 func (d *Daemon) deleteDestination(req map[string]any) (map[string]any, error) {
 	name := destName(req["name"])
 	defer d.lockDestinationUse(name)()
+	d.scheduleMu.Lock()
+	defer d.scheduleMu.Unlock()
 	d.destinationMu.Lock()
 	defer d.destinationMu.Unlock()
 	pathTarget, err := d.destinationPath(name)
 	if err != nil {
 		return nil, err
+	}
+	if slices.Contains(d.loadSchedule()["destinations"].([]string), name) {
+		return nil, bErr("conflict", "the backup schedule sends copies to this destination; clear it there and save the schedule, then delete the destination")
 	}
 	removed := false
 	for _, p := range []string{pathTarget, d.destFile(name, ".key"), d.destFile(name, ".known_hosts"),
@@ -960,7 +968,7 @@ func (d *Daemon) runSFTPWithin(seconds int, record map[string]any, batch string,
 	if err != nil {
 		return procResult{}, err
 	}
-	argv, address, err := d.sftpBaseCommand(record, "/usr/bin/sftp")
+	argv, address, err := d.sftpBaseCommand(record, d.sftp)
 	if err != nil {
 		return procResult{}, err
 	}
@@ -1215,16 +1223,29 @@ func archiveNamesFrom(rows []string) []string {
 	return names
 }
 
-func (d *Daemon) remoteListing(record map[string]any) []string {
+func (d *Daemon) remoteListing(record map[string]any) ([]string, error) {
 	line, err := batchLine("ls -1", pyStr(record["path"]))
 	if err != nil {
-		return []string{}
+		return nil, err
 	}
 	res, err := d.runSFTP(record, line)
-	if err != nil || res.rc != 0 {
-		return []string{}
+	if err != nil {
+		return nil, err
 	}
-	return archiveNamesFrom(splitLines(strings.ToValidUTF8(string(res.stdout), "�")))
+	if res.rc != 0 {
+		return nil, bErr("upstream", "the folder cannot be listed: %s",
+			truncRunes(strings.TrimSpace(strings.ToValidUTF8(string(res.stderr), "�")), 200))
+	}
+	return archiveNamesFrom(splitLines(strings.ToValidUTF8(string(res.stdout), "�"))), nil
+}
+
+// retained adds the outcome of the retention to an upload's response. The new
+// copy is safe by then, so a retention that did not work is only a warning.
+func retained(response map[string]any, pruned []string, err error) {
+	response["pruned"] = pruned
+	if err != nil {
+		response["warning"] = "older copies were not removed: " + truncRunes(err.Error(), 300)
+	}
 }
 
 // retentionVictims: one per day as dailies, then one per ISO week, then one
@@ -1506,21 +1527,31 @@ func (d *Daemon) s3Request(record map[string]any, method, key string, query map[
 }
 
 func (d *Daemon) s3Listing(record map[string]any) ([]string, error) {
-	prefix := strings.Trim(pyStr(record["prefix"]), "/")
-	query := map[string]string{"list-type": "2"}
-	if prefix != "" {
-		query["prefix"] = prefix + "/"
+	prefix := remotePrefix
+	if folder := strings.Trim(pyStr(record["prefix"]), "/"); folder != "" {
+		prefix = folder + "/" + remotePrefix
 	}
-	status, body, err := d.s3Request(record, "GET", "", query, nil, "", 0)
-	if err != nil {
-		return nil, err
-	}
-	if status != 200 {
-		return []string{}, nil
-	}
+	query := map[string]string{"list-type": "2", "prefix": prefix}
 	rows := []string{}
-	for _, m := range s3KeyRe.FindAllStringSubmatch(strings.ToValidUTF8(string(body), "�"), -1) {
-		rows = append(rows, m[1])
+	// A page holds 1000 keys, oldest first: what lies beyond the last page read
+	// is newer, and the next run gets to it.
+	for page := 0; page < 100; page++ {
+		status, body, err := d.s3Request(record, "GET", "", query, nil, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		if status != 200 {
+			return nil, bErr("upstream", "the listing failed (%d): %s", status, s3UpstreamFailureDetail(body))
+		}
+		text := strings.ToValidUTF8(string(body), "�")
+		for _, m := range s3KeyRe.FindAllStringSubmatch(text, -1) {
+			rows = append(rows, m[1])
+		}
+		next := s3NextPageRe.FindStringSubmatch(text)
+		if next == nil {
+			break
+		}
+		query["continuation-token"] = html.UnescapeString(next[1])
 	}
 	return archiveNamesFrom(rows), nil
 }
@@ -1557,18 +1588,24 @@ func (d *Daemon) s3Upload(record map[string]any, archive io.Reader, remoteName, 
 
 func (d *Daemon) s3Prune(record map[string]any, victims []string) ([]string, error) {
 	removed := []string{}
+	var refused error
 	for _, name := range victims {
 		for _, key := range []string{name, name + ".sha256"} {
-			status, _, err := d.s3Request(record, "DELETE", key, nil, nil, "", 0)
+			status, body, err := d.s3Request(record, "DELETE", key, nil, nil, "", 0)
 			if err != nil {
 				return removed, err
 			}
-			if (status == 200 || status == 204) && key == name {
-				removed = append(removed, name)
+			switch {
+			case status == 200 || status == 204:
+				if key == name {
+					removed = append(removed, name)
+				}
+			case status != 404 && refused == nil:
+				refused = bErr("upstream", "the deletion failed (%d): %s", status, s3UpstreamFailureDetail(body))
 			}
 		}
 	}
-	return removed, nil
+	return removed, refused
 }
 
 // sftpUploadLock keeps publication, verification and retention together per
@@ -1750,8 +1787,11 @@ func (d *Daemon) uploadSFTPBackup(record map[string]any, backupID, archive, remo
 	if moved {
 		delete(pending, stagingChecksum)
 	}
-	victims := retentionVictims(d.remoteListing(record), record, remoteName, d.gatewayTag())
-	if len(victims) > 0 {
+	listing, err := d.remoteListing(record)
+	if err != nil {
+		retained(response, []string{}, err)
+	}
+	if victims := retentionVictims(listing, record, remoteName, d.gatewayTag()); len(victims) > 0 {
 		var prune strings.Builder
 		for _, name := range victims {
 			for _, p := range []string{remoteJoin(remoteDir, name), remoteJoin(remoteDir, name+".sha256")} {
@@ -1765,7 +1805,13 @@ func (d *Daemon) uploadSFTPBackup(record map[string]any, backupID, archive, remo
 		if _, err := d.runSFTP(record, prune.String()); err != nil {
 			return failed(err)
 		}
-		response["pruned"] = victims
+		// "-rm" does not report a refusal: see what is still there.
+		left, err := d.remoteListing(record)
+		pruned := slices.DeleteFunc(victims, func(name string) bool { return err != nil || slices.Contains(left, name) })
+		if err == nil && len(pruned) < len(victims) {
+			err = bErr("upstream", "the server refused to delete them")
+		}
+		retained(response, pruned, err)
 	}
 	return response, nil
 }
@@ -1831,17 +1877,12 @@ func (d *Daemon) uploadBackup(req map[string]any) (map[string]any, error) {
 		for k, v := range outcome {
 			response[k] = v
 		}
+		pruned := []string{}
 		listing, err := d.s3Listing(record)
-		if err != nil {
-			return nil, err
+		if err == nil {
+			pruned, err = d.s3Prune(record, retentionVictims(listing, record, remoteName, d.gatewayTag()))
 		}
-		if victims := retentionVictims(listing, record, remoteName, d.gatewayTag()); len(victims) > 0 {
-			pruned, err := d.s3Prune(record, victims)
-			if err != nil {
-				return nil, err
-			}
-			response["pruned"] = pruned
-		}
+		retained(response, pruned, err)
 		return response, nil
 	}
 	unlock, err := d.sftpUploadLock(record)
