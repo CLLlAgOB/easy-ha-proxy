@@ -50,7 +50,8 @@ const (
 	lowSpaceFraction  = 0.10
 	systemdRunPath    = "/usr/bin/systemd-run"
 	systemctlPath     = "/usr/bin/systemctl"
-	transientStopSecs = 30
+	// A stopped restore rolls back before it ends, which takes minutes.
+	transientStopSecs = 1200
 )
 
 var manifestKeys = []string{
@@ -58,6 +59,7 @@ var manifestKeys = []string{
 	"ssh_included", "metrics_included", "quiesced", "payload_sha256",
 	"ssh_payload_sha256", "payload_expanded_bytes", "ssh_payload_expanded_bytes",
 	"root_domain", "admin_domain", "configuration_mode",
+	"restore_problem", "restore_leaves_out", "restore_leaves_out_total",
 }
 
 func setOf(items ...string) map[string]struct{} {

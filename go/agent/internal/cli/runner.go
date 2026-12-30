@@ -106,14 +106,14 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 	fmt.Fprintf(out, "\n+ %s\n", strings.Join(command, " "))
 	var cmd *exec.Cmd
 	var ctx context.Context
-	applying, lockFD := false, -1
+	applying, backup, lockFD := false, false, -1
 	if len(command) > 1 && command[1] == "full-backup" {
 		// Its interactive passphrase prompt needs the foreground terminal.
 		// The backup's own host commands have independent deadlines.
 		cmd = exec.Command(command[0], command[1:]...)
 		cmd.Stdin = os.Stdin
 		pyx.OutliveTerminal()
-		lockFD = maintenanceLockFD
+		backup, lockFD = true, maintenanceLockFD
 	} else {
 		timeout := 15 * time.Minute
 		if len(command) > 1 && command[1] == "apply" {
@@ -140,9 +140,12 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 		return err
 	}
 	defer started()
-	if applying {
+	switch {
+	case applying:
 		err = runApplying(cmd)
-	} else {
+	case backup:
+		err = runBackupHelper(cmd)
+	default:
 		err = cmd.Run()
 	}
 	if ctx != nil && ctx.Err() == context.DeadlineExceeded {
@@ -160,6 +163,34 @@ func defaultRunCommand(out io.Writer, command []string, env []string) error {
 		return err
 	}
 	return nil
+}
+
+// runBackupHelper runs the backup or restore to its end. Asked to stop, it
+// starts the stopped services again and rolls back first: this process passes
+// the request on and waits for that. Ctrl+C reaches the helper by itself, from
+// the terminal they share.
+func runBackupHelper(cmd *exec.Cmd) error {
+	stops := make(chan os.Signal, 4)
+	signal.Notify(stops, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(stops)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case sig := <-stops:
+				if sig == syscall.SIGTERM {
+					_ = cmd.Process.Signal(sig)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return cmd.Wait()
 }
 
 // runApplying runs the command that changes the host. A lost SSH session does

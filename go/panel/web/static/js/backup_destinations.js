@@ -152,7 +152,7 @@
     status(`${t("Testing")} ${name}…`);
     const { ok, payload } = await api("/api/destinations/test", { name });
     status(ok ? t("The destination answered and the path is writable")
-              : payload.error || t("The destination did not answer"));
+              : t(payload.error || "The destination did not answer"));
   }
 
   function render(destinations) {

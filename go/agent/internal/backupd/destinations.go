@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/netpolicy"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 var (
@@ -137,21 +138,85 @@ func verifyModeLoose(value any) string {
 	return m
 }
 
+// maxCaptured bounds what a command may answer: a far end that never stops
+// talking would otherwise fill the memory. The longest honest answer is the
+// listing of a folder with thousands of copies.
+const maxCaptured = 4 << 20
+
+var (
+	errTooMuchOutput  = errors.New("the answer is too long")
+	errCommandTimeout = errors.New("timed out")
+)
+
+// cappedOutput keeps the first maxCaptured bytes and calls full on the next.
+type cappedOutput struct {
+	kept bytes.Buffer // not embedded: its ReadFrom would pass the limit by
+	full func()
+}
+
+func (c *cappedOutput) Bytes() []byte { return c.kept.Bytes() }
+
+func (c *cappedOutput) Write(p []byte) (int, error) {
+	if c.kept.Len()+len(p) > maxCaptured {
+		c.full()
+		return 0, errTooMuchOutput
+	}
+	return c.kept.Write(p)
+}
+
+// watchFile ends a command that writes more than limit bytes to path.
+type watchFile struct {
+	path  string
+	limit int64
+}
+
 func runCapture(timeout time.Duration, stdin []byte, env []string, name string, args ...string) (int, []byte, []byte, error) {
+	return runWatched(timeout, stdin, env, nil, name, args...)
+}
+
+func runWatched(timeout time.Duration, stdin []byte, env []string, watch *watchFile, name string, args ...string) (int, []byte, []byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	// The whole group: sftp leaves the network to an ssh of its own, and that
+	// one holds the pipes long after sftp is gone.
+	cmd := pyx.GroupCommandContext(ctx, name, args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	if env != nil {
 		cmd.Env = env
 	}
-	var out, errb bytes.Buffer
+	full := func() { stop(errTooMuchOutput) }
+	out, errb := cappedOutput{full: full}, cappedOutput{full: full}
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	if watch != nil {
+		go func() {
+			tick := time.NewTicker(200 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+					if fi, err := os.Lstat(watch.path); err == nil && fi.Size() > watch.limit {
+						full()
+						return
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // it ended well; something it left behind held its output open
+	}
+	if errors.Is(context.Cause(ctx), errTooMuchOutput) {
+		return -1, out.Bytes(), errb.Bytes(), fmt.Errorf("command %q was stopped: %w", name, errTooMuchOutput)
+	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return -1, out.Bytes(), errb.Bytes(), fmt.Errorf("command %q timed out after %s", name, timeout)
+		return -1, out.Bytes(), errb.Bytes(), fmt.Errorf("command %q %w after %s", name, errCommandTimeout, timeout)
 	}
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -811,6 +876,9 @@ func (d *Daemon) sftpBaseCommand(record map[string]any, binary string) ([]string
 		"-o", "UserKnownHostsFile="+d.destFile(name, ".known_hosts"),
 		"-o", "IdentitiesOnly=yes",
 		"-o", "ConnectTimeout=20",
+		// A connection that died without a word ends in a minute.
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=4",
 	)
 	if destinationAuth(record) == "password" {
 		cmd = append(cmd, "-o", "BatchMode=no", "-o", "PubkeyAuthentication=no",
@@ -880,6 +948,14 @@ func (d *Daemon) checked(record map[string]any, res procResult) procResult {
 }
 
 func (d *Daemon) runSFTP(record map[string]any, batch string) (procResult, error) {
+	return d.runSFTPWithin(d.Opts.SFTPTimeoutSeconds, record, batch, nil)
+}
+
+func (d *Daemon) runSFTPWatched(record map[string]any, batch string, watch *watchFile) (procResult, error) {
+	return d.runSFTPWithin(d.Opts.SFTPTimeoutSeconds, record, batch, watch)
+}
+
+func (d *Daemon) runSFTPWithin(seconds int, record map[string]any, batch string, watch *watchFile) (procResult, error) {
 	env, err := d.sftpEnvironment(record)
 	if err != nil {
 		return procResult{}, err
@@ -889,7 +965,7 @@ func (d *Daemon) runSFTP(record map[string]any, batch string) (procResult, error
 		return procResult{}, err
 	}
 	argv = append(argv, "-b", "-", "--", sftpRemoteTarget(pyStr(record["user"]), address))
-	rc, out, errb, err := runCapture(time.Duration(d.Opts.SFTPTimeoutSeconds)*time.Second, []byte(batch), env, argv[0], argv[1:]...)
+	rc, out, errb, err := runWatched(time.Duration(seconds)*time.Second, []byte(batch), env, watch, argv[0], argv[1:]...)
 	if err != nil {
 		return procResult{}, err
 	}
@@ -1054,17 +1130,23 @@ func (d *Daemon) verifyRemoteCopy(record map[string]any, remoteFile, expected st
 	if size > d.Opts.VerifyDownloadMaxBytes {
 		return false, "none", "the far end cannot hash and the archive is too large to re-read", nil
 	}
-	work, err := os.MkdirTemp("", "backupd-verify-")
+	work, err := os.MkdirTemp(pyx.DiskTempDir(), "backupd-verify-")
 	if err != nil {
 		return false, "", "", err
 	}
 	defer os.RemoveAll(work)
+	if err := ensureFreeSpace(work, size+d.Opts.MinFreeBytes); err != nil {
+		return false, "", "", err
+	}
 	local := filepath.Join(work, "verify.bin")
 	line, err := batchLine("get", remoteFile, local)
 	if err != nil {
 		return false, "", "", err
 	}
-	res, err := d.runSFTP(record, line)
+	res, err := d.runSFTPWatched(record, line, &watchFile{path: local, limit: size})
+	if errors.Is(err, errTooMuchOutput) {
+		return false, "download", "the copy read back is larger than the archive", nil
+	}
 	if err != nil {
 		return false, "", "", err
 	}
@@ -1813,7 +1895,11 @@ func (d *Daemon) testDestination(req map[string]any) (map[string]any, error) {
 		}
 		batch.WriteString(line)
 	}
-	res, err := d.runSFTP(record, batch.String())
+	// The page waits 90 seconds for the answer.
+	res, err := d.runSFTPWithin(min(d.Opts.SFTPTimeoutSeconds, 75), record, batch.String(), nil)
+	if errors.Is(err, errCommandTimeout) {
+		return map[string]any{"ok": false, "error": "The destination did not answer"}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

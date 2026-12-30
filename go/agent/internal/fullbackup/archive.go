@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -79,6 +80,9 @@ func eachMember(p string, visit func(h *tar.Header, pax map[string]string, body 
 	reader := tar.NewReader(gz)
 	global := map[string]string{}
 	for {
+		if err := checkInterrupt(); err != nil {
+			return err
+		}
 		h, err := reader.Next()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -276,8 +280,8 @@ func extractBundle(bundle, destination string) error {
 		return err
 	}
 	if required := expanded + limit.restoreMinFree; usage.free < required {
-		return backupErrorf("Not enough temporary disk space to inspect the backup: need %s, have %s.",
-			formatBytes(required), formatBytes(usage.free))
+		return backupErrorf("Not enough temporary disk space in %s to inspect the backup: need %s, have %s.",
+			filepath.Dir(destination), formatBytes(required), formatBytes(usage.free))
 	}
 	written := map[string]bool{}
 	return eachMember(bundle, func(h *tar.Header, pax map[string]string, body io.Reader) error {
@@ -580,7 +584,8 @@ func configuredDNSCredentialsDir() string {
 }
 
 // Only certificate data travels between installations. Certbot executes its
-// global configuration and renewal hooks with host privileges.
+// global configuration and renewal hooks with host privileges. A file a
+// restore does not bring over is errLeftOut.
 func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (bool, error) {
 	const root = "/etc/letsencrypt"
 	name := "/" + pyNormpath(h.Name)
@@ -600,7 +605,7 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 		}
 	}
 	if !certrestore.AllowedLEPath(parts) {
-		return false, backupErrorf("Unexpected Certbot archive member: %s", h.Name)
+		return false, errLeftOut // not certificate data: an editor's copy, a file of another tool
 	}
 	if target := resolvedLinkName(h); target != "" {
 		certData, ok := strings.CutPrefix("/"+target, root+"/")
@@ -611,7 +616,7 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 	if parts[0] == "renewal" {
 		const renewalMax = 64 * 1024
 		if !isRegularMember(h) || h.Size <= 0 || h.Size > renewalMax {
-			return false, backupErrorf("Invalid Certbot renewal file in backup: %s", h.Name)
+			return false, errLeftOut
 		}
 		data, err := io.ReadAll(io.LimitReader(body, renewalMax+1))
 		if err != nil {
@@ -619,23 +624,25 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 		}
 		lineage := strings.TrimSuffix(parts[1], ".conf")
 		if len(data) > renewalMax || !certrestore.SafeRenewal(data, root, dnsDir, lineage) {
-			return false, backupErrorf("Certbot renewal file contains unsupported settings: %s", h.Name)
+			return false, errLeftOut // hooks run as root; other sign-in methods need this host's own setup
 		}
 	}
 	return false, nil
 }
 
-func candidatePayloadMembers(payload string) ([]string, error) {
-	members := []string{}
+// It also names the certificate files a restore leaves out. One that is on
+// this server stays there as it is.
+func candidatePayloadMembers(payload string) (members, leftOut []string, err error) {
+	members = []string{}
 	preserved := effectiveRestorePreservedPaths()
 	dnsDir := configuredDNSCredentialsDir()
-	err := eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
+	err = eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
 		name := "/" + pyNormpath(h.Name)
 		if isInstallerOwnedPayloadPath(name) || pathIsPreserved(name, preserved) {
 			return nil
 		}
 		if skip, err := validateImportedCertificate(h, body, dnsDir); skip || err != nil {
-			return err
+			return keepLeftOut(&leftOut, name, err)
 		}
 		if target := resolvedLinkName(h); target != "" && isInstallerOwnedPayloadPath("/"+target) {
 			return backupErrorf("Backup link targets installer-owned state: %s", h.Name)
@@ -643,11 +650,56 @@ func candidatePayloadMembers(payload string) ([]string, error) {
 		members = append(members, h.Name)
 		return nil
 	})
-	return members, err
+	return members, leftOut, err
+}
+
+// namedLeftOut is how many of the files left out are named.
+const namedLeftOut = 20
+
+var errLeftOut = errors.New("a restore leaves this file out")
+
+func keepLeftOut(leftOut *[]string, name string, err error) error {
+	if errors.Is(err, errLeftOut) {
+		*leftOut = append(*leftOut, name)
+		return nil
+	}
+	return err
+}
+
+// restoreForecast tells what a restore of this payload would leave out, and
+// why it would be refused. Said when the archive is made and inspected, it can
+// still be put right; found on the day of a disaster it cannot.
+//
+// Only the first of many files are named, with their number: the manifest is
+// one line of limited length.
+func restoreForecast(payload string) (named []string, total int, problem string) {
+	_, leftOut, err := candidatePayloadMembers(payload)
+	if err != nil && !errors.Is(err, errCancelled) {
+		problem = err.Error()
+		fmt.Printf("Warning: a restore will refuse this backup: %s\n", problem)
+	}
+	named = []string{}
+	for _, renewals := range []bool{true, false} { // what costs a certificate comes first
+		for _, name := range leftOut {
+			if renewals != (strings.HasPrefix(name, "/etc/letsencrypt/renewal/") && strings.HasSuffix(name, ".conf")) || len(named) == namedLeftOut {
+				continue
+			}
+			named = append(named, name)
+			note := ""
+			if renewals {
+				note = "; unless the server already has it, that certificate will not renew by itself"
+			}
+			fmt.Printf("A restore leaves this file out: %s%s\n", name, note)
+		}
+	}
+	if more := len(leftOut) - len(named); more > 0 {
+		fmt.Printf("A restore leaves out %d more files.\n", more)
+	}
+	return named, len(leftOut), problem
 }
 
 // configScopeMembers keeps the original names for exact member selection.
-var configScopeMembers = func(payload string) ([]string, error) {
+var configScopeMembers = func(payload string) (members, leftOut []string, err error) {
 	preserved := effectiveRestorePreservedPaths()
 	dnsDir := configuredDNSCredentialsDir()
 	selectedPath := func(name string) bool {
@@ -661,13 +713,12 @@ var configScopeMembers = func(payload string) ([]string, error) {
 		}
 		return false
 	}
-	var members []string
-	err := eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
+	err = eachMember(payload, func(h *tar.Header, _ map[string]string, body io.Reader) error {
 		if !selectedPath("/" + pyNormpath(h.Name)) {
 			return nil
 		}
 		if skip, err := validateImportedCertificate(h, body, dnsDir); skip || err != nil {
-			return err
+			return keepLeftOut(&leftOut, "/"+pyNormpath(h.Name), err)
 		}
 		if target := resolvedLinkName(h); target != "" && !selectedPath("/"+target) {
 			return backupErrorf("Configuration payload link crosses the restore scope: %s", h.Name)
@@ -675,5 +726,5 @@ var configScopeMembers = func(payload string) ([]string, error) {
 		members = append(members, h.Name)
 		return nil
 	})
-	return members, err
+	return members, leftOut, err
 }

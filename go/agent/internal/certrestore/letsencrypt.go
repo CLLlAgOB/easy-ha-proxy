@@ -155,6 +155,7 @@ func renewalKeyAllowed(section, key string) bool {
 	}
 	switch key {
 	case "account", "authenticator", "installer", "key_type", "elliptic_curve", "rsa_key_size", "pref_challs", "reuse_key", "must_staple", "server", "http01_address", "http01_port", "autorenew",
+		"renew_before_expiry", "preferred_chain",
 		"dns_cloudflare_credentials", "dns_digitalocean_credentials", "dns_rfc2136_credentials",
 		"dns_cloudflare_propagation_seconds", "dns_digitalocean_propagation_seconds", "dns_rfc2136_propagation_seconds", "dns_route53_propagation_seconds":
 		return section == "renewalparams"

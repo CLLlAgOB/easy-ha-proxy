@@ -608,6 +608,49 @@ while :; do sleep 0.05; done
 	}
 }
 
+// The backup helper starts the stopped services again when it is asked to stop:
+// the installer passes the request on and stays until that is done.
+func TestTheInstallerWaitsForAStoppedBackup(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		root := t.TempDir()
+		ready, asked, done := filepath.Join(root, "ready"), filepath.Join(root, "asked"), filepath.Join(root, "done")
+		agent := filepath.Join(root, "agent")
+		script := "#!/bin/sh\ntrap 'touch " + asked + "; sleep 1; touch " + done + "; exit 130' TERM\ntouch " + ready + "\nwhile :; do sleep 0.05; done\n"
+		if err := os.WriteFile(agent, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		finished := make(chan error, 1)
+		go func() { finished <- defaultRunCommand(&bytes.Buffer{}, []string{agent, "full-backup", "backup"}, nil) }()
+		for began := time.Now(); !fileExists(ready); time.Sleep(10 * time.Millisecond) {
+			if time.Since(began) > 10*time.Second {
+				t.Fatal("the helper did not start")
+			}
+		}
+		if err := syscall.Kill(os.Getpid(), sig); err != nil {
+			t.Fatal(err)
+		}
+		if sig == syscall.SIGINT {
+			// A terminal's Ctrl+C reaches the helper without the installer.
+			time.Sleep(300 * time.Millisecond)
+			if fileExists(asked) {
+				t.Fatal("Ctrl+C reached the helper twice")
+			}
+			if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case err := <-finished:
+			var exit *CommandExitError
+			if !errors.As(err, &exit) || exit.ExitCode != 130 || !fileExists(done) {
+				t.Fatalf("%v, done %v", err, fileExists(done))
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the request to stop did not reach the helper")
+		}
+	}
+}
+
 func TestTheRestartedInstallerKeepsItsLock(t *testing.T) {
 	resetLockHooks(t)
 	root := t.TempDir()

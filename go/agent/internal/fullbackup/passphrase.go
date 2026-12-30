@@ -2,6 +2,7 @@ package fullbackup
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,14 +39,14 @@ func terminalGetpass(prompt string) (string, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		fmt.Fprint(os.Stderr, prompt)
-		return readLine(term.stdin)
+		return readAnswer(term.stdin)
 	}
 	defer tty.Close()
 	fd := int(tty.Fd())
 	old, err := unix.IoctlGetTermios(fd, unix.TCGETS)
 	if err != nil {
 		fmt.Fprint(os.Stderr, prompt)
-		return readLine(term.stdin)
+		return readAnswer(term.stdin)
 	}
 	quiet := *old
 	quiet.Lflag &^= unix.ECHO
@@ -58,7 +59,26 @@ func terminalGetpass(prompt string) (string, error) {
 		fmt.Fprint(tty, "\n")
 	}()
 	fmt.Fprint(tty, prompt)
-	return readLine(bufio.NewReader(tty))
+	return readAnswer(bufio.NewReader(tty))
+}
+
+// readAnswer waits for a line or for Ctrl+C, whichever comes first.
+func readAnswer(r *bufio.Reader) (string, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		line, err := readLine(r)
+		got <- answer{line, err}
+	}()
+	select {
+	case a := <-got:
+		return a.line, a.err
+	case <-commandContext().Done():
+		return "", errCancelled
+	}
 }
 
 // readLine is one line without its end; io.EOF when there was none.
@@ -73,7 +93,7 @@ func readLine(r *bufio.Reader) (string, error) {
 // input is Python's input(): the prompt on standard output, one line back.
 func input(prompt string) string {
 	fmt.Print(prompt)
-	line, err := readLine(term.stdin)
+	line, err := readAnswer(term.stdin)
 	if err != nil {
 		return ""
 	}
@@ -91,11 +111,13 @@ func passphraseIsTyped(fromStdin bool) bool {
 // gets a usable answer (Ctrl+C stops it).
 var readPassphrase = func(confirm, fromStdin bool) (string, error) {
 	if fromStdin {
-		line, err := term.stdin.ReadString('\n')
-		if err != nil && line == "" {
+		first, err := readAnswer(term.stdin)
+		if errors.Is(err, errCancelled) {
+			return "", err
+		}
+		if err != nil {
 			return "", backupErrorf("No backup passphrase was supplied on stdin.")
 		}
-		first := strings.TrimRight(line, "\r\n")
 		if len([]rune(first)) < 12 {
 			return "", backupErrorf("Use a backup passphrase of at least 12 characters.")
 		}
@@ -107,6 +129,9 @@ var readPassphrase = func(confirm, fromStdin bool) (string, error) {
 			return "", err
 		}
 		first, err := term.getpass("Backup passphrase: ")
+		if stop := checkInterrupt(); stop != nil {
+			return "", stop
+		}
 		if err != nil {
 			return "", backupErrorf("No backup passphrase was supplied.")
 		}

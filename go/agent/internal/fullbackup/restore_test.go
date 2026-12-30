@@ -485,7 +485,7 @@ func newConfigRestore(t *testing.T) configRestore {
 	base := t.TempDir()
 	c := configRestore{existing: filepath.Join(base, "haproxy"), absent: filepath.Join(base, "letsencrypt")}
 	swap(t, &configScopePaths, []string{c.existing, c.absent})
-	swap(t, &configScopeMembers, func(string) ([]string, error) { return []string{"haproxy", "letsencrypt"}, nil })
+	swap(t, &configScopeMembers, func(string) ([]string, []string, error) { return []string{"haproxy", "letsencrypt"}, nil, nil })
 	swap(t, &preflightRestoreControlPlane, func() error { return nil })
 	swap(t, &normalizeRestoredConfigPermissions, func() error { return nil })
 	swap(t, &validateRollbackPayload, func(string, bool) error { return nil })

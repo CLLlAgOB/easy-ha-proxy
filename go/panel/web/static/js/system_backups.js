@@ -114,6 +114,28 @@
     return null;
   }
 
+  // What a restore of this backup would refuse or leave out, known since the
+  // backup was made or inspected.
+  function restoreNotes(manifest) {
+    const notes = [];
+    if (!manifest) return notes;
+    if (manifest.restore_problem) {
+      notes.push(t("A restore will refuse this backup: {problem}", {problem: manifest.restore_problem}));
+    }
+    const leftOut = Array.isArray(manifest.restore_leaves_out) ? manifest.restore_leaves_out : [];
+    const more = Number(manifest.restore_leaves_out_total || 0) - leftOut.length;
+    if (leftOut.length) {
+      const files = leftOut.join(", ");
+      notes.push(more > 0
+        ? t("A restore leaves these files out: {files}, and {count} more.", {files: files, count: more})
+        : t("A restore leaves these files out: {files}.", {files: files}));
+    }
+    if (leftOut.some((name) => /\/renewal\/[^/]+\.conf$/.test(name))) {
+      notes.push(t("On another server, the certificates of the renewal files left out will not renew by themselves."));
+    }
+    return notes;
+  }
+
   function renderManifest(manifest) {
     currentManifest = manifest;
     byId("backup-inspection").hidden = !manifest;
@@ -133,6 +155,9 @@
     // and they do not carry the history either.
     byId("backup-metrics-state").textContent = manifest.metrics_included ? t("Yes") : t("No");
     byId("backup-restore-ssh-note").hidden = !manifest.ssh_included;
+    const notes = restoreNotes(manifest);
+    byId("backup-restore-notes").hidden = !notes.length;
+    byId("backup-restore-notes").textContent = notes.join(" ");
     updateRestoreButton();
   }
 
@@ -175,8 +200,10 @@
       const id = String(backup.id || backup.backup_id || "");
       const manifest = backup.manifest || {};
       const archiveUrl = endpoints.download.replace("BACKUP_ID", encodeURIComponent(id));
+      const notes = restoreNotes(manifest);
       return `<tr>
-        <td>${escape(formatDate(backup.created_at || manifest.created_at))}</td>
+        <td>${escape(formatDate(backup.created_at || manifest.created_at))}${notes.length
+    ? `<div class="warn notranslate" translate="no" data-i18n-skip>${escape(notes.join(" "))}</div>` : ""}</td>
         <td class="mono notranslate" translate="no" data-i18n-skip>${escape(manifest.hostname || backup.hostname || "—")}</td>
         <td>${escape(formatBytes(backup.size || backup.size_bytes))}</td>
         <td>${escape((manifest.ssh_included || backup.ssh_included) ? t("Yes") : t("No"))}</td>

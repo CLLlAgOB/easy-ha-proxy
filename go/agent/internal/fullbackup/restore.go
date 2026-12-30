@@ -149,6 +149,17 @@ func sortedKeyFiles(saved map[string]keyFile) []string {
 	return sortedKeys(set)
 }
 
+// literalPatterns makes tar's --exclude take each path as it is spelled: some
+// are the names of files in an archive.
+func literalPatterns(paths []string) []string {
+	quote := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = quote.Replace(p)
+	}
+	return out
+}
+
 // createPreRestoreBackup is a short-lived root-only snapshot of what a
 // restore replaces. Unlike exported archives it keeps runtime state, so a
 // failed restore can be reversed exactly; "" when nothing exists.
@@ -170,7 +181,8 @@ var createPreRestoreBackup = func(paths []string) (string, error) {
 		return "", err
 	}
 	archive := filepath.Join(destination, "previous-state.tar.gz")
-	if _, err := createPayload(archive, existing, relativePaths(effectiveRestorePreservedPaths())); err != nil {
+	if _, err := createPayload(archive, existing, literalPatterns(relativePaths(effectiveRestorePreservedPaths()))); err != nil {
+		_ = os.RemoveAll(destination)
 		return "", err
 	}
 	return archive, nil
@@ -525,6 +537,7 @@ var activateRecoverySource = func() (string, error) {
 	if lexists(staged) {
 		return "", backupErrorf("Recovery source staging path already exists: %s", staged)
 	}
+	defer os.RemoveAll(staged) // a rollback stages it again
 	if err := copyTreeKeepingLinks(recovery, staged); err != nil {
 		return "", err
 	}
@@ -537,13 +550,11 @@ var activateRecoverySource = func() (string, error) {
 	moved := false
 	if lexists(managed) {
 		if err := os.Rename(managed, archived); err != nil {
-			_ = os.RemoveAll(staged)
 			return "", err
 		}
 		moved = true
 	}
 	if err := os.Rename(staged, managed); err != nil {
-		_ = os.RemoveAll(staged)
 		if moved && lexists(archived) && !lexists(managed) {
 			_ = os.Rename(archived, managed)
 		}
@@ -627,10 +638,11 @@ func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
 	if !o.yes && strings.TrimSpace(input("Type RESTORE to continue: ")) != "RESTORE" {
 		return backupErrorf("Restore cancelled.")
 	}
-	members, err := configScopeMembers(payload)
+	members, leftOut, err := configScopeMembers(payload)
 	if err != nil {
 		return err
 	}
+	restoreLeavesOut = leftOut
 	if len(members) == 0 {
 		return backupErrorf("The archive contains no site or certificate payload for a configuration-scope restore.")
 	}
@@ -664,9 +676,12 @@ func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
 	if rollback != "" {
 		fmt.Printf("Pre-restore rollback archive: %s\n", rollback)
 	}
-	stop := catchInterrupt()
+	var returnTransaction func() error
 	restoreErr := func() error {
-		defer stop()
+		var err error
+		if returnTransaction, err = setAsideTransaction(); err != nil {
+			return err
+		}
 		if err := clearConfigRoots(rollbackPaths, dirsBefore); err != nil {
 			return err
 		}
@@ -698,6 +713,7 @@ func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
 		}
 		return nil
 	}
+	defer finish()()
 	if resumed {
 		if err := q.enter(); err != nil {
 			return backupErrorf("Could not stop configuration writers for rollback: %v. Rollback archive: %s. Restore error: %v", err, rollback, restoreErr)
@@ -713,6 +729,7 @@ func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
 			"removed again. Restore error: %v", restoreErr)
 	}
 	rollbackErr := func() error {
+		returnErr := returnTransaction()
 		if err := validateRollbackPayload(rollback, false); err != nil {
 			return err
 		}
@@ -728,9 +745,9 @@ func restoreConfigScope(o restoreOptions, opened *openedArchive) error {
 		}
 		if o.apply {
 			q.exit()
-			return reconcileRestoredConfiguration()
+			return errors.Join(returnErr, reconcileRestoredConfiguration())
 		}
-		return nil
+		return returnErr
 	}()
 	if rollbackErr != nil {
 		return backupErrorf("Configuration restore failed and automatic rollback also failed. Restore error: %v. "+
@@ -752,11 +769,12 @@ func restoreBackup(o restoreOptions) error {
 	if err := requireRoot(); err != nil {
 		return err
 	}
+	defer catchStops()()
 	archive := resolveArchive(o.archive)
 	if err := verifyEncryptedArchive(archive); err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp("", "easy-ha-proxy-restore.")
+	work, err := makeWorkDir("restore")
 	if err != nil {
 		return err
 	}
@@ -841,10 +859,11 @@ func restoreBackup(o restoreOptions) error {
 	if restoreSSH {
 		savedKeys = currentAuthorizedKeys()
 	}
-	candidateMembers, err := candidatePayloadMembers(opened.payload)
+	candidateMembers, leftOut, err := candidatePayloadMembers(opened.payload)
 	if err != nil {
 		return err
 	}
+	restoreLeavesOut = leftOut
 	if installed {
 		if candidateMembers, err = withoutSettingsFiles(opened.payload, candidateMembers); err != nil {
 			return err
@@ -871,10 +890,13 @@ func restoreBackup(o restoreOptions) error {
 		if rollback != "" {
 			fmt.Printf("Pre-restore rollback archive: %s\n", rollback)
 		}
-		stop := catchInterrupt()
 		resumed := false
+		var returnTransaction func() error
 		restoreErr := func() error {
-			defer stop()
+			var err error
+			if returnTransaction, err = setAsideTransaction(); err != nil {
+				return err
+			}
 			var settings *restoredSettings
 			if installed {
 				var err error
@@ -935,6 +957,7 @@ func restoreBackup(o restoreOptions) error {
 		if restoreErr == nil {
 			return rollback, nil
 		}
+		defer finish()()
 		if rollback == "" {
 			return "", backupErrorf("Restore failed and no previous managed state was available for automatic rollback: %v", restoreErr)
 		}
@@ -946,7 +969,7 @@ func restoreBackup(o restoreOptions) error {
 				return "", backupErrorf("Could not stop configuration writers for rollback: %v. Rollback archive: %s. Restore error: %v", err, rollback, restoreErr)
 			}
 		}
-		rollbackErr := restorePreviousState(rollback, restoreSSH, false)
+		rollbackErr := errors.Join(returnTransaction(), restorePreviousState(rollback, restoreSSH, false))
 		q.resumeUnits()
 		if rollbackErr == nil && o.apply && installed {
 			rollbackErr = reconcileRestoredHost(false)

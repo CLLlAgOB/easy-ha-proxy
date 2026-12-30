@@ -59,6 +59,9 @@ func runOpenSSLEnc(source, destination, password string, decrypt bool) error {
 	}
 	argv = append(argv, "-in", source, "-out", destination, "-pass", "stdin")
 	if _, err := run(argv, runOptions{check: true, input: password + "\n"}); err != nil {
+		if errors.Is(err, errCancelled) {
+			return err
+		}
 		if decrypt {
 			return wrongPassphrase()
 		}

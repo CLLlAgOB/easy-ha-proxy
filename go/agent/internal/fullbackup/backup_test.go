@@ -146,6 +146,7 @@ func inspectWithStdin(t *testing.T, encrypted string) (map[string]any, string, e
 func TestInspectPrintsOneCompactManifestMarker(t *testing.T) {
 	root := t.TempDir()
 	encrypted, expected := createTestArchive(t, root, archiveSpec{})
+	expected["restore_leaves_out"], expected["restore_leaves_out_total"], expected["restore_problem"] = []any{}, 0, ""
 	before, _ := os.ReadDir(root)
 	swap(t, &term.getpass, func(string) (string, error) { t.Fatal("getpass must not be used"); return "", nil })
 	manifest, output, err := inspectWithStdin(t, encrypted)

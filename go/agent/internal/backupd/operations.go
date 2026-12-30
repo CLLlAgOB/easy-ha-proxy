@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/hostfile"
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
 // loadStageRecord returns nil (no error) when the upload is not a staged
@@ -346,6 +347,23 @@ func (d *Daemon) backupWorker(jobID, passphrase string, includeSSH, quiesce bool
 	}
 }
 
+// ensureOpeningSpace: the job keeps its own copy of the archive, and the helper
+// two more of its size while it opens it.
+func (d *Daemon) ensureOpeningSpace(size int64) error {
+	jobs, temp := d.Opts.JobsDir(), pyx.DiskTempDir()
+	a, errA := os.Stat(jobs)
+	b, errB := os.Stat(temp)
+	if errA == nil && errB == nil && pyx.SameDevice(a, b) {
+		return ensureFreeSpace(jobs, 3*size+d.Opts.MinFreeBytes)
+	}
+	for _, dir := range []string{jobs, temp} {
+		if err := ensureFreeSpace(dir, 2*size+d.Opts.MinFreeBytes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *Daemon) inspectWorker(jobID, uploadID, passphrase string, lock *os.File) {
 	staged := ""
 	var safeOut, safeErr string
@@ -360,12 +378,9 @@ func (d *Daemon) inspectWorker(jobID, uploadID, passphrase string, lock *os.File
 		fail(err)
 		return
 	}
-	need := info.Size*2 + d.Opts.MinFreeBytes
-	for _, dir := range []string{d.Opts.JobsDir(), os.TempDir()} {
-		if err := ensureFreeSpace(dir, need); err != nil {
-			fail(err)
-			return
-		}
+	if err := d.ensureOpeningSpace(info.Size); err != nil {
+		fail(err)
+		return
 	}
 	path, checksum, size, err := d.copyUploadToJob(uploadID, jobID)
 	if err != nil {
@@ -527,15 +542,13 @@ func (d *Daemon) restoreWorker(jobID, uploadID, expectedSHA string, manifest map
 		fail(err)
 		return
 	}
-	need := info.Size*2 + d.Opts.MinFreeBytes
-	for _, check := range []struct {
-		dir  string
-		need int64
-	}{{d.Opts.JobsDir(), need}, {os.TempDir(), need}, {"/", d.Opts.MinFreeBytes}} {
-		if err := ensureFreeSpace(check.dir, check.need); err != nil {
-			fail(err)
-			return
-		}
+	err = d.ensureOpeningSpace(info.Size)
+	if err == nil {
+		err = ensureFreeSpace("/", d.Opts.MinFreeBytes)
+	}
+	if err != nil {
+		fail(err)
+		return
 	}
 	path, checksum, size, err := d.copyUploadToJob(uploadID, jobID)
 	if err != nil {

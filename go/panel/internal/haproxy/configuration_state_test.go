@@ -287,3 +287,61 @@ func TestAConfigurationAnUpdateLoadedIsNoticed(t *testing.T) {
 		t.Fatalf("the loaded configuration went unnoticed: %q", got)
 	}
 }
+
+// A restore puts a change that waits for its confirmation aside. The panel
+// still has that change noted, and must not refuse every edit because of it.
+func TestANotedChangeThatIsGoneBlocksNothing(t *testing.T) {
+	unknown := `{"failure":"HAProxy config transaction id does not match","ok":false,"pending":false,"state":"error"}`
+	for _, row := range []struct {
+		name, current string
+		pending, kept bool
+	}{
+		{"no change at all", `{"ok": true, "state": "none"}`, false, false},
+		{"another one that ended", `{"ok": true, "state": "confirmed", "transaction_id": "another-change-000000001"}`, false, false},
+		{"another one that waits", `{"ok": true, "state": "pending_confirmation", "transaction_id": "another-change-000000001"}`, true, false},
+		{"another one being rolled back", `{"ok": false, "state": "rolling_back", "transaction_id": "another-change-000000001"}`, true, false},
+		{"the same one that waits", `{"ok": true, "state": "pending_confirmation", "transaction_id": "noted-change-0000000001"}`, true, true},
+		{"the same one being rolled back", `{"ok": false, "state": "rolling_back", "transaction_id": "noted-change-0000000001"}`, true, true},
+		{"the same one, confirmed meanwhile", `{"ok": true, "state": "confirmed", "transaction_id": "noted-change-0000000001"}`, false, false},
+		{"no answer", `{"failure":"internal error","ok":false,"pending":false,"state":"error"}`, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service := stateTestService(t)
+			service.ControlSocket = filepath.Join(service.BaseDir, "d.sock")
+			listener, err := net.Listen("unix", service.ControlSocket)
+			if err != nil {
+				t.Skipf("no unix sockets here: %v", err)
+			}
+			defer listener.Close()
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					command, _ := bufio.NewReader(conn).ReadString('\n')
+					answer := row.current
+					if strings.Contains(command, "noted-change-0000000001") {
+						answer = unknown
+					}
+					word := "OK "
+					if strings.Contains(answer, `"error"`) {
+						word = "ERROR "
+					}
+					conn.Write([]byte(word + base64.StdEncoding.EncodeToString([]byte(answer)) + "\n"))
+					conn.Close()
+				}
+			}()
+			if err := service.writePendingTransactionMarker(pycompat.NewMap("transaction_id", "noted-change-0000000001"), strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			pending, why := service.ConfigTransactionIsPending(service.NewOp())
+			if pending != row.pending {
+				t.Errorf("pending=%v (%s), want %v", pending, why, row.pending)
+			}
+			if kept := service.readPendingTransactionMarker().Len() > 0; kept != row.kept {
+				t.Errorf("the note is kept: %v, want %v", kept, row.kept)
+			}
+		})
+	}
+}

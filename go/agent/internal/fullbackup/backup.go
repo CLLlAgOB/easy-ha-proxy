@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,26 +13,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-// catchInterrupt turns Ctrl+C into an error while a restore changes the
-// host, so it still rolls back; outside that window Ctrl+C ends the run.
-func catchInterrupt() func() {
-	interrupted.Store(false)
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt)
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-signals:
-			interrupted.Store(true)
-		case <-done:
-		}
-	}()
-	return func() {
-		signal.Stop(signals)
-		close(done)
-	}
-}
 
 // fqdn is socket.getfqdn(): the first name of this host's address that has
 // a dot, else the host name.
@@ -112,10 +91,11 @@ func utcStampMicro() string {
 	return now.Format("20060102T150405") + fmt.Sprintf("%06dZ", now.Nanosecond()/1000)
 }
 
-func createBackup(o backupOptions) (string, error) {
+func createBackup(o backupOptions) (archive string, err error) {
 	if err := requireRoot(); err != nil {
 		return "", err
 	}
+	defer catchStops()()
 	if !which("openssl") || !which("tar") {
 		return "", backupErrorf("openssl and tar are required.")
 	}
@@ -131,6 +111,11 @@ func createBackup(o backupOptions) (string, error) {
 	if err := os.Mkdir(backupDir, 0o700); err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(backupDir) // empty, or an archive cut short
+		}
+	}()
 	if err := os.Chmod(backupDir, 0o700); err != nil {
 		return "", err
 	}
@@ -147,7 +132,7 @@ func createBackup(o backupOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	work, err := os.MkdirTemp("", "easy-ha-proxy-backup.")
+	work, err := makeWorkDir("backup")
 	if err != nil {
 		return "", err
 	}
@@ -161,8 +146,8 @@ func createBackup(o backupOptions) (string, error) {
 		return "", err
 	}
 	if free.free < required {
-		return "", backupErrorf("Not enough temporary disk space to stage the backup: need %s, have %s.",
-			formatBytes(required), formatBytes(free.free))
+		return "", backupErrorf("Not enough temporary disk space in %s to stage the backup: need %s, have %s.",
+			filepath.Dir(work), formatBytes(required), formatBytes(free.free))
 	}
 	payload := filepath.Join(work, "payload.tar.gz")
 	sshPayload := filepath.Join(work, "ssh.tar.gz")
@@ -231,6 +216,7 @@ func createBackup(o backupOptions) (string, error) {
 	if warnings == nil {
 		warnings = []string{}
 	}
+	leftOut, leftOutTotal, problem := restoreForecast(payload)
 	sshList := ssh
 	if sshList == nil {
 		sshList = []string{}
@@ -254,6 +240,9 @@ func createBackup(o backupOptions) (string, error) {
 		"payload_expanded_bytes":     payloadExpanded,
 		"ssh_payload_expanded_bytes": sshExpanded,
 		"payload_warnings":           warnings,
+		"restore_leaves_out":         leftOut,
+		"restore_leaves_out_total":   leftOutTotal,
+		"restore_problem":            problem,
 	}
 	if err := writeJSON(filepath.Join(work, "manifest.json"), manifest); err != nil {
 		return "", err
@@ -271,9 +260,28 @@ func createBackup(o backupOptions) (string, error) {
 	if lexists(sshPayload) {
 		names = append(names, "ssh.tar.gz")
 	}
+	// The bundle, its encrypted copy and the archive follow, each as large as
+	// the payload; the payload itself is removed on the way.
+	var staged int64
+	for _, p := range []string{payload, sshPayload} {
+		if fi, err := os.Stat(p); err == nil {
+			staged += fi.Size()
+		}
+	}
+	for _, dir := range []string{work, backupDir} {
+		if free, err = diskUsage(dir); err != nil {
+			return "", err
+		}
+		if free.free < 2*staged {
+			return "", backupErrorf("Not enough disk space in %s to finish the backup: need %s, have %s.",
+				filepath.Dir(dir), formatBytes(2*staged), formatBytes(free.free))
+		}
+	}
 	if _, err := run(append([]string{"tar", "-czf", bundle, "-C", work}, names...), runOptions{check: true}); err != nil {
 		return "", err
 	}
+	_ = os.Remove(payload)
+	_ = os.Remove(sshPayload)
 	if err := encryptBackup(bundle, encrypted, password); err != nil {
 		return "", err
 	}
@@ -478,6 +486,7 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 	if err := extractBundle(bundle, work); err != nil {
 		return nil, err
 	}
+	_ = os.Remove(bundle)
 	manifestPath := filepath.Join(work, "manifest.json")
 	if isSymlink(manifestPath) || !isFile(manifestPath) {
 		return nil, backupErrorf("Full-backup manifest is missing or is not a regular file.")
@@ -519,6 +528,10 @@ var validateBackupArchive = func(archive, password, work string, checksumVerifie
 	manifest["payload_expanded_bytes"] = json.Number(strconv.FormatInt(expanded, 10))
 	if legacy {
 		fmt.Fprintln(term.stderr, "Warning: file access lists (ACLs) in this backup are not restored; the installer sets the ones it needs.")
+	}
+	manifest["restore_leaves_out"], manifest["restore_leaves_out_total"], manifest["restore_problem"] = restoreForecast(payload)
+	if err := checkInterrupt(); err != nil {
+		return nil, err
 	}
 	opened := &openedArchive{manifest: manifest, payload: payload, legacy: legacy}
 	sshPath := filepath.Join(work, "ssh.tar.gz")
@@ -590,11 +603,12 @@ func resolveArchive(p string) string {
 }
 
 func inspectBackup(archive string, passphraseStdin, allowLegacy bool) (map[string]any, error) {
+	defer catchStops()()
 	archive = resolveArchive(archive)
 	if err := verifyEncryptedArchive(archive); err != nil {
 		return nil, err
 	}
-	work, err := os.MkdirTemp("", "easy-ha-proxy-inspect.")
+	work, err := makeWorkDir("inspect")
 	if err != nil {
 		return nil, err
 	}

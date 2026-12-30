@@ -162,7 +162,7 @@ func ensureFreeSpace(path string, required int64) error {
 		return err
 	}
 	if usage.Free < required {
-		return bErr("insufficient_space", "insufficient free space: %d bytes available, %d required", usage.Free, required)
+		return bErr("insufficient_space", "insufficient free space in %s: %d bytes available, %d required", anchor, usage.Free, required)
 	}
 	return nil
 }
@@ -180,6 +180,14 @@ func sanitizeManifest(value any) (map[string]any, error) {
 			result[key] = x
 		case string:
 			result[key] = truncRunes(x, 1024)
+		case []any:
+			names := []any{}
+			for _, name := range x[:min(len(x), 20)] {
+				if text, ok := name.(string); ok {
+					names = append(names, truncRunes(text, 256))
+				}
+			}
+			result[key] = names
 		}
 	}
 	if result["format"] != "easy-ha-proxy-full-backup" {
@@ -440,7 +448,7 @@ func (d *Daemon) runTransientHelper(argv []string, passphrase, jobID, recoverySo
 		"-p", "StandardInput=file:" + stdinPath,
 		"-p", "StandardOutput=append:" + stdoutPath,
 		"-p", "StandardError=append:" + stderrPath,
-		"-p", "KillMode=control-group",
+		"-p", "KillMode=mixed",
 		"-p", fmt.Sprintf("TimeoutStopSec=%d", transientStopSecs),
 	}
 	for _, kv := range childEnvironment(recoverySource) {
@@ -551,7 +559,7 @@ wait:
 			killGroup(cmd.Process.Pid, syscall.SIGTERM)
 			select {
 			case <-done:
-			case <-time.After(30 * time.Second):
+			case <-time.After(transientStopSecs * time.Second):
 				killGroup(cmd.Process.Pid, syscall.SIGKILL)
 				<-done
 			}

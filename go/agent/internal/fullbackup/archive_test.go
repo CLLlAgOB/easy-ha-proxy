@@ -441,7 +441,7 @@ func TestBackupExcludesTheHAProxyMigrationWorkTree(t *testing.T) {
 
 func TestTheExcludesAreSurgical(t *testing.T) {
 	for _, required := range []string{"var/lib/easy-ha-proxy/backup-web/backups", "var/lib/easy-ha-proxy/backup-web/uploads",
-		"var/lib/easy-ha-proxy/update-web"} {
+		"var/lib/easy-ha-proxy/update-web", "var/lib/easy-ha-proxy/native-staging"} {
 		if !contains(backupExcludes, required) {
 			t.Errorf("%s is archived", required)
 		}
@@ -493,7 +493,7 @@ func TestConfigScopeSelectsExactArchiveNames(t *testing.T) {
 	payload := filepath.Join(t.TempDir(), "payload.tar.gz")
 	writeTar(t, payload, []tarEntry{file("etc/haproxy/whitelist.ip", "list"), file("etc/haproxy/haproxy.cfg", "config"),
 		file("etc/haproxy/easy-ha-proxy.env", "LD_PRELOAD=/x"), file("./opt/haproxy-admin/config/websites.yml", "sites"), file("etc/easy-ha-proxy/vars.yml", "vars")})
-	got, err := configScopeMembers(payload)
+	got, _, err := configScopeMembers(payload)
 	if err != nil || !reflect.DeepEqual(got, []string{"etc/haproxy/whitelist.ip", "./opt/haproxy-admin/config/websites.yml"}) {
 		t.Fatalf("members %v err %v", got, err)
 	}
@@ -508,7 +508,7 @@ func TestConfigScopeSelectsExactArchiveNames(t *testing.T) {
 		t.Fatalf("out-of-scope file was extracted: %v", err)
 	}
 	writeTar(t, payload, []tarEntry{{name: "etc/haproxy/copy", typ: tar.TypeLink, link: "etc/easy-ha-proxy/vars.yml"}})
-	if _, err := configScopeMembers(payload); err == nil {
+	if _, _, err := configScopeMembers(payload); err == nil {
 		t.Fatal("accepted a link outside the configuration scope")
 	}
 }
@@ -638,7 +638,7 @@ func TestCandidatePayloadRestoresDataWithoutInstallerFiles(t *testing.T) {
 		file("opt/authelia/.env", "installer state"),
 		file("opt/authelia/mail_relay.d/10-trust.sh", "installer state"),
 	})
-	members, err := candidatePayloadMembers(payload)
+	members, _, err := candidatePayloadMembers(payload)
 	if err != nil || !reflect.DeepEqual(members, []string{"etc/easy-ha-proxy/vars.yml"}) {
 		t.Fatalf("restore selection = %v, %v", members, err)
 	}

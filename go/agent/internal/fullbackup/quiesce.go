@@ -41,6 +41,15 @@ func (q *quiesce) enter() (err error) {
 	if !q.enabled {
 		return nil
 	}
+	// A request to stop ends this between two commands, never inside one:
+	// what a cut command left stopped would not be known.
+	run := func(argv []string, o runOptions) (runResult, error) {
+		if err := checkInterrupt(); err != nil {
+			return runResult{}, err
+		}
+		defer finish()()
+		return run(argv, o)
+	}
 	defer func() {
 		// A failure half-way must not leave the installation stopped when
 		// no backup or restore work has begun.
@@ -150,6 +159,7 @@ func (q *quiesce) releaseContainers(names ...string) {
 	if q.stopContainers {
 		return
 	}
+	defer finish()()
 	var kept, release []string
 	for _, container := range q.containers {
 		if contains(names, container) || contains(names, "authelia") && contains(q.authelia, container) {
@@ -172,6 +182,7 @@ func (q *quiesce) releaseContainers(names ...string) {
 // restore reconciliation runs its status check while the quiesce is still
 // open, and timers stopped here must be active again by then.
 func (q *quiesce) resumeUnits() {
+	defer finish()()
 	units := q.units
 	q.units = nil
 	for i := len(units) - 1; i >= 0; i-- {
@@ -180,6 +191,7 @@ func (q *quiesce) resumeUnits() {
 }
 
 func (q *quiesce) exit() {
+	defer finish()()
 	containers := q.containers
 	q.containers = nil
 	verb := "unpause"

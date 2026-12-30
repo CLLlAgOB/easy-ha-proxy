@@ -366,11 +366,32 @@ func (service *Service) GetConfigTransactionStatus(op *Op, transactionID string)
 	return result
 }
 
+// tellsTheState is false for a request controld refused or did not answer.
+func tellsTheState(result *pycompat.Map) bool {
+	state := transactionState(result)
+	return state != "" && state != "error"
+}
+
 // ConfigTransactionIsPending is config_transaction_is_pending.
 func (service *Service) ConfigTransactionIsPending(op *Op) (bool, string) {
 	marker := service.readPendingTransactionMarker()
 	markerID := pycompat.OrStr(marker.Value("transaction_id"))
 	result := service.GetConfigTransactionStatus(op, markerID)
+	if markerID != "" && !tellsTheState(result) {
+		// controld keeps one change at a time. When it answers about another
+		// one, or about none, the noted change is over: a restore set it aside.
+		current := service.GetConfigTransactionStatus(op, "")
+		if pycompat.StrOrEmpty(pycompat.OrValue(current.Value("transaction_id"), current.Value("id"))) == markerID {
+			// Only the first question failed: the noted change is still there.
+			result = current
+		} else if tellsTheState(current) {
+			if pycompat.OrStr(service.readPendingTransactionMarker().Value("transaction_id")) == markerID {
+				service.MarkBackendSets(op, "a transaction that is gone")
+				service.clearPendingTransactionMarker()
+			}
+			result, markerID = current, ""
+		}
+	}
 	switch transactionState(result) {
 	case "prepared", "pending", "pending_confirmation", "rolling_back":
 		return true, "A configuration confirmation is pending"

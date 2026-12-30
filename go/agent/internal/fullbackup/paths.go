@@ -94,6 +94,8 @@ var (
 		"var/lib/easy-ha-proxy/backup-web/backups",
 		"var/lib/easy-ha-proxy/backup-web/uploads",
 		"var/lib/easy-ha-proxy/update-web",
+		// The next version's programs, fetched again when they are needed.
+		"var/lib/easy-ha-proxy/native-staging",
 		"var/lib/easy-ha-proxy/haproxy-config-guard",
 		// Package migration work trees contain links and are preserved in place on restore.
 		"var/lib/easy-ha-proxy/haproxy-package-migration",
@@ -129,6 +131,10 @@ var (
 		"/var/lib/easy-ha-proxy/haproxy-package-migration",
 		"/var/lib/easy-ha-proxy/native-staging",
 	}
+
+	// restoreLeavesOut are the archive's certificate files the running restore
+	// does not bring over; those on the host stay as they are.
+	restoreLeavesOut []string
 
 	// The monitoring history: SQLite's online backup copies it consistently
 	// while the collector keeps writing. The snapshot lives under an
@@ -586,7 +592,7 @@ func relativePaths(paths []string) []string {
 // including an explicit EASY_HA_PROXY_SOURCE_DIR recovery copy if set.
 func effectiveRestorePreservedPaths() []string {
 	seen := map[string]bool{}
-	for _, p := range restorePreservedPaths {
+	for _, p := range append(restorePreservedPaths[:len(restorePreservedPaths):len(restorePreservedPaths)], restoreLeavesOut...) {
 		if norm, ok := normalizedAbsolutePath(p); ok {
 			seen[norm] = true
 		}

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
@@ -36,18 +35,6 @@ func wrongPassphrase() error {
 func isWrongPassphrase(err error) bool {
 	var w *WrongPassphrase
 	return errors.As(err, &w)
-}
-
-// errCancelled is Ctrl+C: a restore still rolls back on it.
-var errCancelled = errors.New("Cancelled.")
-
-var interrupted atomic.Bool
-
-func checkInterrupt() error {
-	if interrupted.Load() {
-		return errCancelled
-	}
-	return nil
 }
 
 // CommandError is a command that exited with a non-zero status.
@@ -103,7 +90,10 @@ var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	if reconciling {
 		timeout = 5 * time.Hour // above the installer's own limit for its stages
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if err := checkInterrupt(); err != nil {
+		return runResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(commandContext(), timeout)
 	defer cancel()
 	cmd := pyx.GroupCommandContext(ctx, argv[0], argv[1:]...)
 	var stdout, stderr bytes.Buffer
@@ -136,6 +126,9 @@ var runCommand = func(argv []string, o runOptions) (runResult, error) {
 	if ctx.Err() == context.DeadlineExceeded {
 		result.Code = 124
 		return result, fmt.Errorf("%s timed out after %s: %w", argv[0], timeout, ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return result, errCancelled
 	}
 	if err != nil {
 		var exit *exec.ExitError
