@@ -9,6 +9,7 @@ temporary_components=()
 temporary_dirs=()
 component=""
 bootstrap_source_dir=""
+controller_dir=""
 inventory_candidates=()
 input_fd=0
 language_from_env="${EASY_HA_PROXY_LANGUAGE:-}"
@@ -77,6 +78,62 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A directory such as /tmp, where other users may add files of their own.
+shared_directory() {
+  local mode=""
+  mode="$(stat -L -c %a -- "$1" 2>/dev/null || true)"
+  [[ -n "${mode}" ]] && (( (8#${mode} & 8#1000) && (8#${mode} & 8#22) ))
+}
+
+# own_sources SCRIPT DIRECTORY NAME...: whether the files beside SCRIPT may be
+# run or uploaded. In a shared directory anybody could have put them there, so
+# they count as missing. In any other place a file that another user owns or
+# can change stops the command: that checkout needs a look, not a silent
+# switch to the published version.
+# install.sh, install-remote.sh and easy-ha-proxy-helper.sh carry the same copy.
+own_sources() {
+  local script="$1" directory="$2"
+  local name="" path="" owner="" mode="" owners="" found=false check_modes=true
+  shift 2
+  for name in "$@"; do
+    if [[ -e "${directory}/${name}" || -L "${directory}/${name}" ]]; then
+      found=true
+    fi
+  done
+  [[ "${found}" == true ]] || return 1
+  if shared_directory "${directory}"; then
+    printf '[%s] Other users can write to %s, so the easy-ha-proxy files there are ignored.\n' \
+      "${product}" "${directory}" >&2
+    return 1
+  fi
+  # The owner of SCRIPT is trusted already: SCRIPT itself is running.
+  owners=" 0 ${EUID} $(stat -L -c %u -- "${script}" 2>/dev/null || true) "
+  # So is the account that asked for the root command: after "sudo git pull" its
+  # checkout holds files of both.
+  if (( EUID == 0 )) && [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]]; then
+    owners+="${SUDO_UID} "
+  fi
+  # On a Windows drive in WSL or a VM share the modes mean nothing: any file
+  # there can show 0777.
+  case "$(stat -f -c %T -- "${directory}" 2>/dev/null || true)" in
+    v9fs|wslfs|fuseblk|vboxsf|msdos|exfat|smb|smb2|cifs) check_modes=false ;;
+  esac
+  for name in . "$@"; do
+    path="${directory}/${name}"
+    [[ -e "${path}" || -L "${path}" ]] || continue
+    owner=""
+    mode=""
+    read -r owner mode < <(stat -c '%u %a' -- "${path}" 2>/dev/null) || true
+    path="${path%/.}"
+    if [[ -z "${owner}" || "${owners}" != *" ${owner} "* ]]; then
+      die "${path} belongs to another user, so it is not used. Run a copy of easy-ha-proxy that is your own."
+    fi
+    if [[ "${check_modes}" == true && ! -L "${path}" ]] && (( 8#${mode} & 8#2 )); then
+      die "Every user of this machine can change ${path}, so it is not used. Check the files, then run: chmod -R go-w ${directory}"
+    fi
+  done
+}
+
 select_bootstrap_source() {
   local source_path="${BASH_SOURCE[0]}"
   local source_dir="" name revision
@@ -92,7 +149,7 @@ select_bootstrap_source() {
         break
       fi
     done
-    if [[ -n "${source_dir}" ]]; then
+    if [[ -n "${source_dir}" ]] && own_sources "${source_path}" "${source_dir}" "$@"; then
       bootstrap_source_dir="${source_dir}"
       return
     fi
@@ -134,13 +191,25 @@ component_path() {
   component="${temporary}"
 }
 
+# The source tree this script belongs to, whose files run here or are uploaded
+# to a server.
+find_controller_dir() {
+  local source_path=""
+  controller_dir="${EASY_HA_PROXY_CONTROLLER_DIR:-}"
+  [[ -z "${controller_dir}" ]] || return 0
+  source_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+  controller_dir="$(cd -- "$(dirname -- "${source_path}")" && pwd)"
+  own_sources "${source_path}" "${controller_dir}" \
+    installer installer/easy-ha-proxy installer/agent-fetch.sh install-local.sh \
+    ansible ansible/roles ansible/easy-ha-proxy.yml ansible/authelia.yml ||
+    die "Controller source tree not found under ${controller_dir}."
+}
+
 prepare_legacy_config() {
   local backup_root="${EASY_HA_PROXY_BACKUP_DIR:-${HOME:-${PWD}}/easy-ha-proxy-backups}"
   local live_dir="${1:-}"
-  local controller_dir=""
   local output_dir=""
   local preparer=""
-  local source_path=""
 
   if [[ -z "${live_dir}" ]]; then
     live_dir="$(
@@ -154,8 +223,7 @@ prepare_legacy_config() {
   [[ -n "${live_dir}" && -d "${live_dir}" ]] ||
     die "Legacy snapshot live/ directory not found."
 
-  source_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
-  controller_dir="${EASY_HA_PROXY_CONTROLLER_DIR:-$(cd -- "$(dirname -- "${source_path}")" && pwd)}"
+  find_controller_dir
   [[ -f "${controller_dir}/ansible/authelia.yml" ]] ||
     die "Controller source files not found under ${controller_dir}."
 
@@ -186,8 +254,6 @@ stage_legacy_control_plane() {
   local prepared_dir="${1:-}"
   local inventory="${2:-}"
   local limit_host="${3:-}"
-  local controller_dir=""
-  local source_path=""
   local -a arguments=()
 
   if [[ -z "${prepared_dir}" ]]; then
@@ -202,8 +268,7 @@ stage_legacy_control_plane() {
   [[ -n "${prepared_dir}" && -d "${prepared_dir}" ]] ||
     die "Prepared legacy configuration not found."
 
-  source_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
-  controller_dir="${EASY_HA_PROXY_CONTROLLER_DIR:-$(cd -- "$(dirname -- "${source_path}")" && pwd)}"
+  find_controller_dir
   [[ -f "${controller_dir}/installer/easy-ha-proxy" ]] ||
     die "Controller source tree not found under ${controller_dir}."
 
@@ -227,12 +292,9 @@ stage_legacy_control_plane() {
 sync_managed_source() {
   local inventory="${1:-}"
   local limit_host="${2:-}"
-  local controller_dir=""
-  local source_path=""
   local -a arguments=()
 
-  source_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
-  controller_dir="${EASY_HA_PROXY_CONTROLLER_DIR:-$(cd -- "$(dirname -- "${source_path}")" && pwd)}"
+  find_controller_dir
   [[ -f "${controller_dir}/installer/easy-ha-proxy" ]] ||
     die "Controller source tree not found under ${controller_dir}."
 
@@ -274,14 +336,11 @@ restore_full_remote() {
   local inventory="${2:-}"
   local limit_host="${3:-}"
   local restore_mode="${4:-auto}"
-  local controller_dir=""
-  local source_path=""
   local -a arguments=()
 
   [[ -n "${backup}" && -r "${backup}" ]] ||
     die "Encrypted full backup not found: ${backup:-<missing>}"
-  source_path="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
-  controller_dir="${EASY_HA_PROXY_CONTROLLER_DIR:-$(cd -- "$(dirname -- "${source_path}")" && pwd)}"
+  find_controller_dir
   [[ -f "${controller_dir}/installer/easy-ha-proxy" ]] ||
     die "Controller recovery source not found under ${controller_dir}."
   if [[ -z "${inventory}" ]]; then
@@ -366,37 +425,37 @@ run_remote_helper() {
 discover_inventory_files() {
   local source_path="${BASH_SOURCE[0]}"
   local source_dir=""
+  local directory=""
   local candidate=""
   local canonical=""
-  local -a possible=()
+  local shared=false
   declare -A seen=()
 
   inventory_candidates=()
-  possible=(
-    "${PWD}/inventory.ini"
-    "${PWD}"/inventory*.ini
-    "${PWD}/ansible/inventory.ini"
-    "${PWD}/ansible"/inventory*.ini
-  )
   if [[ -f "${source_path}" ]]; then
     source_dir="$(cd -- "$(dirname -- "${source_path}")" && pwd)"
-    possible+=(
-      "${source_dir}/inventory.ini"
-      "${source_dir}"/inventory*.ini
-      "${source_dir}/ansible/inventory.ini"
-      "${source_dir}/ansible"/inventory*.ini
-    )
   fi
 
-  for candidate in "${possible[@]}"; do
-    [[ -f "${candidate}" ]] || continue
-    canonical="$(
-      cd -- "$(dirname -- "${candidate}")" &&
-        printf '%s/%s' "$(pwd -P)" "$(basename -- "${candidate}")"
-    )"
-    [[ -z "${seen[${canonical}]+x}" ]] || continue
-    seen["${canonical}"]=1
-    inventory_candidates+=("${canonical}")
+  for directory in "${PWD}" "${source_dir}"; do
+    [[ -n "${directory}" ]] || continue
+    shared=false
+    ! shared_directory "${directory}" || shared=true
+    for candidate in \
+      "${directory}/inventory.ini" \
+      "${directory}"/inventory*.ini \
+      "${directory}/ansible/inventory.ini" \
+      "${directory}/ansible"/inventory*.ini; do
+      [[ -f "${candidate}" ]] || continue
+      # In a shared directory only the user's own inventory is offered.
+      [[ "${shared}" == false || -O "${candidate}" ]] || continue
+      canonical="$(
+        cd -- "$(dirname -- "${candidate}")" &&
+          printf '%s/%s' "$(pwd -P)" "$(basename -- "${candidate}")"
+      )"
+      [[ -z "${seen[${canonical}]+x}" ]] || continue
+      seen["${canonical}"]=1
+      inventory_candidates+=("${canonical}")
+    done
   done
 }
 

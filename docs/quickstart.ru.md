@@ -24,14 +24,15 @@ backup и restore подробно описаны в полном
 ## 1. Скачайте и проверьте помощник
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh \
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" \
   https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
 ```
 
 Просмотрите сохранённый файл удобным редактором, затем запустите:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 В первом запросе выберите English или Русский. Enter оставляет язык по
@@ -46,19 +47,19 @@ bash /tmp/easy-ha-proxy-install.sh
 Установка или управление текущим сервером:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local
+bash "$installer" local
 ```
 
 Управление удалённым сервером через существующую конфигурацию SSH:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 Приватный ключ и нестандартный порт:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin \
   --port 2222 --identity ~/.ssh/server
 ```
@@ -66,14 +67,14 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Безопасный скрытый запрос SSH-пароля:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin --ask-pass
 ```
 
 ## 3. Используйте test mode без публичного DNS
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 Test mode использует домены `.test` и локальную CA, пропускает публичную

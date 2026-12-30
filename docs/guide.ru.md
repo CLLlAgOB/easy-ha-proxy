@@ -91,9 +91,10 @@ Docker Compose-сервисы. Python на хосте ничего не запу
 Сохраните установщик в файл, чтобы его можно было просмотреть до выполнения:
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh \
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" \
   https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 Первый запрос предлагает English или Русский. Enter оставляет English.
@@ -118,7 +119,7 @@ sudo easy-ha-proxy-assistant
 ### Установка или управление текущим сервером
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local
+bash "$installer" local
 ```
 
 На чистом сервере помощник предлагает production- и test mode. В установленном
@@ -131,13 +132,13 @@ Docker-образов и обновления ОС, затем предлага�
 Через обычную конфигурацию SSH:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 С запросом SSH-пароля:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin --ask-pass
 ```
 
@@ -147,7 +148,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 С приватным ключом:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin \
   --port 2222 --identity ~/.ssh/server
 ```
@@ -155,7 +156,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Из Ansible INI inventory:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./ansible/inventory.ini --limit proxy01
 ```
 
@@ -178,13 +179,13 @@ sudo easy-ha-proxy install --test-mode
 При первой установке его можно выбрать через скачанный помощник:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 Или на удалённой тестовой машине:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --test-mode admin@192.0.2.10
 ```
 

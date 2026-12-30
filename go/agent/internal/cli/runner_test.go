@@ -672,3 +672,102 @@ func TestTheRestartedInstallerKeepsItsLock(t *testing.T) {
 		t.Fatal("every program started from here would hold the lock")
 	}
 }
+
+// A source tree uploaded from a Windows drive by an older release has mode
+// 0777. The next command that applies something closes it, and only it.
+func TestApplyingClosesTheManagedSourceToOtherUsers(t *testing.T) {
+	resetRunnerHooks(t)
+	root := t.TempDir()
+	installHomeOverride, configDirOverride = root, filepath.Join(root, "etc")
+	agentBinary = filepath.Join(root, "agent")
+	outside := filepath.Join(root, "outside")
+	source, other := filepath.Join(root, "source"), filepath.Join(root, "checkout")
+	for path, text := range map[string]string{
+		filepath.Join(source, "installer", "agent-fetch.sh"): "x", filepath.Join(source, "install.sh"): "x",
+		filepath.Join(other, "installer", "agent-fetch.sh"): "x", outside: "x", agentBinary: "#!/bin/sh\n",
+		filepath.Join(source, "ansible", "easy-ha-proxy.yml"): "[]\n", filepath.Join(other, "ansible", "easy-ha-proxy.yml"): "[]\n",
+	} {
+		if err := WriteText(path, text, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link in place of an entrypoint must not make chmod reach outside.
+	secret := filepath.Join(root, "secret")
+	if err := WriteText(secret, "x", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(source, "install-local.sh")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"vars.yml", "authelia.yml", "websites.yml", "tcp.yml", "secrets.yml", "metadata.yml", "inventory.ini",
+		"authelia_users_initial.yml"} {
+		if err := WriteText(filepath.Join(configDirOverride, name), "{}\n", 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(source, "link")); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(path string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	open := []string{outside, source, filepath.Join(source, "installer"), filepath.Join(source, "installer", "agent-fetch.sh"),
+		filepath.Join(source, "install.sh"), other, filepath.Join(other, "installer"), filepath.Join(other, "installer", "agent-fetch.sh")}
+	for _, path := range open {
+		if err := os.Chmod(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCommandFn = func(ioWriter, []string, []string) error { return nil }
+	var out bytes.Buffer
+	play := func(check bool) {
+		t.Helper()
+		out.Reset()
+		if err := defaultRunPlaybook(NewContext(strings.NewReader(""), &out, &out), "status", PlaybookOptions{CheckMode: check}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceDirOverride = other
+	play(false)
+	sourceDirOverride = resolvePath(source)
+	play(true)
+	for _, path := range open {
+		if mode(path) != 0o777 {
+			t.Fatalf("%s changed to %o", path, mode(path))
+		}
+	}
+	play(false)
+	for i, path := range open {
+		want := os.FileMode(0o777)
+		if i >= 1 && i <= 4 {
+			want = 0o755
+		}
+		if mode(path) != want {
+			t.Errorf("%s: %o, want %o", path, mode(path), want)
+		}
+	}
+	if mode(secret) != 0o600 {
+		t.Errorf("a file outside the tree became %o", mode(secret))
+	}
+	if !strings.Contains(out.String(), "could change 4 files and directories") || strings.Contains(out.String(), "WARNING") {
+		t.Errorf("nothing was said: %s", out.String())
+	}
+	if play(false); strings.Contains(out.String(), "Other users") {
+		t.Errorf("a closed tree is reported again: %s", out.String())
+	}
+	if os.Geteuid() != 0 {
+		return
+	}
+	// What another user left there stays his to change: that is said.
+	if err := os.Chown(filepath.Join(source, "installer", "agent-fetch.sh"), 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if play(false); !strings.Contains(out.String(), "agent-fetch.sh belongs to another user") {
+		t.Errorf("a foreign file is not reported: %s", out.String())
+	}
+}

@@ -61,11 +61,12 @@ You need a server with Debian 12+ or Ubuntu 24.04+ (amd64 or arm64), root or
 Without DNS records, use test mode.
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
 ```
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 The script is saved to a file first, so you can read it before running it. The
@@ -76,11 +77,11 @@ through Authelia and you are in the panel.
 Other ways to start:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 The first installs on a remote server over SSH from your workstation, which

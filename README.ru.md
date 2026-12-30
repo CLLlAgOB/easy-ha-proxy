@@ -63,11 +63,12 @@ Authelia, Redis, панель и её служебные демоны) зани�
 Если DNS-записей нет, используйте тестовый режим.
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
 ```
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 Скрипт сначала сохраняется в файл, так что его можно прочитать перед запуском.
@@ -78,11 +79,11 @@ Authelia, и вы в панели.
 Другие варианты запуска:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 Первый ставит на удалённый сервер по SSH с вашей машины, где нужны только

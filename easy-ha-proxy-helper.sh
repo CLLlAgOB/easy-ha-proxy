@@ -636,11 +636,68 @@ ensure_installed() {
   fi
 }
 
+# A directory such as /tmp, where other users may add files of their own.
+shared_directory() {
+  local mode=""
+  mode="$(stat -L -c %a -- "$1" 2>/dev/null || true)"
+  [[ -n "${mode}" ]] && (( (8#${mode} & 8#1000) && (8#${mode} & 8#22) ))
+}
+
+# own_sources SCRIPT DIRECTORY NAME...: whether the files beside SCRIPT may be
+# run or uploaded. In a shared directory anybody could have put them there, so
+# they count as missing. In any other place a file that another user owns or
+# can change stops the command: that checkout needs a look, not a silent
+# switch to the published version.
+# install.sh, install-remote.sh and easy-ha-proxy-helper.sh carry the same copy.
+own_sources() {
+  local script="$1" directory="$2"
+  local name="" path="" owner="" mode="" owners="" found=false check_modes=true
+  shift 2
+  for name in "$@"; do
+    if [[ -e "${directory}/${name}" || -L "${directory}/${name}" ]]; then
+      found=true
+    fi
+  done
+  [[ "${found}" == true ]] || return 1
+  if shared_directory "${directory}"; then
+    printf '[%s] Other users can write to %s, so the easy-ha-proxy files there are ignored.\n' \
+      "${product}" "${directory}" >&2
+    return 1
+  fi
+  # The owner of SCRIPT is trusted already: SCRIPT itself is running.
+  owners=" 0 ${EUID} $(stat -L -c %u -- "${script}" 2>/dev/null || true) "
+  # So is the account that asked for the root command: after "sudo git pull" its
+  # checkout holds files of both.
+  if (( EUID == 0 )) && [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]]; then
+    owners+="${SUDO_UID} "
+  fi
+  # On a Windows drive in WSL or a VM share the modes mean nothing: any file
+  # there can show 0777.
+  case "$(stat -f -c %T -- "${directory}" 2>/dev/null || true)" in
+    v9fs|wslfs|fuseblk|vboxsf|msdos|exfat|smb|smb2|cifs) check_modes=false ;;
+  esac
+  for name in . "$@"; do
+    path="${directory}/${name}"
+    [[ -e "${path}" || -L "${path}" ]] || continue
+    owner=""
+    mode=""
+    read -r owner mode < <(stat -c '%u %a' -- "${path}" 2>/dev/null) || true
+    path="${path%/.}"
+    if [[ -z "${owner}" || "${owners}" != *" ${owner} "* ]]; then
+      die "${path} belongs to another user, so it is not used. Run a copy of easy-ha-proxy that is your own."
+    fi
+    if [[ "${check_modes}" == true && ! -L "${path}" ]] && (( 8#${mode} & 8#2 )); then
+      die "Every user of this machine can change ${path}, so it is not used. Check the files, then run: chmod -R go-w ${directory}"
+    fi
+  done
+}
+
 ensure_local_installer() {
   if [[ -n "${local_installer}" && -r "${local_installer}" ]]; then
     return
   fi
-  if [[ -r "$(dirname -- "${helper_path}")/install-local.sh" ]]; then
+  if [[ -r "$(dirname -- "${helper_path}")/install-local.sh" ]] &&
+     own_sources "${helper_path}" "$(dirname -- "${helper_path}")" install-local.sh; then
     local_installer="$(dirname -- "${helper_path}")/install-local.sh"
     return
   fi

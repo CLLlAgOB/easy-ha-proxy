@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -417,6 +418,9 @@ func defaultRunPlaybook(ctx *Context, tags string, opts PlaybookOptions) error {
 	if err := RequireConfiguration(target); err != nil {
 		return err
 	}
+	if source := SourceDir(); !opts.CheckMode && source == resolvePath(filepath.Join(InstallHome(), "source")) {
+		EnsureSourceExecutables(ctx.Stdout, source)
+	}
 	if !opts.CheckMode && containsString(tagList, "ha-adm-native") {
 		if err := BootstrapAgent(ctx.Stdout, target, effectiveExtra); err != nil {
 			return err
@@ -539,12 +543,29 @@ func defaultSyncRuntimeDependencies(out io.Writer) error {
 	return nil
 }
 
-// EnsureSourceExecutables restores 0755 mode on managed shell entrypoints.
-func EnsureSourceExecutables(directory string) {
+// EnsureSourceExecutables takes write access to a source tree away from
+// everybody but its owner and restores 0755 mode on its shell entrypoints.
+func EnsureSourceExecutables(out io.Writer, directory string) {
 	root := directory
 	if root == "" {
 		root = SourceDir()
 	}
+	closed, foreign, err := closeTreeToOthers(root)
+	if closed > 0 {
+		fmt.Fprintf(out, "Other users of this server could change %d files and directories in %s. Now only their owner can.\n", closed, root)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "WARNING: Other users of this server may still be able to change files in %s: %v\n", root, err)
+	}
+	if foreign != "" {
+		fmt.Fprintf(out, "WARNING: %s belongs to another user of this server, who can change what root runs. Check it and reinstall the source.\n", filepath.Join(root, foreign))
+	}
+	// Through os.Root: a link left here may not lead chmod to a system file.
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return
+	}
+	defer tree.Close()
 	for _, rel := range []string{
 		"install.sh",
 		"install-local.sh",
@@ -552,11 +573,70 @@ func EnsureSourceExecutables(directory string) {
 		"easy-ha-proxy-helper.sh",
 		"installer/easy-ha-proxy",
 	} {
-		p := filepath.Join(root, rel)
-		if isRegularFile(p) {
-			_ = os.Chmod(p, 0o755)
+		if info, err := tree.Lstat(rel); err == nil && info.Mode().IsRegular() {
+			_ = tree.Chmod(rel, 0o755)
 		}
 	}
+}
+
+// closeTreeToOthers removes group and other write access below directory and
+// says how many entries had it. A tree uploaded from a Windows drive by an
+// older release arrived with mode 0777, and root runs it. foreign is an entry
+// that belongs neither to root nor to the owner of the tree.
+func closeTreeToOthers(directory string) (closed int, foreign string, err error) {
+	root, err := os.OpenRoot(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, "", nil
+	} else if err != nil {
+		return 0, "", err
+	}
+	defer root.Close()
+	owner := uint32(0)
+	// A directory is closed before its entries are read. The mode is changed on
+	// the open file, and os.Root stays inside the tree: a name another user
+	// swaps for a link meanwhile leads nowhere else.
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return ignoreMissing(err)
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			if name == "." {
+				owner = stat.Uid
+			} else if stat.Uid != 0 && stat.Uid != owner && foreign == "" {
+				foreign = name
+			}
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() || info.Mode()&0o022 == 0 {
+			return nil
+		}
+		file, err := root.OpenFile(name, os.O_RDONLY|unix.O_NONBLOCK, 0)
+		if err != nil {
+			return ignoreMissing(err)
+		}
+		defer file.Close()
+		if info, err = file.Stat(); err != nil {
+			return err
+		}
+		if err := file.Chmod(info.Mode() &^ 0o022); err != nil {
+			return err
+		}
+		closed++
+		return nil
+	})
+	return closed, foreign, err
+}
+
+func ignoreMissing(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // NormalizeSourceRevision validates a full lowercase Git object ID.
@@ -675,7 +755,7 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 		if err := runCommand(out, []string{"git", "-C", currentSource, "reset", "--hard", fetched}, nil); err != nil {
 			return false, err
 		}
-		EnsureSourceExecutables(currentSource)
+		EnsureSourceExecutables(out, currentSource)
 		return true, nil
 	}
 
@@ -732,7 +812,7 @@ func defaultUpdateManagedSource(out io.Writer, expectedRevision string) (bool, e
 		_ = os.Rename(backup, currentSource)
 		return false, err
 	}
-	EnsureSourceExecutables(currentSource)
+	EnsureSourceExecutables(out, currentSource)
 	fmt.Fprintf(out, "Previous source backup: %s\n", backup)
 	return true, nil
 }

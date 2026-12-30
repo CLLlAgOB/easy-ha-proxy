@@ -65,7 +65,7 @@ gateway_branch() {
 branch="$(gateway_branch)"
 
 if [[ "${EUID}" -ne 0 ]]; then
-  die "Run as root, for example: sudo bash /tmp/easy-ha-proxy-install-local.sh"
+  die "Run as root, for example: sudo bash install-local.sh"
 fi
 
 if [[ "${skip_bootstrap_dependencies}" == "true" ]]; then
@@ -168,6 +168,10 @@ else
   log "Downloading ${repository} (${branch})"
   git clone --depth=1 --branch "${branch}" "${repository}" "${source_dir}"
 fi
+
+# Root runs this tree. A copy uploaded from a Windows drive by an older release
+# could be written by every user of the host.
+chmod -R go-w "${source_dir}"
 
 # The installer is the host agent's "cli". A host without an agent that runs
 # it gets the one built for this source from the project's GitHub release.

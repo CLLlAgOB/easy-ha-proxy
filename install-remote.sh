@@ -18,14 +18,6 @@ script_path="${BASH_SOURCE[0]}"
 script_dir=""
 if [[ -f "${script_path}" ]]; then
   script_dir="$(cd -- "$(dirname -- "${script_path}")" && pwd)"
-  if [[ -z "${local_installer_file}" &&
-        -r "${script_dir}/install-local.sh" ]]; then
-    local_installer_file="${script_dir}/install-local.sh"
-  fi
-  if [[ -z "${helper_file}" &&
-        -r "${script_dir}/easy-ha-proxy-helper.sh" ]]; then
-    helper_file="${script_dir}/easy-ha-proxy-helper.sh"
-  fi
 fi
 input_fd=0
 if { exec 3</dev/tty; } 2>/dev/null; then
@@ -98,6 +90,70 @@ die() {
   exit 1
 }
 
+# A directory such as /tmp, where other users may add files of their own.
+shared_directory() {
+  local mode=""
+  mode="$(stat -L -c %a -- "$1" 2>/dev/null || true)"
+  [[ -n "${mode}" ]] && (( (8#${mode} & 8#1000) && (8#${mode} & 8#22) ))
+}
+
+# own_sources SCRIPT DIRECTORY NAME...: whether the files beside SCRIPT may be
+# run or uploaded. In a shared directory anybody could have put them there, so
+# they count as missing. In any other place a file that another user owns or
+# can change stops the command: that checkout needs a look, not a silent
+# switch to the published version.
+# install.sh, install-remote.sh and easy-ha-proxy-helper.sh carry the same copy.
+own_sources() {
+  local script="$1" directory="$2"
+  local name="" path="" owner="" mode="" owners="" found=false check_modes=true
+  shift 2
+  for name in "$@"; do
+    if [[ -e "${directory}/${name}" || -L "${directory}/${name}" ]]; then
+      found=true
+    fi
+  done
+  [[ "${found}" == true ]] || return 1
+  if shared_directory "${directory}"; then
+    printf '[%s] Other users can write to %s, so the easy-ha-proxy files there are ignored.\n' \
+      "${product}" "${directory}" >&2
+    return 1
+  fi
+  # The owner of SCRIPT is trusted already: SCRIPT itself is running.
+  owners=" 0 ${EUID} $(stat -L -c %u -- "${script}" 2>/dev/null || true) "
+  # So is the account that asked for the root command: after "sudo git pull" its
+  # checkout holds files of both.
+  if (( EUID == 0 )) && [[ "${SUDO_UID:-}" =~ ^[0-9]+$ ]]; then
+    owners+="${SUDO_UID} "
+  fi
+  # On a Windows drive in WSL or a VM share the modes mean nothing: any file
+  # there can show 0777.
+  case "$(stat -f -c %T -- "${directory}" 2>/dev/null || true)" in
+    v9fs|wslfs|fuseblk|vboxsf|msdos|exfat|smb|smb2|cifs) check_modes=false ;;
+  esac
+  for name in . "$@"; do
+    path="${directory}/${name}"
+    [[ -e "${path}" || -L "${path}" ]] || continue
+    owner=""
+    mode=""
+    read -r owner mode < <(stat -c '%u %a' -- "${path}" 2>/dev/null) || true
+    path="${path%/.}"
+    if [[ -z "${owner}" || "${owners}" != *" ${owner} "* ]]; then
+      die "${path} belongs to another user, so it is not used. Run a copy of easy-ha-proxy that is your own."
+    fi
+    if [[ "${check_modes}" == true && ! -L "${path}" ]] && (( 8#${mode} & 8#2 )); then
+      die "Every user of this machine can change ${path}, so it is not used. Check the files, then run: chmod -R go-w ${directory}"
+    fi
+  done
+}
+
+# own_source_tree DIRECTORY: whether a source tree found without being named on
+# the command line may be uploaded to the server.
+own_source_tree() {
+  own_sources "${script_path}" "$1" \
+    installer installer/easy-ha-proxy installer/agent-fetch.sh install-local.sh \
+    ansible ansible/roles ansible/easy-ha-proxy.yml
+}
+
 write_source_revision_marker() {
   # Record the exact commit the tarball was built from so the server can, on the
   # github source channel, compare it against the remote branch without keeping a
@@ -127,7 +183,10 @@ build_source_archive() {
     destination="$2"
     trap 'rm -f -- "${root}/.easy-ha-proxy-source-revision"' EXIT
     write_source_revision_marker "${root}" || exit
+    # A checkout on a Windows drive shows every mode as 0777, and root unpacks
+    # this on the server: nobody else may be able to write there.
     tar -C "${root}" -czf "${destination}" \
+      --owner=0 --group=0 --mode='go-w' \
       --exclude='.git' \
       --exclude='__pycache__' \
       --exclude='*.pyc' \
@@ -558,7 +617,11 @@ if [[ "${remote_action}" == "stage-legacy" ||
       "${remote_action}" == "language" ||
       "${remote_action}" == "promote-production" ||
       "${remote_action}" == "restore-full" ]]; then
-  source_root="${source_root:-${script_dir:-${PWD}}}"
+  if [[ -z "${source_root}" ]]; then
+    source_root="${script_dir:-${PWD}}"
+    own_source_tree "${source_root}" ||
+      die "easy-ha-proxy source tree not found under: ${source_root}"
+  fi
   [[ -d "${source_root}/ansible/roles" &&
      -f "${source_root}/installer/easy-ha-proxy" &&
      -f "${source_root}/install-local.sh" ]] ||
@@ -568,6 +631,8 @@ if [[ "${source_channel}" == "local" &&
       ( "${remote_action}" == "install" || "${remote_action}" == "install-test" ) &&
       -z "${source_root}" ]]; then
   source_root="${script_dir:-${PWD}}"
+  own_source_tree "${source_root}" ||
+    die "easy-ha-proxy source tree not found under: ${source_root}"
 fi
 if [[ -n "${source_root}" ]]; then
   [[ -d "${source_root}/ansible/roles" &&
@@ -644,6 +709,17 @@ if [[ "${dry_run}" == true ]]; then
       "${product}"
   fi
   exit 0
+fi
+
+# The two scripts beside this one, unless the caller named them.
+if [[ -n "${script_dir}" && ( -z "${local_installer_file}" || -z "${helper_file}" ) ]] &&
+   own_sources "${script_path}" "${script_dir}" install-local.sh easy-ha-proxy-helper.sh; then
+  if [[ -z "${local_installer_file}" && -r "${script_dir}/install-local.sh" ]]; then
+    local_installer_file="${script_dir}/install-local.sh"
+  fi
+  if [[ -z "${helper_file}" && -r "${script_dir}/easy-ha-proxy-helper.sh" ]]; then
+    helper_file="${script_dir}/easy-ha-proxy-helper.sh"
+  fi
 fi
 
 for command in ssh scp; do
@@ -849,6 +925,10 @@ case "${remote_action}" in
     activate_current_source=true
     ;;
   menu|repair|install-reset|install-test-reset)
+    if [[ -z "${source_root}" && -n "${controller_source_root}" ]] &&
+       ! own_source_tree "${controller_source_root}"; then
+      controller_source_root=""
+    fi
     if [[ "${source_channel}" == "local" ]]; then
       activate_current_source=true
     elif [[ -n "${controller_source_root}" &&
@@ -929,7 +1009,8 @@ if [[ "${stage_install_source}" == true ]]; then
   stage_command+="tar -xzf ${remote_source_archive} -C /opt/easy-ha-proxy/source; "
   stage_command+="test -f /opt/easy-ha-proxy/source/installer/easy-ha-proxy; "
   stage_command+="test -f /opt/easy-ha-proxy/source/ansible/easy-ha-proxy.yml; "
-  stage_command+="chown -R root:root /opt/easy-ha-proxy/source"
+  stage_command+="chown -R root:root /opt/easy-ha-proxy/source; "
+  stage_command+="chmod -R go-w /opt/easy-ha-proxy/source"
   remote_command="if [ \"\$(id -u)\" -eq 0 ]; then sh -c '${stage_command}'; "
   remote_command+="elif command -v sudo >/dev/null 2>&1; then sudo sh -c '${stage_command}'; "
   remote_command+="else echo 'easy-ha-proxy: root or sudo is required' >&2; exit 1; fi"
@@ -992,6 +1073,7 @@ EOF
   stage_command+="tar -xzf ${remote_source_archive} -C /opt/easy-ha-proxy/source; "
   stage_command+="tar -xzf ${remote_config_archive} -C /etc/easy-ha-proxy; "
   stage_command+="chown -R root:root /opt/easy-ha-proxy/source /etc/easy-ha-proxy; "
+  stage_command+="chmod -R go-w /opt/easy-ha-proxy/source; "
   stage_command+="find /etc/easy-ha-proxy -type d -exec chmod 0700 {} +; "
   stage_command+="find /etc/easy-ha-proxy -type f -exec chmod 0600 {} +; "
   stage_command+="chmod 0700 ${remote_installer}; "
@@ -1050,7 +1132,7 @@ EOF
   sync_command+="tar -xzf ${remote_source_archive} -C ${next_source}; "
   sync_command+="test -f ${next_source}/installer/easy-ha-proxy; "
   sync_command+="test -f ${next_source}/ansible/easy-ha-proxy.yml; "
-  sync_command+="chown -R root:root ${next_source}; "
+  sync_command+="chown -R root:root ${next_source}; chmod -R go-w ${next_source}; "
   sync_command+="chmod 0755 ${next_source}/install.sh ${next_source}/install-local.sh "
   sync_command+="${next_source}/install-remote.sh ${next_source}/easy-ha-proxy-helper.sh "
   sync_command+="${next_source}/installer/easy-ha-proxy; "
@@ -1138,6 +1220,7 @@ EOF
   recovery_command+="test ! -e ${remote_recovery_root}; "
   recovery_command+="install -d -m 0700 ${remote_recovery_root}; "
   recovery_command+="tar -xzf ${remote_source_archive} -C ${remote_recovery_root}; "
+  recovery_command+="chown -R root:root ${remote_recovery_root}; chmod -R go-w ${remote_recovery_root}; "
   recovery_command+="test -f ${remote_recovery_root}/installer/easy-ha-proxy; "
   recovery_command+="if test -f /etc/easy-ha-proxy/metadata.yml && "
   recovery_command+="/usr/local/sbin/easy-ha-proxy-agent cli --probe >/dev/null 2>&1; then "
@@ -1191,7 +1274,7 @@ if [[ "${activate_current_source}" == true ]]; then
   sync_command+="tar -xzf ${remote_source_archive} -C ${next_source}; "
   sync_command+="test -f ${next_source}/installer/easy-ha-proxy; "
   sync_command+="test -f ${next_source}/ansible/easy-ha-proxy.yml; "
-  sync_command+="chown -R root:root ${next_source}; "
+  sync_command+="chown -R root:root ${next_source}; chmod -R go-w ${next_source}; "
   sync_command+="chmod 0755 ${next_source}/install.sh ${next_source}/install-local.sh "
   sync_command+="${next_source}/install-remote.sh ${next_source}/easy-ha-proxy-helper.sh "
   sync_command+="${next_source}/installer/easy-ha-proxy; "

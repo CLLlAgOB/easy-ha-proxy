@@ -83,7 +83,6 @@ func TestRemoteInstallerFingerprintPreflightIsNounsetSafe(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("needs bash")
 	}
-	root := repoRoot(t)
 	temporary := t.TempDir()
 	fakeBin := filepath.Join(temporary, "bin")
 	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
@@ -103,7 +102,18 @@ func TestRemoteInstallerFingerprintPreflightIsNounsetSafe(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bash", filepath.Join(root, "install-remote.sh"),
+	// A copy with plain modes: a checkout taken from a Windows drive has 0777,
+	// which the launcher refuses.
+	checkout := filepath.Join(temporary, "checkout")
+	if err := os.MkdirAll(filepath.Join(checkout, "installer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append([]string{"installer/agent-fetch.sh"}, entrypoints...) {
+		if err := os.WriteFile(filepath.Join(checkout, filepath.FromSlash(name)), []byte(read(t, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", filepath.Join(checkout, "install-remote.sh"),
 		"--host", "192.0.2.10", "--user", "admin", "--action", "repair")
 	cmd.Env = append(os.Environ(), "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout, stderr bytes.Buffer

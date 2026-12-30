@@ -90,9 +90,10 @@ agent built for its source and runs it.
 Download the installer to a file so it can be inspected before execution:
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh \
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" \
   https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 The first prompt selects English or Russian. Press Enter to keep English. For
@@ -116,7 +117,7 @@ Detailed installer, migration, backup, and recovery behavior is documented in
 ### Install or manage the current server
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local
+bash "$installer" local
 ```
 
 On a clean server, the assistant offers production mode and test mode. On an
@@ -129,13 +130,13 @@ found. Component-specific operations are kept in an advanced submenu.
 Using normal SSH configuration:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 Using an SSH password prompt:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin --ask-pass
 ```
 
@@ -145,7 +146,7 @@ deliberately no command-line password option.
 Using a private key:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin \
   --port 2222 --identity ~/.ssh/server
 ```
@@ -153,7 +154,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Using an Ansible INI inventory:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./ansible/inventory.ini --limit proxy01
 ```
 
@@ -177,13 +178,13 @@ For the first installation, it can also be selected through the downloaded
 assistant:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 Or on a remote test machine:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --test-mode admin@192.0.2.10
 ```
 

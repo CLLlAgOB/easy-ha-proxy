@@ -26,14 +26,15 @@ For a remote installation, the workstation needs `bash`, `curl`, `ssh`, and
 ## 1. Download and inspect the assistant
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh \
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" \
   https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
 ```
 
 Review the saved file with your preferred editor or pager, then run it:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
 
 Choose English or Russian at the first prompt. Press Enter to use the default,
@@ -48,19 +49,19 @@ configured, or already managed.
 Install or manage the current server:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local
+bash "$installer" local
 ```
 
 Manage a remote server through existing SSH configuration:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@server.example.com
+bash "$installer" remote admin@server.example.com
 ```
 
 Use a private key and a non-default port:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin \
   --port 2222 --identity ~/.ssh/server
 ```
@@ -68,14 +69,14 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Use an SSH password prompt without exposing the password in shell history:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin --ask-pass
 ```
 
 ## 3. Use test mode when public DNS is unavailable
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local --test-mode
+bash "$installer" local --test-mode
 ```
 
 Test mode uses `.test` domains and a local CA. It skips public DNS validation

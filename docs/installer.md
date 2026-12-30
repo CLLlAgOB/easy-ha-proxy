@@ -9,10 +9,16 @@ partially configured system, and controlled adoption of a legacy deployment.
 ## Quick start
 
 ```bash
-curl -fsSLo /tmp/easy-ha-proxy-install.sh \
+installer="$(mktemp -d)/install.sh"
+curl -fsSLo "$installer" \
   https://raw.githubusercontent.com/CLLlAgOB/easy-ha-proxy/main/install.sh
-bash /tmp/easy-ha-proxy-install.sh
+bash "$installer"
 ```
+
+`mktemp -d` makes a directory only you can write to. Do not save the script
+directly in `/tmp`, where any user of the machine can add files. `$installer`
+is known only in this shell: in a new one, run the first two commands again, or
+use `sudo easy-ha-proxy-assistant` on an installed server.
 
 Without arguments, the assistant:
 
@@ -47,8 +53,8 @@ On a clean machine the menu offers:
 Explicit actions:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh install
-bash /tmp/easy-ha-proxy-install.sh install-test
+bash "$installer" install
+bash "$installer" install-test
 ```
 
 Test mode uses `.test` domains, the built-in internal CA, and a hosts-file
@@ -81,7 +87,7 @@ registry.
 Open the local management menu:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh local
+bash "$installer" local
 ```
 
 After the first installation, the permanent command is also available:
@@ -115,24 +121,24 @@ Actions can also be run without the menu:
 
 | Command | Purpose | Changes the system |
 | --- | --- | --- |
-| `bash /tmp/easy-ha-proxy-install.sh inspect` | Detects installation type, production/test mode, paths, source version, and short SHA-256 versions of helper daemons. | No |
-| `bash /tmp/easy-ha-proxy-install.sh status` | Checks systemd services/timers, oneshot results, managed scripts/hooks/Lua hashes, APT/Snap versions, and containers; shows logs for failures. | No |
-| `bash /tmp/easy-ha-proxy-install.sh check-config` | Checks YAML files, `secrets.yml` permissions, HAProxy, and Docker Compose configuration. | No |
-| `bash /tmp/easy-ha-proxy-install.sh plan` | Runs Ansible check mode and previews an update without applying it. | No |
-| `bash /tmp/easy-ha-proxy-install.sh check-updates` | Compares source, helper daemons, the UI template, container digests, and cached APT updates. | No; uses the network |
-| `bash /tmp/easy-ha-proxy-install.sh smart-update` | Performs the full update check and offers only components with detected updates. | Yes, after selection and confirmation |
+| `bash "$installer" inspect` | Detects installation type, production/test mode, paths, source version, and short SHA-256 versions of helper daemons. | No |
+| `bash "$installer" status` | Checks systemd services/timers, oneshot results, managed scripts/hooks/Lua hashes, APT/Snap versions, and containers; shows logs for failures. | No |
+| `bash "$installer" check-config` | Checks YAML files, `secrets.yml` permissions, HAProxy, and Docker Compose configuration. | No |
+| `bash "$installer" plan` | Runs Ansible check mode and previews an update without applying it. | No |
+| `bash "$installer" check-updates` | Compares source, helper daemons, the UI template, container digests, and cached APT updates. | No; uses the network |
+| `bash "$installer" smart-update` | Performs the full update check and offers only components with detected updates. | Yes, after selection and confirmation |
 | `sudo easy-ha-proxy language --language ru --apply` | Saves and applies the assistant, default UI, and Authelia notification language. | Yes |
-| `bash /tmp/easy-ha-proxy-install.sh update` | Fetches current source, updates dependencies, and applies the complete managed stack. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh apply-current` | Applies already installed or synchronized source without fetching GitHub. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh update-ui` | Applies the UI and compatible HAProxy/Authelia helper components without updating source. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh reboot` | Schedules a previously deferred required reboot on the current server and lets the current session exit cleanly. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh backup-full` | Creates an encrypted DR backup and separately asks about SSH keys and a consistency pause. | Creates an archive; may briefly pause managed components |
+| `bash "$installer" update` | Fetches current source, updates dependencies, and applies the complete managed stack. | Yes, after confirmation |
+| `bash "$installer" apply-current` | Applies already installed or synchronized source without fetching GitHub. | Yes, after confirmation |
+| `bash "$installer" update-ui` | Applies the UI and compatible HAProxy/Authelia helper components without updating source. | Yes, after confirmation |
+| `bash "$installer" reboot` | Schedules a previously deferred required reboot on the current server and lets the current session exit cleanly. | Yes, after confirmation |
+| `bash "$installer" backup-full` | Creates an encrypted DR backup and separately asks about SSH keys and a consistency pause. | Creates an archive; may briefly pause managed components |
 | `sudo easy-ha-proxy restore-full ARCHIVE --mode auto --apply` | Restores on a server where the CLI is installed. For a clean server, use the controller command documented below. | Yes, after `RESTORE`; creates rollback first |
-| `bash /tmp/easy-ha-proxy-install.sh configure` | Reruns the wizard, backs up the old configuration, and applies the result. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh migrate-domain` | Previews, validates, and then applies a managed root-domain replacement. | Only after confirmation |
+| `bash "$installer" configure` | Reruns the wizard, backs up the old configuration, and applies the result. | Yes, after confirmation |
+| `bash "$installer" migrate-domain` | Previews, validates, and then applies a managed root-domain replacement. | Only after confirmation |
 | `sudo easy-ha-proxy promote-production` | Promotes a test stack in place while preserving sites, TCP proxies, users, secrets, and backends. | Only after `PROMOTE` |
-| `bash /tmp/easy-ha-proxy-install.sh repair` | Reapplies the current production/test installation while preserving configuration. | Yes, after confirmation |
-| `bash /tmp/easy-ha-proxy-install.sh install-reset` | Restarts the production wizard after backing up the current configuration and preserving managed data. | Yes, after confirmation |
+| `bash "$installer" repair` | Reapplies the current production/test installation while preserving configuration. | Yes, after confirmation |
+| `bash "$installer" install-reset` | Restarts the production wizard after backing up the current configuration and preserving managed data. | Yes, after confirmation |
 
 Mutating actions request confirmation. Diagnostic actions do not change
 configuration. `check-updates` contacts GitHub and registries but does not run
@@ -203,18 +209,20 @@ Return the setting to `false` and reapply after diagnostics.
 Launch the assistant over SSH:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote admin@192.0.2.10
+bash "$installer" remote admin@192.0.2.10
 ```
 
 The controller temporarily copies the local installer and helper to the server,
 runs them through `sudo`, and removes the temporary files afterward. When
 started from a checkout, local script versions are used, so unpublished
-diagnostic changes do not have to be pushed first.
+diagnostic changes do not have to be pushed first. Files in a shared directory
+such as `/tmp` are never used. If a file of the checkout belongs to another user
+or every user can change it, the script stops and names the file.
 
 ### SSH password
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin --ask-pass
 ```
 
@@ -224,7 +232,7 @@ accepts it as an argument nor stores it.
 ### Private key
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --host 192.0.2.10 --user admin \
   --port 2222 --identity ~/.ssh/server
 ```
@@ -232,7 +240,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 ### Ansible INI inventory
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./ansible/inventory.ini --limit proxy01
 ```
 
@@ -250,14 +258,14 @@ deliberately ignored; use `--ask-pass`.
 Resolve connection settings without opening SSH:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./ansible/inventory.ini --limit proxy01 --dry-run
 ```
 
 Run one remote action without the menu:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./ansible/inventory.ini --limit proxy01 \
   --action status
 ```
@@ -265,7 +273,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Start a remote test installation immediately:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --test-mode admin@192.0.2.10
 ```
 
@@ -282,7 +290,7 @@ After a remote snapshot is created, the archive is normally:
 One command is sufficient:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./inventory.ini \
   --action snapshot-legacy
 ```
@@ -290,7 +298,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Choose another local root:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./inventory.ini \
   --action snapshot-legacy \
   --snapshot-dir "$HOME/my-protected-backups"
@@ -299,7 +307,7 @@ bash /tmp/easy-ha-proxy-install.sh remote \
 Keep the snapshot only on the server:
 
 ```bash
-bash /tmp/easy-ha-proxy-install.sh remote \
+bash "$installer" remote \
   --inventory ./inventory.ini \
   --action snapshot-legacy \
   --no-fetch-snapshot
