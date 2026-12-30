@@ -1108,6 +1108,21 @@ it before anything is installed. An authority already stored under that name is
 never silently overwritten -- identical content is accepted, different content
 has to be confirmed.
 
+With the domain field empty, the name comes from the certificate. If that would
+replace a certificate that covers names the new one lacks -- `*.example.org` and
+`example.org` share a file, and the wildcard does not cover the bare domain --
+nothing is installed until you enter the domain.
+
+**Certificate backup / restore** on the same page makes a ZIP of the deployed
+certificates, the Let's Encrypt data, the certificate authorities and the list
+of refused client certificates. A restore only adds to that list. The ZIP does
+not contain standby certificates and holds, DNS profiles, delivery targets or
+the choice of authorities trusted for client certificates; use the encrypted
+full backup to carry those over. After a restore the page names the Let's
+Encrypt certificates that will not be able to renew: delete each of them first,
+then issue it again. A long list is cut short on the page and complete in the
+log of the web interface.
+
 ### Client certificates (mTLS)
 
 A site can require a client certificate before anything else runs. This is a

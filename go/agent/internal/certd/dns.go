@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/pyx"
 )
 
@@ -630,6 +631,9 @@ func RenewCertificates(opts Options) int {
 					return err
 				}
 			}
+			// Releases up to 1.3.8 restored a certificate ZIP without the
+			// links Certbot requires. If this cannot, Certbot says so itself.
+			certrestore.RelinkLive(root, []string{name})
 			command := []string{opts.CertbotBin, "renew", "--non-interactive", "--quiet", "--cert-name", name,
 				"--config-dir", root, "--no-random-sleep-on-renew"}
 			res, err := runBounded(command, (certbotTimeoutSeconds+dnsPropagationMax)*time.Second, env)

@@ -241,6 +241,7 @@ func decodeUploadedMaterial(data []byte, password string) ([]*x509.Certificate, 
 }
 
 type importPlan struct {
+	refusal     string
 	summary     map[string]any
 	authorities []*x509.Certificate
 	leaf        *x509.Certificate
@@ -339,6 +340,47 @@ func sortUploadedMaterial(data []byte, password, name, domain string) (*importPl
 	}, nil
 }
 
+const wouldDropNames = "This certificate would replace one that also covers other names. Enter the domain it is for, then try again. Names it does not cover:"
+
+// droppedNames tells which names the certificate deployed for target covers
+// and the new one does not. It is asked when the file name was guessed from
+// the certificate: *.example.org and example.org share one file.
+func (d *Daemon) droppedNames(target string, leaf *x509.Certificate) []string {
+	slug, err := safeSlug(target)
+	if err != nil {
+		return nil
+	}
+	deployed := firstCertificate(filepath.Join(d.Opts.HAProxyCertsDir, slug+".pem"))
+	if deployed == nil {
+		return nil
+	}
+	dropped := []string{}
+	for _, name := range certDNSNames(deployed) {
+		// A common name may be a plain label rather than a host.
+		if _, err := normalizeDNSName(name, true); err == nil && !certMatchesDomain(leaf, name) {
+			dropped = append(dropped, name)
+		}
+	}
+	return dropped
+}
+
+// planImport sorts the uploaded material and refuses it whole, with error
+// set, when the name to install it under is a guess that costs a site its
+// certificate.
+func (d *Daemon) planImport(form *multipartForm, data []byte) (*importPlan, error) {
+	domain := strings.TrimSpace(form.getfirst("domain", ""))
+	plan, err := sortUploadedMaterial(data, form.getfirst("password", ""), strings.TrimSpace(form.getfirst("name", "")), domain)
+	if err != nil || plan.leaf == nil || domain != "" && !strings.HasPrefix(domain, "*.") {
+		return plan, err
+	}
+	if dropped := d.droppedNames(pyx.Str(plan.summary["domain"]), plan.leaf); len(dropped) > 0 {
+		plan.refusal = wouldDropNames + " " + strings.Join(dropped, ", ")
+		plan.summary["actions"] = []string{}
+		plan.summary["problems"] = append([]string{plan.refusal}, plan.summary["problems"].([]string)...)
+	}
+	return plan, nil
+}
+
 func merge(base map[string]any, extra map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range extra {
@@ -369,8 +411,7 @@ func (d *Daemon) handleCertsInspectForm(form *multipartForm) (int, map[string]an
 	if tooBig {
 		return 413, map[string]any{"ok": false, "error": "the upload is too large"}
 	}
-	plan, err := sortUploadedMaterial(data, form.getfirst("password", ""), strings.TrimSpace(form.getfirst("name", "")),
-		strings.TrimSpace(form.getfirst("domain", "")))
+	plan, err := d.planImport(form, data)
 	if err != nil {
 		if isValueErr(err) {
 			return 400, map[string]any{"ok": false, "error": err.Error()}
@@ -389,13 +430,15 @@ func (d *Daemon) handleCertsImportForm(form *multipartForm) (int, map[string]any
 		return 413, map[string]any{"ok": false, "error": "the upload is too large"}
 	}
 	replace := containsStr([]string{"1", "true", "yes", "on"}, strings.ToLower(strings.TrimSpace(form.getfirst("replace", ""))))
-	plan, err := sortUploadedMaterial(data, form.getfirst("password", ""), strings.TrimSpace(form.getfirst("name", "")),
-		strings.TrimSpace(form.getfirst("domain", "")))
+	plan, err := d.planImport(form, data)
 	if err != nil {
 		if isValueErr(err) {
 			return 400, map[string]any{"ok": false, "error": err.Error()}
 		}
 		panic(err)
+	}
+	if plan.refusal != "" {
+		return 400, map[string]any{"ok": false, "error": plan.refusal}
 	}
 	actions := plan.summary["actions"].([]string)
 	if len(actions) == 0 {
@@ -612,6 +655,11 @@ func (d *Daemon) handleCertsUploadForm(form *multipartForm) (int, map[string]any
 	}
 	names := certDNSNames(certs[0])
 	sort.Strings(names)
+	if domain == "" && len(names) > 0 {
+		if dropped := d.droppedNames(names[0], certs[0]); len(dropped) > 0 {
+			return 400, map[string]any{"ok": false, "error": wouldDropNames + " " + strings.Join(dropped, ", ")}
+		}
+	}
 	base := domain
 	if base == "" && len(names) > 0 {
 		base, err = safeSlug(names[0])

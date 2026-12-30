@@ -64,14 +64,14 @@ func ts(s string) string { return strings.TrimSpace(s) }
 func (clients Clients) CertdStandbyList() *pycompat.Map {
 	return clients.certdSimple("/certs/standby", pyyaml.NewMap(), 30*time.Second)
 }
-func (clients Clients) CertdStandbyStore(domain, slot, pem string) *pycompat.Map {
-	return clients.certdSimple("/certs/standby/store", pycompat.NewMap("domain", ts(domain), "slot", ts(slot), "pem", pem), 60*time.Second)
+func (clients Clients) CertdStandbyStore(domain, slot, pem, actor string) *pycompat.Map {
+	return clients.certdSimple("/certs/standby/store", pycompat.NewMap("domain", ts(domain), "slot", ts(slot), "pem", pem, "actor", actor), 60*time.Second)
 }
-func (clients Clients) CertdStandbyAdopt(domain, slot string) *pycompat.Map {
-	return clients.certdSimple("/certs/standby/adopt", pycompat.NewMap("domain", ts(domain), "slot", ts(slot)), 60*time.Second)
+func (clients Clients) CertdStandbyAdopt(domain, slot, actor string) *pycompat.Map {
+	return clients.certdSimple("/certs/standby/adopt", pycompat.NewMap("domain", ts(domain), "slot", ts(slot), "actor", actor), 60*time.Second)
 }
-func (clients Clients) CertdStandbyStoreAll(slot, pem string) *pycompat.Map {
-	return clients.certdSimple("/certs/standby/store-all", pycompat.NewMap("slot", ts(slot), "pem", pem), 120*time.Second)
+func (clients Clients) CertdStandbyStoreAll(slot, pem, actor string) *pycompat.Map {
+	return clients.certdSimple("/certs/standby/store-all", pycompat.NewMap("slot", ts(slot), "pem", pem, "actor", actor), 120*time.Second)
 }
 func (clients Clients) CertdStandbyActivate(domain, slot string) *pycompat.Map {
 	return clients.certdSimple("/certs/standby/activate", pycompat.NewMap("domain", ts(domain), "slot", ts(slot)), 60*time.Second)

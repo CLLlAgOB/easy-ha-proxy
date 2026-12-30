@@ -113,13 +113,13 @@ func (d *Daemon) routes() map[string]handlerFunc {
 			return 200, d.listStandbyCertificates()
 		},
 		"/api/v1/certs/standby/store": d.standbyHandler(func(b map[string]any) (map[string]any, error) {
-			return d.storeStandbyCertificate(b["domain"], b["slot"], pemArg(b["pem"]))
+			return d.storeStandbyCertificate(b["domain"], b["slot"], pemArg(b["pem"]), pyx.StrOr(b["actor"]))
 		}),
 		"/api/v1/certs/standby/adopt": d.standbyHandler(func(b map[string]any) (map[string]any, error) {
-			return d.adoptDeployedAsStandby(b["domain"], b["slot"])
+			return d.adoptDeployedAsStandby(b["domain"], b["slot"], pyx.StrOr(b["actor"]))
 		}),
 		"/api/v1/certs/standby/store-all": d.standbyHandler(func(b map[string]any) (map[string]any, error) {
-			return d.storeStandbyForCoveredNames(b["slot"], pemArg(b["pem"]), nil)
+			return d.storeStandbyForCoveredNames(b["slot"], pemArg(b["pem"]), "", pyx.StrOr(b["actor"]))
 		}),
 		"/api/v1/certs/standby/activate": d.standbyHandler(func(b map[string]any) (map[string]any, error) {
 			return d.activateStandbyCertificate(b["domain"], b["slot"])

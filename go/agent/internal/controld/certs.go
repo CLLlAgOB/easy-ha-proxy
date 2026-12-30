@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/CLLlAgOB/easy-ha-proxy/go/agent/internal/certrestore"
@@ -180,6 +181,7 @@ func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
 	}
 	hapDir, leRoot := d.Opts.CertsHAPDir, d.Opts.CertsLEDir
 	restored := 0
+	lineages := []string{}
 	remaining := d.Opts.MaxArchiveExpandedBytes
 	for _, info := range infos {
 		name := info.Name
@@ -237,12 +239,15 @@ func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
 		}
 		remaining -= readTotal
 		if isLE {
-			if rel[0] == "renewal" && !certrestore.SafeRenewal(payload.Bytes(), leRoot, env("HAPROXY_DNS_CREDENTIALS_DIR", certrestore.DefaultDNSCredentialsDir), strings.TrimSuffix(rel[1], ".conf")) {
-				log.Printf("certs-restore: refused unsafe Certbot renewal config: %s", strings.Join(rel, "/"))
+			if !certrestore.SafeLEFile(rel, payload.Bytes(), leRoot, env("HAPROXY_DNS_CREDENTIALS_DIR", certrestore.DefaultDNSCredentialsDir)) {
+				log.Printf("certs-restore: refused unsafe Certbot renewal settings: %s", strings.Join(rel, "/"))
 				continue
 			}
 			if err := certrestore.WriteLEFile(leRoot, rel, payload.Bytes()); err != nil {
 				return "", err
+			}
+			if rel[0] == "live" && len(rel) == 3 && !slices.Contains(lineages, rel[1]) {
+				lineages = append(lineages, rel[1])
 			}
 			restored++
 			continue
@@ -253,6 +258,9 @@ func (d *Daemon) certsRestoreB64(b64 string) (string, error) {
 		restored++
 	}
 	msg := "restored " + itoa(restored) + " files"
+	if broken := certrestore.RelinkLive(leRoot, lineages); len(broken) > 0 {
+		msg += "; Certbot cannot renew " + strings.Join(broken, ", ") + ": the archive has no matching version"
+	}
 	log.Printf("certs-restore: %s", msg)
 	return msg, nil
 }

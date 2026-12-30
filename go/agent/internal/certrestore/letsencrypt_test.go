@@ -34,6 +34,52 @@ func TestRenewalPolicy(t *testing.T) {
 	}
 }
 
+func TestDNSBindingPolicy(t *testing.T) {
+	rel := []string{DNSBindingsDir, "example.test.json"}
+	if !AllowedLEPath(rel) || AllowedLEPath([]string{DNSBindingsDir, ".hidden.json"}) || AllowedLEPath([]string{DNSBindingsDir, "a", "b.json"}) || AllowedLEPath([]string{DNSBindingsDir, "a.sh"}) {
+		t.Fatal("wrong binding paths accepted")
+	}
+	for data, want := range map[string]bool{
+		`{"profile": "aws-main"}`: true, `{"profile": "../aws"}`: false, `{"profile": "AWS"}`: false, `{"profile": ""}`: false,
+		`{"profile": 1}`: false, `{}`: false, `[]`: false, `{"profile": "aws", "env": "x"}`: false, `{"profile": "aws"} x`: false,
+	} {
+		if got := SafeLEFile(rel, []byte(data), "/etc/letsencrypt", DefaultDNSCredentialsDir); got != want {
+			t.Errorf("%s: %v", data, got)
+		}
+	}
+	if SafeLEFile([]string{"renewal", "example.test.conf"}, []byte("[renewalparams]\nauthenticator = manual\n"), "/etc/letsencrypt", DefaultDNSCredentialsDir) {
+		t.Error("accepted an unsafe renewal")
+	}
+}
+
+func TestRelinkUsesTheNewestMatchingVersion(t *testing.T) {
+	root := t.TempDir()
+	put := func(name, data string) {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range liveKinds {
+		put("live/example.test/"+kind+".pem", kind+" ten")
+		for version, data := range map[string]string{"2": " two", "9": " ten", "10": " ten", "11": " ten"} {
+			put("archive/example.test/"+kind+version+".pem", kind+data)
+		}
+	}
+	put("archive/example.test/privkey11.pem", "another key")
+	if broken := RelinkLive(root, []string{"example.test"}); len(broken) != 0 {
+		t.Fatalf("broken: %v", broken)
+	}
+	for _, kind := range liveKinds {
+		if got, _ := os.Readlink(filepath.Join(root, "live/example.test", kind+".pem")); got != "../../archive/example.test/"+kind+"10.pem" {
+			t.Fatalf("%s -> %q", kind, got)
+		}
+	}
+}
+
 func TestRestorePreservesCertbotLiveLink(t *testing.T) {
 	root := t.TempDir()
 	rel := []string{"live", "example.test", "privkey.pem"}

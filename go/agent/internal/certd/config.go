@@ -115,6 +115,7 @@ const (
 	mtlsTrustFile              = "client-auth.json"
 	mtlsBundleName             = "clients-ca.pem"
 	mtlsRevokedName            = "revoked.list"
+	mtlsArchiveFolder          = "mtls" // of the refused list in a certificate ZIP
 	mtlsEmptyMarker            = "# managed by easy-ha-proxy; edit through the web interface\n"
 	mtlsMaxRevoked             = 2000
 	renewalPauseMarker         = "# easy-ha-proxy: renewal paused from the panel"

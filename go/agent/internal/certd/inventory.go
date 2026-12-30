@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -27,7 +28,10 @@ func (d *Daemon) handleCertsBackup(_ map[string]any) (int, map[string]any) {
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	total, hapFiles, leFiles, caFiles := 0, 0, 0, 0
+	if err := d.addRevokedList(zw); err != nil {
+		panic(err)
+	}
+	total, hapFiles, leFiles, caFiles := 1, 0, 0, 0
 	add := func(base string, counter *int, strict bool) error {
 		if !isDir(base) {
 			return nil
@@ -107,6 +111,33 @@ func (d *Daemon) handleCertsBackup(_ map[string]any) (int, map[string]any) {
 	return 200, map[string]any{"ok": true, "archive_b64": base64.StdEncoding.EncodeToString(raw), "haproxy_certs_dir": hapDir,
 		"letsencrypt_root_dir": leRoot, "certificate_authorities_dir": caRoot, "message": msg}
 }
+
+// addRevokedList always writes the entry, also when nothing is refused: a ZIP
+// without it was made by a release that left the list out.
+func (d *Daemon) addRevokedList(zw *zip.Writer) error {
+	list, err := os.ReadFile(filepath.Join(d.Opts.MTLSDir, mtlsRevokedName))
+	if os.IsNotExist(err) {
+		list, err = []byte(mtlsEmptyMarker), nil
+	}
+	if err != nil {
+		return err
+	}
+	w, err := zw.Create(mtlsArchiveFolder + "/" + mtlsRevokedName)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(list)
+	return err
+}
+
+// What a certificate restore tells the operator; the panel translates it.
+const (
+	restoreNotInZIP       = "The ZIP does not contain standby certificates, holds, DNS profiles, delivery targets or the list of authorities trusted for client certificates. On a new gateway, set them up again."
+	restoreNoRevokedList  = "This ZIP has no list of refused client certificates, because an older version made it. Check the list on this page before you trust an authority for client certificates."
+	restoreRevokedFailed  = "The list of refused client certificates could not be restored. Check it on this page before you trust an authority for client certificates."
+	restoreCannotRenew    = "These Let's Encrypt certificates were restored, but cannot renew, because the ZIP has no matching archived copy. Delete each Let's Encrypt certificate first, then issue it again:"
+	restoreRefusedRenewal = "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:"
+)
 
 // sortPathsLikePython sorts by path components, as sorted() of Paths does.
 func sortPathsLikePython(paths []string) {
@@ -213,6 +244,8 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	}
 	hapTop, leTop, caTop := filepath.Base(hapDir), filepath.Base(leRoot), filepath.Base(caRoot)
 	written, skipped := 0, 0
+	lineages, refused := []string{}, []string{}
+	caRestored, revokedSeen, revokedRestored := false, false, false
 	budget := d.Opts.MaxArchiveExpanded
 	// Keep CA mutations and site pauses out of the restore's file updates.
 	d.caMu.Lock()
@@ -255,6 +288,12 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 				continue
 			}
 			base = caRoot
+		case mtlsArchiveFolder:
+			if len(rel) != 1 || rel[0] != mtlsRevokedName {
+				skipped++
+				continue
+			}
+			revokedSeen = true
 		default:
 			skipped++
 			continue
@@ -268,8 +307,11 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 			continue
 		}
 		budget -= int64(len(data))
-		if top == leTop && rel[0] == "renewal" && !certrestore.SafeRenewal(data, leRoot, d.Opts.DNSCredentialsDir, strings.TrimSuffix(rel[1], ".conf")) {
-			log.Printf("Refused unsafe Certbot renewal config: %s", strings.Join(rel, "/"))
+		if top == leTop && !certrestore.SafeLEFile(rel, data, leRoot, d.Opts.DNSCredentialsDir) {
+			log.Printf("Refused unsafe Certbot renewal settings: %s", strings.Join(rel, "/"))
+			if name := strings.TrimSuffix(rel[1], filepath.Ext(rel[1])); !containsStr(refused, name) {
+				refused = append(refused, name)
+			}
 			skipped++
 			continue
 		}
@@ -279,6 +321,8 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 				return certrestore.WriteLEFile(base, rel, data)
 			case caTop:
 				return certrestore.WriteCAFile(base, rel, data)
+			case mtlsArchiveFolder:
+				return d.mergeRevokedFingerprints(data)
 			}
 			mode := uint32(0o755)
 			if top == disabledCertificateFolder {
@@ -287,14 +331,36 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 			return certrestore.WriteHAProxyPEM(base, rel[0], data, mode)
 		}()
 		if writeErr != nil {
+			log.Printf("Could not restore %s: %v", f.Name, writeErr)
 			skipped++
 			continue
 		}
 		written++
+		switch {
+		case top == leTop && rel[0] == "live" && len(rel) == 3 && !containsStr(lineages, rel[1]):
+			lineages = append(lineages, rel[1])
+		case top == caTop:
+			caRestored = true
+		case top == mtlsArchiveFolder:
+			revokedRestored = true
+		}
+	}
+	warnings := []string{}
+	if broken := certrestore.RelinkLive(leRoot, lineages); len(broken) > 0 {
+		warnings = append(warnings, restoreCannotRenew+" "+strings.Join(broken, ", "))
+	}
+	if len(refused) > 0 {
+		warnings = append(warnings, restoreRefusedRenewal+" "+strings.Join(refused, ", "))
+	}
+	revokedFailed := revokedSeen && !revokedRestored
+	if revokedFailed {
+		warnings = append(warnings, restoreRevokedFailed)
+	} else if caRestored && !revokedSeen {
+		warnings = append(warnings, restoreNoRevokedList)
 	}
 	// A backup older than a site's pause brings back an active copy of the
 	// paused certificate: settle it before HAProxy reloads.
-	certWarnings := d.settleRestoredDuplicates()
+	warnings = append(warnings, d.settleRestoredDuplicates()...)
 	// The rebuild below would put a restored lineage over a restored upload.
 	d.markOwnCertificates()
 	unlockFiles()
@@ -323,10 +389,11 @@ func (d *Daemon) handleCertsRestore(body map[string]any) (int, map[string]any) {
 	default:
 		msg += fmt.Sprintf(" PEM rebuild exited with code %d; see pem_stdout and pem_stderr for details.", *pemRC)
 	}
-	if len(certWarnings) > 0 {
-		msg += " " + strings.Join(certWarnings, " ")
+	for _, warning := range warnings {
+		msg += " " + warning
 	}
-	return 200, map[string]any{"ok": rcOK(pemRC), "message": msg, "haproxy_certs_dir": hapDir, "letsencrypt_root_dir": leRoot,
+	msg += " " + restoreNotInZIP
+	return 200, map[string]any{"ok": rcOK(pemRC) && !revokedFailed, "message": msg, "warnings": warnings, "not_in_zip": restoreNotInZIP, "haproxy_certs_dir": hapDir, "letsencrypt_root_dir": leRoot,
 		"certificate_authorities_dir": caRoot, "written_files": written, "skipped_entries": skipped, "pem_rc": rcValue(pemRC),
 		"pem_stdout": pemStdout, "pem_stderr": pemStderr}
 }
@@ -372,6 +439,8 @@ func (d *Daemon) handleCertsList() (int, map[string]any) {
 }
 
 func (d *Daemon) handleDeleteHAProxy(body map[string]any) (int, map[string]any) {
+	d.standbyMu.Lock()
+	defer d.standbyMu.Unlock()
 	d.certFilesMu.Lock()
 	defer d.certFilesMu.Unlock()
 	pathStr := strings.TrimSpace(pyx.StrOr(body["path"]))
@@ -390,12 +459,32 @@ func (d *Daemon) handleDeleteHAProxy(body map[string]any) (int, map[string]any) 
 	if target == base || !isFile(target) {
 		return 200, map[string]any{"ok": false, "error": "refusing to delete non-file path: " + target}
 	}
+	// Without its file a held name could take no other certificate: uploads
+	// and renewals respect the hold. The hold goes with the file when there is
+	// no Let's Encrypt certificate to hand the name back to.
+	held := ""
+	if filepath.Dir(target) == base {
+		held = d.readPin(stem(target))
+	}
+	if held != "" && d.hasValidLineage(stem(target)) {
+		return 200, map[string]any{"ok": false, "error": "This name is held on a standby certificate. Hand it back to Let's Encrypt in the Standby certificates section first, then delete the certificate."}
+	}
 	kept, err := d.trashPut("haproxy_cert", filepath.Base(target), []string{target}, pyx.StrOr(body["actor"]), d.certDetails(target), nil)
 	if err != nil {
 		return 200, map[string]any{"ok": false, "error": "cannot keep a copy in the trash, nothing deleted: " + pyOSErr(err)}
 	}
 	before := trashListing([]string{target})
-	if err := os.Remove(target); err != nil {
+	if held != "" {
+		err = d.clearPin(stem(target))
+	}
+	if err == nil {
+		if err = os.Remove(target); err != nil && held != "" {
+			if werr := d.writePin(stem(target), held); werr != nil {
+				log.Printf("Could not put back the hold of %s: %v", stem(target), werr)
+			}
+		}
+	}
+	if err != nil {
 		d.trashSettle(kept, before, []string{target})
 		return 200, map[string]any{"ok": false, "error": fmt.Sprintf("failed to delete %s: %s", target, pyOSErr(err))}
 	}
@@ -429,11 +518,21 @@ func (d *Daemon) handleDeleteLE(body map[string]any) (int, map[string]any) {
 			return 200, map[string]any{"ok": false, "error": "cannot keep a copy in the trash, nothing deleted: " + pyOSErr(err)}
 		}
 	}
-	log.Printf("Running certbot delete: %s", strings.Join(cmd, " "))
 	before := trashListing(pieces)
-	res, err := runBounded(cmd, certbotQuickTimeoutSeconds*time.Second, nil)
-	if err != nil {
-		panic(err)
+	var res procResult
+	if kept != "" && !lexists(pieces[2]) {
+		// Certbot can neither delete nor issue again a lineage that has no
+		// renewal file.
+		log.Printf("Deleting %s without certbot: it has no renewal file", lineage)
+		cmd = nil
+		if err := errors.Join(removePath(pieces[0]), removePath(pieces[1])); err != nil {
+			res.rc, res.stderr = 1, []byte(err.Error())
+		}
+	} else {
+		log.Printf("Running certbot delete: %s", strings.Join(cmd, " "))
+		if res, err = runBounded(cmd, certbotQuickTimeoutSeconds*time.Second, nil); err != nil {
+			panic(err)
+		}
 	}
 	ok := res.rc == 0
 	resp := map[string]any{}
@@ -443,8 +542,8 @@ func (d *Daemon) handleDeleteLE(body map[string]any) (int, map[string]any) {
 	} else {
 		kept = d.trashSettle(kept, before, pieces)
 		if kept != "" {
-			resp["error"] = "certbot stopped part-way through the deletion; the copy taken before it started is in the trash, " +
-				"and restoring it puts the whole lineage back over what certbot left"
+			resp["error"] = "the deletion stopped part-way; the copy taken before it started is in the trash, " +
+				"and restoring it puts the whole lineage back over what is left"
 		}
 	}
 	resp["trash_id"] = strOrNil(kept)

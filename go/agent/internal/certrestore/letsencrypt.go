@@ -3,13 +3,16 @@
 package certrestore
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +24,9 @@ import (
 )
 
 const DefaultDNSCredentialsDir = "/etc/easy-ha-proxy/dns-providers"
+
+// DNSBindingsDir holds which DNS profile renews each Route53 lineage.
+const DNSBindingsDir = "easy-ha-proxy-dns"
 
 var (
 	profileFile = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}\.ini$`)
@@ -35,10 +41,34 @@ func AllowedLEPath(parts []string) bool {
 	switch parts[0] {
 	case "renewal":
 		return len(parts) == 2 && strings.HasSuffix(parts[1], ".conf") && !strings.HasPrefix(parts[1], ".")
+	case DNSBindingsDir:
+		return len(parts) == 2 && strings.HasSuffix(parts[1], ".json") && !strings.HasPrefix(parts[1], ".")
 	case "accounts", "archive", "live", "keys", "csr":
 		return true
 	}
 	return false
+}
+
+// SafeLEFile checks the content of the files at an allowed path that decide
+// what a renewal does. The others are keys, certificates and accounts.
+func SafeLEFile(rel []string, data []byte, root, dnsDir string) bool {
+	switch rel[0] {
+	case "renewal":
+		return SafeRenewal(data, root, dnsDir, strings.TrimSuffix(rel[1], ".conf"))
+	case DNSBindingsDir:
+		return safeDNSBinding(data)
+	}
+	return true
+}
+
+// safeDNSBinding accepts a profile name and nothing else.
+func safeDNSBinding(data []byte) bool {
+	var binding map[string]any
+	if json.Unmarshal(data, &binding) != nil || len(binding) != 1 {
+		return false
+	}
+	profile, ok := binding["profile"].(string)
+	return ok && profileFile.MatchString(profile+".ini")
 }
 
 // SafeRenewal accepts standalone renewal and the DNS plugins configured by
@@ -233,6 +263,103 @@ func WriteLEFile(rootDir string, rel []string, data []byte) error {
 		}
 	}
 	return writeFile(root, name, data, 0o600)
+}
+
+var liveKinds = []string{"cert", "chain", "fullchain", "privkey"}
+
+// RelinkLive turns live/<lineage>/*.pem that are regular files back into the
+// links into archive/ that Certbot requires: a ZIP holds only their content.
+// It returns the lineages that have no archived version with that content,
+// which Certbot will not renew.
+func RelinkLive(rootDir string, lineages []string) (broken []string) {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return lineages
+	}
+	defer root.Close()
+	for _, lineage := range lineages {
+		if err := relinkLineage(root, lineage); err != nil {
+			broken = append(broken, lineage)
+		}
+	}
+	return broken
+}
+
+func relinkLineage(root *os.Root, lineage string) error {
+	live, archive := filepath.Join("live", lineage), filepath.Join("archive", lineage)
+	regular := false
+	for _, kind := range liveKinds {
+		fi, err := root.Lstat(filepath.Join(live, kind+".pem"))
+		if err == nil && fi.Mode().IsRegular() {
+			regular = true
+		}
+	}
+	if !regular {
+		return nil
+	}
+	served := map[string][]byte{}
+	for _, kind := range liveKinds {
+		data, err := root.ReadFile(filepath.Join(live, kind+".pem"))
+		if err != nil {
+			return err
+		}
+		served[kind] = data
+	}
+	version, err := archivedVersion(root, archive, served)
+	if err != nil {
+		return err
+	}
+	for _, kind := range liveKinds {
+		temp := filepath.Join(live, ".cert-restore-"+rand.Text())
+		if err := root.Symlink(filepath.Join("../..", archive, kind+version+".pem"), temp); err != nil {
+			return err
+		}
+		if err := root.Rename(temp, filepath.Join(live, kind+".pem")); err != nil {
+			_ = root.Remove(temp)
+			return err
+		}
+	}
+	return nil
+}
+
+// archivedVersion finds the newest number under which all four files hold
+// what is served now.
+func archivedVersion(root *os.Root, archive string, served map[string][]byte) (string, error) {
+	dir, err := root.Open(archive)
+	if err != nil {
+		return "", err
+	}
+	names, err := dir.Readdirnames(-1)
+	_ = dir.Close()
+	if err != nil {
+		return "", err
+	}
+	versions := []int{}
+	for _, name := range names {
+		number, ok := strings.CutPrefix(name, "cert")
+		if !ok || !archivePEM.MatchString(name) {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimSuffix(number, ".pem")); err == nil {
+			versions = append(versions, n)
+		}
+	}
+	slices.Sort(versions)
+	for _, n := range slices.Backward(versions) {
+		version := strconv.Itoa(n)
+		if !slices.ContainsFunc(liveKinds, func(kind string) bool {
+			name := filepath.Join(archive, kind+version+".pem")
+			fi, err := root.Lstat(name)
+			if err != nil || !fi.Mode().IsRegular() {
+				return true
+			}
+			data, err := root.ReadFile(name)
+			return err != nil || !bytes.Equal(data, served[kind])
+		}) {
+			return version, nil
+		}
+	}
+	return "", fmt.Errorf("no archived version of %s matches the live files", filepath.Base(archive))
 }
 
 func AllowedCAPath(rel []string) bool {

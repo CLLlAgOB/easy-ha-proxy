@@ -104,7 +104,7 @@ document.addEventListener("DOMContentLoaded", function () {
         );
       }
       (payload.problems || []).forEach(function (text) {
-        materialReport.appendChild(line("! " + text, "error"));
+        materialReport.appendChild(line("! " + window.t(text), "error"));
       });
       (payload.actions || []).forEach(function (text) {
         materialReport.appendChild(line("Will " + text, "success"));
@@ -194,7 +194,7 @@ document.addEventListener("DOMContentLoaded", function () {
             }, 1200);
             return;
           }
-          materialReport.appendChild(line(payload.error || "It was not installed", "error"));
+          materialReport.appendChild(line(window.t(payload.error || "It was not installed"), "error"));
           if (payload.needs_replace) {
             importBtn.dataset.replace = "yes";
             importBtn.textContent = "Replace and install";

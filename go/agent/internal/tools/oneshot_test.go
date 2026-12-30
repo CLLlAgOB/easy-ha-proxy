@@ -125,6 +125,53 @@ func TestCertDeliverWildcardCoverageAndArtefacts(t *testing.T) {
 	}
 }
 
+// The hook and "Send now" have to agree on which certificate a target gets.
+func TestCertDeliverFindsTheTargetsOfARenewedLineage(t *testing.T) {
+	live := t.TempDir()
+	issue := func(lineage string, names ...string) string {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: names, NotAfter: time.Now().Add(24 * time.Hour)}
+		der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		dir := filepath.Join(live, lineage)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(dir, "fullchain.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
+		return dir
+	}
+	const shop = "shop.example.org"
+	ecdsaLineage, rsaLineage := issue(shop+"-ecdsa", shop), issue(shop+"-rsa", shop)
+	wildcard := issue("app.example.org", "app.example.org", "*.example.org")
+	for _, c := range []struct {
+		wants, lineage, domains string
+		sent                    bool
+	}{
+		{shop + "-ecdsa", ecdsaLineage, shop, true},
+		{shop + "-ecdsa", rsaLineage, shop, false},
+		{shop, rsaLineage, shop, true},
+		{"mail.example.org", wildcard, "app.example.org *.example.org", true},
+		{"mail.example.net", wildcard, "app.example.org *.example.org", false},
+		{"a.mail.example.org", wildcard, "app.example.org *.example.org", false},
+		// The name has a certificate of its own.
+		{shop, wildcard, "app.example.org *.example.org", false},
+		{shop + "-ecdsa", wildcard, "app.example.org *.example.org", false},
+	} {
+		opts := CertDeliverOptionsFromEnv()
+		opts.DestinationsDir = t.TempDir()
+		_ = os.WriteFile(filepath.Join(opts.DestinationsDir, "mail.json"), []byte(`{"domains":["`+c.wants+`"]}`), 0o600)
+		var out, log strings.Builder
+		rc := RunCertDeliver([]string{"--lineage", c.lineage, "--domains", c.domains}, opts, &out, &log)
+		// Without a host the attempt stops before anything is sent.
+		if tried := strings.Contains(log.String(), "delivery to mail failed: host is not set"); tried != c.sent || (rc == 0) == c.sent {
+			t.Errorf("%s from %s: rc=%d %s", c.wants, filepath.Base(c.lineage), rc, log.String())
+		}
+		missing, err := opts.uncoveredNames(map[string]any{"domains": []any{c.wants}}, c.lineage)
+		if err != nil || c.sent && len(missing) != 0 {
+			t.Errorf("%s from %s: not covered %v, %v", c.wants, filepath.Base(c.lineage), missing, err)
+		}
+	}
+}
+
 // buildMinimalIPv4MMDB builds a valid synthetic MaxMind DB (IPv4, 24-bit records, 1 node):
 // bit 0 (0.0.0.0/1) -> {"country":{"iso_code":"DE"}}, bit 1 (128.0.0.0/1) -> empty.
 func buildMinimalIPv4MMDB() []byte {

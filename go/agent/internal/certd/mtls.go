@@ -333,6 +333,47 @@ func (d *Daemon) loadRevokedFingerprints() ([]string, error) {
 	return values, nil
 }
 
+// mergeRevokedFingerprints adds the refused certificates of a backup to the
+// ones refused here. A restore never takes any off the list.
+func (d *Daemon) mergeRevokedFingerprints(archived []byte) error {
+	known, err := d.loadRevokedFingerprints()
+	if err != nil {
+		return err
+	}
+	var added strings.Builder
+	for _, line := range splitPyLines(strings.ToValidUTF8(string(archived), "�")) {
+		value := strings.ToLower(strings.TrimSpace(line))
+		if sha256HexRe.MatchString(value) && !containsStr(known, value) {
+			known = append(known, value)
+			added.WriteString(value + "\n")
+		}
+	}
+	if added.Len() == 0 {
+		return nil
+	}
+	dir, err := d.mtlsDir(true)
+	if err != nil {
+		return err
+	}
+	lock, err := LockClientAuthStores(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	path := filepath.Join(dir, mtlsRevokedName)
+	list, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		list, err = []byte(mtlsEmptyMarker), nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(list) > 0 && list[len(list)-1] != '\n' {
+		list = append(list, '\n')
+	}
+	return writePublicFile(path, append(list, added.String()...))
+}
+
 func (d *Daemon) handleCAClientAuth(body map[string]any) (int, map[string]any) {
 	raw, ok := body["ids"].([]any)
 	if !ok || len(raw) > 64 {

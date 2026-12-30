@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const maxCertUploadBytes = 4 * 1024 * 1024
@@ -50,6 +52,89 @@ func clientTrustSites(res *pycompat.Map) string {
 		parts[i] = pycompat.Repr(pyStr(s))
 	}
 	return " Sites that ask for its client certificates: " + strings.Join(parts, ", ") + "."
+}
+
+// standbyStoredMessage also tells what storing over an occupied slot did: the
+// earlier certificate went to the trash, and a name held on that slot still
+// serves the earlier one.
+func standbyStoredMessage(t func(string) string, res *pycompat.Map, covered []string) string {
+	text := strings.ReplaceAll(t("Standby certificate kept for: {names}."), "{names}", strings.Join(covered, ", "))
+	var waiting []string
+	if names, ok := pycompat.AsList(res.Value("not_in_service")); ok {
+		for _, name := range names {
+			waiting = append(waiting, pyStr(name))
+		}
+	} else if truthy(res.Value("not_in_service")) {
+		waiting = covered
+	}
+	if truthy(res.Value("replaced")) {
+		text += " " + t("The certificate kept there before was moved to the trash.")
+	}
+	if len(waiting) > 0 {
+		text += " " + strings.ReplaceAll(t("Still on the previous certificate: {names}. Press 'Put into service' to switch to the new one."), "{names}", strings.Join(waiting, ", "))
+	}
+	return text
+}
+
+// The messages travel in the session cookie, which holds 4 KiB.
+const maxRestoreWarnings, maxRestoreMessage = 5, 240
+
+// fitWarning shortens a warning to what a message holds. A list of names ends
+// at a name, with the number of those left out.
+func fitWarning(t func(string) string, text string) (string, bool) {
+	if utf8.RuneCountInString(text) <= maxRestoreMessage {
+		return text, false
+	}
+	if at := strings.LastIndex(text, ": "); at >= 0 {
+		names := strings.Split(text[at+2:], ", ")
+		for shown := len(names) - 1; shown > 0; shown-- {
+			short := text[:at+2] + strings.Join(names[:shown], ", ") + " " +
+				strings.ReplaceAll(t("… and {count} more"), "{count}", strconv.Itoa(len(names)-shown))
+			if utf8.RuneCountInString(short) <= maxRestoreMessage {
+				return short, true
+			}
+		}
+	}
+	return pycompat.TruncateRunes(text, maxRestoreMessage-1) + "…", true
+}
+
+// flashCertRestore shows what the restore did: a lineage that cannot renew or
+// a refused list that is missing must not wait for the expiry alert.
+func (c *Ctx) flashCertRestore(res *pycompat.Map) {
+	flash := func(text, category string) { c.Flash(pycompat.TruncateRunes(text, maxRestoreMessage), category) }
+	written, finished := res.Get("written_files")
+	switch {
+	case truthy(res.Value("ok")):
+		flash(strings.NewReplacer("{written}", pyStr(written), "{skipped}", pyStr(res.Value("skipped_entries"))).Replace(
+			c.T("Certificate backup restored. Files written: {written}. Entries skipped: {skipped}.")), "success")
+	case !finished:
+		flash(c.T("The certificate backup was not restored."), "danger")
+		flash(firstText(res, "error", "message"), "danger")
+	default:
+		flash(c.T("The certificate backup was restored with errors."), "danger")
+	}
+	if truthy(res.Value("pem_rc")) {
+		stderr := []rune(strings.TrimSpace(pycompat.StrOrEmpty(res.Value("pem_stderr"))))
+		log.Printf("haproxy_certs_restore: rebuild failed: %s", string(stderr))
+		flash(c.T("The certificates were restored, but HAProxy did not load them:"), "danger")
+		flash(string(stderr[max(0, len(stderr)-maxRestoreMessage):]), "danger")
+	}
+	warnings, _ := pycompat.AsList(pycompat.OrValue(res.Value("warnings"), []any{}))
+	shortened := len(warnings) > maxRestoreWarnings
+	for i, warning := range warnings {
+		log.Printf("haproxy_certs_restore: %s", pyStr(warning))
+		if i < maxRestoreWarnings {
+			text, cut := fitWarning(c.T, pyStr(warning))
+			shortened = shortened || cut
+			flash(text, "warning")
+		}
+	}
+	if shortened {
+		flash(c.T("The complete warnings are in the log of the web interface."), "warning")
+	}
+	if note := pycompat.StrOrEmpty(res.Value("not_in_zip")); note != "" {
+		flash(c.T(note), "success")
+	}
 }
 
 func splitNonEmpty(re *regexp.Regexp, text string) []string {
@@ -168,19 +253,19 @@ func (a *App) registerCertRoutes() {
 					var res *pycompat.Map
 					var covered []string
 					if domain == "*" {
-						res = a.Deps.clients.CertdStandbyStoreAll(slot, blob)
+						res = a.Deps.clients.CertdStandbyStoreAll(slot, blob, actor)
 						doms, _ := pycompat.AsList(pycompat.OrValue(res.Value("domains"), []any{}))
 						for _, d := range doms {
 							covered = append(covered, pyStr(d))
 						}
 						target = "*/" + slot
 					} else {
-						res = a.Deps.clients.CertdStandbyStore(domain, slot, blob)
+						res = a.Deps.clients.CertdStandbyStore(domain, slot, blob, actor)
 						if truthy(res.Value("ok")) {
 							covered = []string{domain}
 						}
 					}
-					okOr(res, "Standby certificate kept for "+strings.Join(covered, ", "), "error", "Failed to keep the standby certificate")
+					okOr(res, standbyStoredMessage(c.T, res, covered), "error", "Failed to keep the standby certificate")
 				}
 			case "activate_standby":
 				domain, slot := c.FormStrip("standby_domain"), c.FormStrip("standby_slot")
@@ -198,7 +283,11 @@ func (a *App) registerCertRoutes() {
 					slot = "imported"
 				}
 				target = domain + "/" + slot
-				res := a.Deps.clients.CertdStandbyAdopt(domain, slot)
+				res := a.Deps.clients.CertdStandbyAdopt(domain, slot, actor)
+				if kept := pyStr(pycompat.OrValue(res.Value("slot"), slot)); kept != slot {
+					slot = kept
+					target = domain + "/" + slot
+				}
 				doms, _ := pycompat.AsList(pycompat.OrValue(res.Value("domains"), []any{}))
 				var ds []string
 				for _, d := range doms {
@@ -390,6 +479,7 @@ func (a *App) registerCertRoutes() {
 			log.Printf("haproxy_certs_restore: restore failed: %s", pycompat.TruncateRunes(strings.TrimSpace(firstText(res, "message", "error")), 300))
 		}
 		c.RecordRequest("certificate.restore", AuditEntry{ObjectType: "certificate", ObjectID: "all", Result: recordResult(okRes), Summary: fmt.Sprintf("bytes: %d", len(raw)), Detail: detail})
+		c.flashCertRestore(res)
 		return c.Redirect(c.URLFor("routes.haproxy_certs_page"), 302)
 	})
 }

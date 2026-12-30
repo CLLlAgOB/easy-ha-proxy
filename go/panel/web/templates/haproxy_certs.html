@@ -5,6 +5,12 @@
 
 {% block content %}
 
+{% for category, flashed_message in get_flashed_messages(with_categories=true) %}
+<div class="{% if category == 'danger' %}border-error{% elif category == 'warning' %}border-warning{% else %}border-success{% endif %} card">
+  <p class="u-m-0">{{ flashed_message }}</p>
+</div>
+{% endfor %}
+
 {% if error %}
 <div class="border-error card" >
   <div class="card-header">
@@ -471,8 +477,11 @@
           <td>
             {% if entry.pinned or entry.own_certificate %}
               <span class="badge warn">Held</span>
-            {% else %}
+            {% elif not entry.not_deployed %}
               In service
+            {% endif %}
+            {% if entry.not_deployed %}
+              <span class="mon-sub">No certificate is deployed</span>
             {% endif %}
           </td>
           <td  class="text-right">
@@ -512,12 +521,12 @@
           </td>
           <td data-i18n-skip translate="no">{{ spare.not_after or "—" }}</td>
           <td>
-            {% if entry.pinned == spare.slot %}
+            {% if spare.in_service %}
               <span class="badge warn">In service</span>
             {% elif spare.usable %}Standby{% else %}Unusable{% endif %}
           </td>
           <td  class="text-right nowrap">
-            {% if spare.usable and entry.pinned != spare.slot %}
+            {% if spare.usable and not spare.in_service %}
             <form method="post"
                   data-confirm="{{ entry.domain }} → {{ spare.slot }}?" class="inline">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -713,6 +722,12 @@
       <code>{{ haproxy_certs_dir|default('/etc/haproxy/certs') }}</code>
       and
       <code>{{ letsencrypt_root_dir|default('/etc/letsencrypt') }}</code>, including certificate authority data.
+      <span>The list of refused client certificates is included too. A restore adds it to the list on this gateway and never removes any entries.</span>
+    </p>
+    <p class="table-meta">
+      The ZIP does not contain standby certificates, holds, DNS profiles,
+      delivery targets or the list of authorities trusted for client
+      certificates. On a new gateway, set them up again.
     </p>
     <p class="text-danger table-meta" >
       This ZIP contains private server keys and the internal CA private key. Store it encrypted and restrict access.

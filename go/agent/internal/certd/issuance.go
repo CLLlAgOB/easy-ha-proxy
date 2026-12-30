@@ -568,7 +568,7 @@ func (d *Daemon) saveCertDelivery(payload map[string]any) (map[string]any, error
 	if len(domains) == 0 {
 		return nil, vErr("choose at least one certificate to deliver")
 	}
-	if len(domains) > 1 && d.resolveLineage(domains[0]) != "" && d.lineageCovering(domains) == "" {
+	if d.resolveLineage(domains[0]) != "" && d.lineageCovering(domains) == "" {
 		return nil, vErrS("no one certificate covers all of " + strings.Join(domains, ", ") +
 			"; a target receives one certificate, so give each certificate a target of its own")
 	}
@@ -777,6 +777,8 @@ func (d *Daemon) resolveLineage(domain string) string {
 	return ""
 }
 
+// lineageCovering finds the one lineage to send for these names. A name may
+// be that of the lineage itself, which with two key types is not a host name.
 func (d *Daemon) lineageCovering(domains []string) string {
 	first := d.resolveLineage(domains[0])
 	candidates := []string{}
@@ -797,7 +799,7 @@ func (d *Daemon) lineageCovering(domains []string) string {
 		}
 		all := true
 		for _, dm := range domains {
-			if !certMatchesDomain(cert, dm) {
+			if !certMatchesDomain(cert, dm) && !(dm == filepath.Base(p) && certMatchesDomain(cert, lineageDomain(dm))) {
 				all = false
 			}
 		}

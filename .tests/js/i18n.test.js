@@ -330,6 +330,31 @@ test("simple mode passthrough and conflict messages translate into Russian", () 
   );
 });
 
+test("what the certificate service says about names translates whole", () => {
+  assert.equal(
+    real("This certificate would replace one that also covers other names. Enter the domain it is for, then try again. Names it does not cover: example.org, *.example.net"),
+    "Этот сертификат заменил бы другой, в котором есть и другие имена. Укажите домен, для которого он нужен, и повторите попытку. Имена, которых в нём нет: example.org, *.example.net"
+  );
+  for (const text of [
+    "These Let's Encrypt certificates were restored, but cannot renew, because the ZIP has no matching archived copy. Delete each Let's Encrypt certificate first, then issue it again:",
+    "The renewal settings of these certificates were not accepted, so they will not renew. Delete each Let's Encrypt certificate first, then issue it again:"
+  ]) {
+    assert.equal(real(`${text} shop.example.org-ecdsa, example.net`), `${RUSSIAN[text]} shop.example.org-ecdsa, example.net`);
+    // The panel shortens a long list and adds the number itself.
+    const more = RUSSIAN["… and {count} more"].replace("{count}", "2");
+    assert.equal(real(`${text} shop.example.org ${more}`), `${RUSSIAN[text]} shop.example.org ${more}`);
+  }
+});
+
+test("the certificate service's sentences are in the catalogue", () => {
+  const sources = path.join(__dirname, "../../go/agent/internal/certd");
+  const inventory = fs.readFileSync(path.join(sources, "inventory.go"), "utf8");
+  const sentences = Array.from(inventory.matchAll(/^\trestore\w+\s+= "([^"]+)"/gm), (match) => match[1]);
+  assert.equal(sentences.length, 5);
+  sentences.push(inventory.match(/"(This name is held on a standby certificate[^"]+)"/)[1]);
+  assert.deepEqual(sentences.filter((text) => !RUSSIAN[text]), []);
+});
+
 test("a message the panel has translated already only gets its parameters", () => {
   const message = "The certificate of {domain} does not cover {names}. Upload one that does; until then browsers warn visitors of these addresses.";
   const params = {domain: "shop.example.test", names: "www.shop.example.test"};

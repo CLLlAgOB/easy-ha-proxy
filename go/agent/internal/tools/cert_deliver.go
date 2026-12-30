@@ -30,6 +30,7 @@ var (
 	certTargetUserRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._@\\-]{0,127}$`)
 	certDNSNameRe     = regexp.MustCompile(`DNS:([^\s,]+)`)
 	certControlCharRe = regexp.MustCompile("[\x00-\x1f\x7f]")
+	certLineageSuffix = regexp.MustCompile(`(?:-(?:rsa|ecdsa))?(?:-\d{4})?$`)
 )
 
 var certFormats = []string{"pfx", "pem-pair", "pem-combined"}
@@ -203,6 +204,51 @@ func certWantsDomain(record map[string]any, domains []string) bool {
 	return false
 }
 
+// certWantsLineage reports whether a renewed lineage belongs to the target. A
+// target may name the lineage itself, as the page offers it: a site with two
+// key types has shop.example.org-ecdsa and -rsa, while Certbot reports only
+// shop.example.org. It may also name a host that a wildcard now covers.
+func certWantsLineage(record map[string]any, lineage string, domains []string) bool {
+	if certWantsDomain(record, domains) {
+		return true
+	}
+	held := make([]string, 0, len(domains))
+	for _, d := range domains {
+		held = append(held, strings.ToLower(strings.TrimSpace(d)))
+	}
+	wanted := 0
+	for _, d := range recordStrings(record, "domains") {
+		name := strings.ToLower(strings.TrimSpace(d))
+		if name == "" {
+			continue
+		}
+		wanted++
+		if !lineageHolds(lineage, name, held) || NameCovered(name, held) && hasOwnLineage(lineage, name) {
+			return false
+		}
+	}
+	return wanted > 0
+}
+
+// lineageHolds: the name is covered by the certificate, or is that of the
+// lineage of the certificate that covers it.
+func lineageHolds(lineage, name string, held []string) bool {
+	return NameCovered(name, held) ||
+		name == strings.ToLower(filepath.Base(lineage)) && NameCovered(certLineageSuffix.ReplaceAllString(name, ""), held)
+}
+
+// hasOwnLineage: a certificate issued for the name itself is on disk, so a
+// wildcard that also covers it is not the one to send.
+func hasOwnLineage(lineage, name string) bool {
+	live, renewed := filepath.Split(lineage)
+	for _, own := range []string{name, name + "-ecdsa", name + "-rsa"} {
+		if own != renewed && certIsFile(filepath.Join(live, own, "fullchain.pem")) {
+			return true
+		}
+	}
+	return false
+}
+
 // certificateNames: the DNS names in the lineage's certificate, as openssl reads them.
 func (o CertDeliverOptions) certificateNames(lineage string) ([]string, error) {
 	chain := filepath.Join(lineage, "fullchain.pem")
@@ -261,7 +307,7 @@ func (o CertDeliverOptions) uncoveredNames(record map[string]any, lineage string
 		if strings.TrimSpace(d) == "" {
 			continue
 		}
-		if name := strings.ToLower(strings.TrimSpace(d)); !NameCovered(name, held) {
+		if name := strings.ToLower(strings.TrimSpace(d)); !lineageHolds(lineage, name, held) {
 			missing = append(missing, name)
 		}
 	}
@@ -633,7 +679,7 @@ func (o CertDeliverOptions) deliver(record map[string]any, lineage string) certO
 func (o CertDeliverOptions) deliverAll(lg certLogger, lineage string, domains []string) []certOutcome {
 	var results []certOutcome
 	for _, record := range o.listDestinations(lg) {
-		if !certWantsDomain(record, domains) {
+		if !certWantsLineage(record, lineage, domains) {
 			continue
 		}
 		outcome := o.deliver(record, lineage)

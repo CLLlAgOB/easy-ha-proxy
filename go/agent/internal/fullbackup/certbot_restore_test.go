@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,25 @@ func TestALeftOutRenewalFileStays(t *testing.T) {
 	}
 	if readText(t, kept) != "the server's own" || lexists(filepath.Join(root, "renewal", "gone.example.test.conf")) {
 		t.Fatal("wrong files kept")
+	}
+}
+
+// A gateway with a Route53 certificate could not restore its own backup.
+func TestImportedCertbotDataKeepsRoute53Bindings(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "payload.tar.gz")
+	binding := "etc/letsencrypt/easy-ha-proxy-dns/example.test.json"
+	dir := tarEntry{name: "etc/letsencrypt/easy-ha-proxy-dns", typ: tar.TypeDir}
+	writeTar(t, archive, []tarEntry{dir, file(binding, `{"profile": "aws-main"}`)})
+	for _, selectMembers := range []func(string) ([]string, []string, error){candidatePayloadMembers, configScopeMembers} {
+		members, _, err := selectMembers(archive)
+		if err != nil || !slices.Contains(members, binding) {
+			t.Fatalf("selected %v, error %v", members, err)
+		}
+	}
+	writeTar(t, archive, []tarEntry{file(binding, `{"profile": "../other"}`)})
+	members, leftOut, err := candidatePayloadMembers(archive)
+	if err != nil || len(members) != 0 || !slices.Contains(leftOut, "/"+binding) {
+		t.Fatalf("a binding outside the DNS profiles: selected %v, left out %v, error %v", members, leftOut, err)
 	}
 }
 

@@ -159,18 +159,24 @@ func (d *Daemon) standbyEntries(domain string) []map[string]any {
 	if !isDir(holder) {
 		return []map[string]any{}
 	}
+	pinned := d.readPin(domain)
+	served, _ := os.ReadFile(filepath.Join(d.Opts.HAProxyCertsDir, domain+".pem"))
 	entries := []map[string]any{}
 	for _, path := range globSorted(filepath.Join(holder, "*.pem")) {
 		raw, err := os.ReadFile(path)
+		// A certificate renewed under the held name waits here until it is
+		// put into service: the name alone does not tell.
+		inService := err == nil && pinned == stem(path) && bytes.Equal(raw, served)
 		var described map[string]any
 		if err == nil {
 			described, err = describePEM(raw)
 		}
 		if err != nil {
-			entries = append(entries, map[string]any{"slot": stem(path), "error": pyx.TruncRunes(err.Error(), 200), "usable": false})
+			entries = append(entries, map[string]any{"slot": stem(path), "error": pyx.TruncRunes(err.Error(), 200), "usable": false, "in_service": inService})
 			continue
 		}
 		described["slot"] = stem(path)
+		described["in_service"] = inService
 		entries = append(entries, described)
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -238,7 +244,34 @@ func (d *Daemon) listStandbyCertificates() map[string]any {
 		domains = append(domains, map[string]any{"can_be_put_away": canPutAway, "domain": domain, "active": active,
 			"standbys": standbyAny, "pinned": pinned, "own_certificate": pinned == "" && d.canReturnToLetsEncrypt(domain), "renewal_paused": pinned != "", "has_usable_standby": usable})
 	}
+	for _, name := range d.undeployedStems() {
+		standbyAny, usable := []any{}, false
+		for _, e := range d.standbyEntries(name) {
+			usable = usable || e["usable"] == true
+			standbyAny = append(standbyAny, e)
+		}
+		pinned := d.readPin(name)
+		domains = append(domains, map[string]any{"can_be_put_away": false, "domain": name, "active": map[string]any{}, "not_deployed": true,
+			"standbys": standbyAny, "pinned": pinned, "own_certificate": false, "renewal_paused": pinned != "", "has_usable_standby": usable})
+	}
 	return map[string]any{"ok": true, "domains": domains}
+}
+
+// undeployedStems lists the names that are held or have standbys while no
+// certificate is deployed for them. Hidden, a hold could not be released.
+func (d *Daemon) undeployedStems() []string {
+	out := []string{}
+	for _, holder := range sortedDirEntries(d.Opts.CertsAvailableDir) {
+		name := filepath.Base(holder)
+		if key, err := standbyKey(name); err != nil || key != name || !isDir(holder) ||
+			lexists(filepath.Join(d.Opts.HAProxyCertsDir, name+".pem")) || lexists(filepath.Join(d.disabledCertificateDir(), name+".pem")) {
+			continue
+		}
+		if d.readPin(name) != "" || len(globSorted(filepath.Join(holder, "*.pem"))) > 0 {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func pemArg(v any) []byte {
@@ -253,7 +286,7 @@ func pemArg(v any) []byte {
 	return []byte(fmt.Sprint(v))
 }
 
-func (d *Daemon) storeStandbyCertificate(domain, slot any, pemValue []byte) (map[string]any, error) {
+func (d *Daemon) storeStandbyCertificate(domain, slot any, pemValue []byte, actor string) (map[string]any, error) {
 	checkedDomain, err := standbyKey(domain)
 	if err != nil {
 		return nil, err
@@ -291,12 +324,29 @@ func (d *Daemon) storeStandbyCertificate(domain, slot any, pemValue []byte) (map
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := replaceServerPEMWithoutReload(path, data); err != nil {
+	previous, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	kept, before := "", []string(nil)
+	if err == nil && !bytes.Equal(previous, data) {
+		details := d.certDetails(path)
+		details["slot"] = checkedSlot
+		if kept, err = d.trashPut("standby", fmt.Sprintf("%s (%s)", checkedDomain, checkedSlot), []string{path}, actor, details, nil); err != nil {
+			return nil, err
+		}
+		before = trashListing([]string{path})
+	}
+	if err := replaceServerPEMWithoutReload(path, data); err != nil {
+		d.trashSettle(kept, before, []string{path})
+		return nil, err
+	}
+	d.trashCommit(kept)
 	log.Printf("Stored standby certificate %s for %s", checkedSlot, checkedDomain)
 	described["slot"] = checkedSlot
-	return map[string]any{"ok": true, "domain": checkedDomain, "standby": described}, nil
+	served, _ := os.ReadFile(filepath.Join(d.Opts.HAProxyCertsDir, checkedDomain+".pem"))
+	return map[string]any{"ok": true, "domain": checkedDomain, "standby": described, "replaced": kept != "",
+		"not_in_service": d.readPin(checkedDomain) == checkedSlot && !bytes.Equal(served, data)}, nil
 }
 
 func (d *Daemon) deployedStems() []string {
@@ -318,7 +368,34 @@ func siblingStem(s string) string {
 	return ""
 }
 
-func (d *Daemon) storeStandbyForCoveredNames(slot any, pemValue []byte, exclude []string) (map[string]any, error) {
+// freeStandbySlot adds a number to the slot while another certificate is kept
+// under that name for one of the stems.
+func (d *Daemon) freeStandbySlot(slot string, data []byte, stems []string) (string, error) {
+	taken := func(candidate string) bool {
+		for _, s := range stems {
+			path, err := d.standbyPath(s, candidate)
+			if err != nil || !lexists(path) {
+				continue
+			}
+			if kept, err := os.ReadFile(path); err != nil || !bytes.Equal(kept, data) {
+				return true
+			}
+		}
+		return false
+	}
+	for n, candidate := 2, slot; n <= 100; n++ {
+		if !taken(candidate) {
+			return candidate, nil
+		}
+		candidate = fmt.Sprintf("%s-%d", slot, n)
+	}
+	return "", vErr("too many standbys are kept under the name %s; remove one first", pyRepr(slot))
+}
+
+// storeStandbyForCoveredNames keeps the certificate for every deployed name
+// it covers. adopted is the stem it is taken from, if any: such a certificate
+// gets a slot of its own instead of replacing what is kept there.
+func (d *Daemon) storeStandbyForCoveredNames(slot any, pemValue []byte, adopted, actor string) (map[string]any, error) {
 	checkedSlot, err := standbySlot(slot)
 	if err != nil {
 		return nil, err
@@ -339,7 +416,7 @@ func (d *Daemon) storeStandbyForCoveredNames(slot any, pemValue []byte, exclude 
 	}
 	covered, skipped := []string{}, []string{}
 	for _, s := range d.deployedStems() {
-		if containsStr(exclude, s) {
+		if s == adopted {
 			continue
 		}
 		if certMatchesDomain(certs[0], stemDomain(s)) {
@@ -351,11 +428,20 @@ func (d *Daemon) storeStandbyForCoveredNames(slot any, pemValue []byte, exclude 
 	if len(covered) == 0 {
 		return nil, vErr("this certificate does not cover any name deployed on this gateway")
 	}
-	stored := []any{}
+	if adopted != "" {
+		if checkedSlot, err = d.freeStandbySlot(checkedSlot, data, covered); err != nil {
+			return nil, err
+		}
+	}
+	stored, replaced, waiting := []any{}, false, []string{}
 	for _, s := range covered {
-		res, err := d.storeStandbyCertificate(s, checkedSlot, data)
+		res, err := d.storeStandbyCertificate(s, checkedSlot, data, actor)
 		if err != nil {
 			return nil, err
+		}
+		replaced = replaced || res["replaced"] == true
+		if res["not_in_service"] == true {
+			waiting = append(waiting, s)
 		}
 		entry := map[string]any{"domain": s}
 		for k, v := range pyx.Map(res["standby"]) {
@@ -364,10 +450,11 @@ func (d *Daemon) storeStandbyForCoveredNames(slot any, pemValue []byte, exclude 
 		stored = append(stored, entry)
 	}
 	log.Printf("Stored standby %s for %d name(s): %s", checkedSlot, len(covered), strings.Join(covered, ", "))
-	return map[string]any{"ok": true, "slot": checkedSlot, "domains": covered, "not_covered": skipped, "stored": stored}, nil
+	return map[string]any{"ok": true, "slot": checkedSlot, "domains": covered, "not_covered": skipped, "stored": stored,
+		"replaced": replaced, "not_in_service": waiting}, nil
 }
 
-func (d *Daemon) adoptDeployedAsStandby(domain, slot any) (map[string]any, error) {
+func (d *Daemon) adoptDeployedAsStandby(domain, slot any, actor string) (map[string]any, error) {
 	s, err := standbyKey(domain)
 	if err != nil {
 		return nil, err
@@ -415,10 +502,11 @@ func (d *Daemon) adoptDeployedAsStandby(domain, slot any) (map[string]any, error
 		return nil, vErrS("this certificate is the only one serving " + strings.Join(orphaned, ", ") +
 			"; putting it away would leave " + which + " without one")
 	}
-	stored, err := d.storeStandbyForCoveredNames(checkedSlot, data, []string{s})
+	stored, err := d.storeStandbyForCoveredNames(checkedSlot, data, s, actor)
 	if err != nil {
 		return nil, err
 	}
+	checkedSlot = pyx.Str(stored["slot"])
 	if err := os.Remove(source); err != nil {
 		return nil, err
 	}
@@ -620,8 +708,12 @@ func (d *Daemon) activateStandbyCertificate(domain, slot any) (map[string]any, e
 // canReturnToLetsEncrypt tells whether the name serves the operator's own
 // certificate while a valid Let's Encrypt one is on disk for it.
 func (d *Daemon) canReturnToLetsEncrypt(stemName string) bool {
-	live := filepath.Join(d.leLiveDir(), stemName)
-	return d.isOwnCertificate(stemName) && isFile(filepath.Join(live, "privkey.pem")) && validToday(firstCertificate(filepath.Join(live, "fullchain.pem")))
+	return d.isOwnCertificate(stemName) && d.hasValidLineage(stemName)
+}
+
+func (d *Daemon) hasValidLineage(name string) bool {
+	live := filepath.Join(d.leLiveDir(), name)
+	return isFile(filepath.Join(live, "privkey.pem")) && validToday(firstCertificate(filepath.Join(live, "fullchain.pem")))
 }
 
 func validToday(cert *x509.Certificate) bool {
@@ -752,7 +844,7 @@ func (d *Daemon) deleteStandbyCertificate(domain, slot any, actor string) (map[s
 func (d *Daemon) standbyHint(domain string) string {
 	var best map[string]any
 	for _, e := range d.standbyEntries(domain) {
-		if e["usable"] != true {
+		if e["usable"] != true || e["in_service"] == true {
 			continue
 		}
 		if best == nil || pyx.Float(e["days_left"]) > pyx.Float(best["days_left"]) {

@@ -600,7 +600,7 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 	}
 	if len(parts) == 1 && h.Typeflag == tar.TypeDir {
 		switch rel {
-		case "accounts", "archive", "live", "keys", "csr", "renewal":
+		case "accounts", "archive", "live", "keys", "csr", "renewal", certrestore.DNSBindingsDir:
 			return false, nil
 		}
 	}
@@ -613,7 +613,7 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 			return false, backupErrorf("Invalid certificate link in backup: %s", h.Name)
 		}
 	}
-	if parts[0] == "renewal" {
+	if parts[0] == "renewal" || parts[0] == certrestore.DNSBindingsDir {
 		const renewalMax = 64 * 1024
 		if !isRegularMember(h) || h.Size <= 0 || h.Size > renewalMax {
 			return false, errLeftOut
@@ -622,8 +622,7 @@ func validateImportedCertificate(h *tar.Header, body io.Reader, dnsDir string) (
 		if err != nil {
 			return false, err
 		}
-		lineage := strings.TrimSuffix(parts[1], ".conf")
-		if len(data) > renewalMax || !certrestore.SafeRenewal(data, root, dnsDir, lineage) {
+		if len(data) > renewalMax || !certrestore.SafeLEFile(parts, data, root, dnsDir) {
 			return false, errLeftOut // hooks run as root; other sign-in methods need this host's own setup
 		}
 	}
