@@ -1422,12 +1422,15 @@ WordPress" -- rather than fifty.
 Two rules stop the engine reading a site's own traffic as an attack on itself.
 A path the application actually **served** is not a probe: a real WordPress
 installation answers `/wp-login.php`, and without this every one of its users
-would be filed as scanning for WordPress. Only a 2xx counts as served -- a
+would be filed as scanning for WordPress. A 2xx or a 304 counts as served -- a
 redirect is not the application serving the file, and a site that bounces every
-unknown path to a login page would otherwise excuse every scanner on it. The
-exemption never applies to a decisive category: nobody serves their own `.env`
-on purpose, so a 200 there is either a catch-all page or a real leak, and
-neither is a reason to trust the client asking.
+unknown path to a login page would otherwise excuse every scanner on it. A site
+that has itself answered with a page of that category within the last 30 days
+is different: its redirects there, after a sign-in or a saved post, belong to
+the application and are not findings. The exemption never applies to a
+decisive category: nobody serves their own `.env` on purpose, so a 200 there is
+either a catch-all page or a real leak, and neither is a reason to trust the
+client asking.
 
 Weaker signals are enumeration of distinct missing paths, repeated requests
 with no valid host, and the short-window rate and error counters HAProxy
@@ -1437,7 +1440,10 @@ less the existing limits can see it.
 `RECURRING_SCANNER` is the same idea across visits: a scanner signature again,
 at least two hours and at most thirty days after an earlier one. The window
 was a week until a production gateway showed probers that return every eight
-to fourteen days and so were strangers each time.
+to fourteen days and so were strangers each time. A redirect, or any answer
+from a site that really has the application, does not count as coming back
+while it is the only category the address asked for in the last six hours: a
+sign-in challenge or a missing page there is an ordinary visit.
 
 The gateway is moving to a ban policy in which an ordinary excess is answered
 by refusing the excess, never by a ban. Under it the rate and error counters,

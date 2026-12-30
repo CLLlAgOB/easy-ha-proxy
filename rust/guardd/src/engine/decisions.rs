@@ -944,6 +944,7 @@ impl Engine {
                 "path": self.config.log_file,
                 "lines_read": self.lines_read,
                 "lines_parsed": self.lines_parsed,
+                "lines_unparsed": self.lines_unparsed,
                 "lag_bytes": self.cursor.lag_bytes,
                 "lag_seconds": self.lag_seconds(now),
                 "replay_skipped": self.replay_skipped,

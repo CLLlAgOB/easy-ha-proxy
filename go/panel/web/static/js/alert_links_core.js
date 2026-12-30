@@ -36,7 +36,8 @@
     mail: {href: "/haproxy/mail", label: "Open mail settings"},
     health: {href: "/system/health", label: "Open service status"},
     monitoring: {href: "/monitoring", label: "Open monitoring"},
-    adaptive: {href: "/security/adaptive", label: "Open adaptive protection"}
+    adaptive: {href: "/security/adaptive", label: "Open adaptive protection"},
+    detection: {href: "/security/detection-rules", label: "Open detection rules"}
   };
 
   const BY_RULE = {
@@ -61,6 +62,7 @@
     "security.burst": "adaptive",
     "security.engine_failing": "adaptive",
     "security.database_reset": "adaptive",
+    "security.settings_unreadable": "detection",
     "security.weekly_summary": "adaptive",
     "security.hostile_ip": "adaptive"
   };

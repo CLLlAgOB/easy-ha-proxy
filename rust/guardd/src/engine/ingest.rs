@@ -407,6 +407,7 @@ impl Engine {
     pub fn detection_state(&self) -> Value {
         let policy = self.scoring_policy();
         let mut v = self.detection.summary(&self.sig());
+        v["limits"]["lines_unparsed"] = json!(self.lines_unparsed);
         v["login_source"] = self.login_correlations.health();
         v["active_mode"] = json!(self.enforcer.mode);
         v["scoring"] = json!({
@@ -778,6 +779,9 @@ impl Engine {
                 }
             }
             let Some(request) = parse_access_line(line, &sigs) else {
+                if is_unread_access_line(line) {
+                    self.lines_unparsed += 1;
+                }
                 continue;
             };
             parsed += 1;
@@ -1139,12 +1143,18 @@ impl Engine {
                 now,
             );
         }
-        if !category.is_empty()
+        if detection.own_redirect(request, &category, now, sigs) {
+            category.clear();
+        } else if !category.is_empty()
             && is_served(request.status)
             && !sigs.category_is_decisive(&category)
-            && !catch_all.is_catch_all(&request.host, request.bytes_out, &request.path)
         {
-            category.clear();
+            if catch_all.is_catch_all(&request.host, request.bytes_out, &request.path) {
+                detection.forget_served(&request.host, request.bytes_out);
+            } else {
+                detection.note_served(request, &category, now);
+                category.clear();
+            }
         }
         let permit_path = !category.is_empty() && {
             let rule = format!("path:{category}");
@@ -1188,7 +1198,20 @@ impl Engine {
             )?;
             check_multi_category(sink, ip, activity, observed_at, now)?;
             check_low_and_slow(sink, ip, activity, observed_at, now)?;
-            check_recurring(sink, db, ip, activity, now)?;
+            // One kind of guessable path, answered by a redirect or by an
+            // application that is there, is what its own users do every day:
+            // coming back does not make it scanning. A missing page or a sign-in
+            // challenge there is part of it.
+            let maybe_a_user = event != EVENT_SCANNER_DECISIVE
+                && activity
+                    .recent_categories(observed_at - LOW_AND_SLOW_WINDOW)
+                    .len()
+                    < 2
+                && ((300..400).contains(&request.status)
+                    || detection.has_application(&request.host, &category, now));
+            if !maybe_a_user {
+                check_recurring(sink, db, ip, activity, now)?;
+            }
         } else if category.is_empty()
             && ENUMERATION_STATUSES.contains(&request.status)
             && !is_asset(&request.path)

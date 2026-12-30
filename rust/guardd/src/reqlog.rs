@@ -4,7 +4,7 @@
 use crate::constants::utc_now;
 use crate::live::live_refusal;
 use crate::livebuf::{logged_agent, LiveRecord, LIVE_ADMIN_BACKENDS};
-use crate::parser::ParsedRequest;
+use crate::parser::{ParsedRequest, MAX_METHOD_LENGTH};
 use crate::runtime::GuardConfig;
 use regex::Regex;
 use rusqlite::types::Value as SqlValue;
@@ -200,7 +200,7 @@ impl RequestQuery {
                 && !LIVE_ADMIN_BACKENDS.contains(&backend.as_str()),
             backend,
             request_id,
-            method: truncate(&method.to_uppercase(), 10),
+            method: truncate(&method.to_uppercase(), MAX_METHOD_LENGTH),
             path: truncate(path, MAX_PATH_LENGTH),
             refused,
             slower_ms: slower.clamp(0, 86_400_000),
@@ -250,12 +250,16 @@ impl RequestQuery {
             ("host", &self.host),
             ("backend", &self.backend),
             ("request_id", &self.request_id),
-            ("method", &self.method),
         ] {
             if !value.is_empty() {
                 clauses.push(format!("{column} = ?"));
                 params.push(SqlValue::Text(value.clone()));
             }
+        }
+        if !self.method.is_empty() {
+            // A client can send a method in any case; the filter is upper case.
+            clauses.push("method = ? COLLATE NOCASE".to_string());
+            params.push(SqlValue::Text(self.method.clone()));
         }
         if self.hide_admin {
             clauses.push(format!(
@@ -320,7 +324,7 @@ impl RequestQuery {
         if !self.request_id.is_empty() && r.request_id != self.request_id {
             return false;
         }
-        if !self.method.is_empty() && r.method != self.method {
+        if !self.method.is_empty() && !r.method.eq_ignore_ascii_case(&self.method) {
             return false;
         }
         if self.hide_admin && LIVE_ADMIN_BACKENDS.contains(&backend) {
@@ -657,7 +661,7 @@ impl RequestLog {
             } else {
                 truncate(server, 64)
             },
-            method: truncate(&record.method, 10),
+            method: truncate(&record.method, MAX_METHOD_LENGTH),
             host: truncate(&record.host, MAX_HOST_LENGTH),
             path: truncate(&record.path, MAX_PATH_LENGTH),
             bytes_out: record.bytes_out as i64,
@@ -1806,6 +1810,44 @@ mod tests {
         log.conn()
             .query_row("SELECT COUNT(*) FROM requests", [], |r| r.get(0))
             .unwrap()
+    }
+
+    // A method is stored as sent, in any case and up to its full length, and
+    // the filter (upper case) finds it, in the store and in live memory.
+    #[test]
+    fn any_method_is_stored_and_found() {
+        let (dir, log) = temp_store("method", &GuardConfig::default());
+        let now = utc_now();
+        for (id, method) in [("a", "get"), ("b", "GET"), ("c", "GETGETGETGET")] {
+            let mut request = sample_request(id);
+            request.method = method.into();
+            log.add(&request, Some(now as f64));
+        }
+        log.flush(now);
+        for (asked, expected) in [("get", 2), ("GETGETGETGET", 1), ("POST", 0)] {
+            let query = RequestQuery::from_params(&HashMap::from([(
+                "method".to_string(),
+                asked.to_string(),
+            )]));
+            let (clauses, params) = query.clauses();
+            let found: i64 = log
+                .conn()
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM requests WHERE {}",
+                        clauses.join(" AND ")
+                    ),
+                    params_from_iter(params),
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, expected, "{asked}");
+            let mut request = sample_request("d");
+            request.method = "gEt".into();
+            let live = LiveRecord::from_parsed(&request, now as f64);
+            assert_eq!(query.matches(&live), asked == "get", "{asked}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // Rows wait in memory until the oldest is REQUEST_FLUSH_SECONDS old or

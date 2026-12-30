@@ -11,10 +11,11 @@ use crate::constants::{
     EVENT_SCANNER_PATH, EVENT_SUBNET_CAMPAIGN, EVENT_WIDE_ENUM, LOW_AND_SLOW_MIN_CATEGORIES,
     LOW_AND_SLOW_MIN_HITS, LOW_AND_SLOW_WINDOW, MASS_ENUM_MIN, MULTI_CATEGORY_MIN,
     MULTI_CATEGORY_WINDOW, NOT_FOUND_MIN_DISTINCT, NOT_FOUND_WINDOW, RECURRING_GAP,
-    RECURRING_WINDOW, SUBNET_CAMPAIGN_MIN_IPS, SUBNET_CAMPAIGN_WINDOW, UNKNOWN_HOSTS_MAX,
-    WIDE_ENUM_MIN, WIDE_ENUM_WINDOW,
+    RECURRING_WINDOW, SERVED_CATEGORY_MAX, SERVED_CATEGORY_REFRESH, SERVED_CATEGORY_TTL,
+    SUBNET_CAMPAIGN_MIN_IPS, SUBNET_CAMPAIGN_WINDOW, UNKNOWN_HOSTS_MAX, WIDE_ENUM_MIN,
+    WIDE_ENUM_WINDOW,
 };
-use crate::parser::ParsedRequest;
+use crate::parser::{is_http_token, ParsedRequest, MAX_METHOD_LENGTH};
 use crate::scoring::{ExclusionModel, ScoringPolicy};
 use crate::secdb::SecurityDatabase;
 use crate::signatures::{
@@ -29,6 +30,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub const DETECTION_CONFIG_KEY: &str = "detection_context_v1";
+/// The settings as they were stored when they could not be read whole.
+pub const DETECTION_CONFIG_KEPT_KEY: &str = "detection_context_unreadable";
+/// Which sites really have which probable kind of application.
+pub const DETECTION_SERVED_KEY: &str = "detection_served_v1";
 pub const DETECTION_STATS_KEY: &str = "detection_observations_v1";
 pub const DETECTION_SLOW_KEY: &str = "detection_slow_v1";
 pub const DETECTION_MAX_RULES: usize = 128;
@@ -168,6 +173,81 @@ impl CatchAllPages {
             seen.insert(hash32(path));
         }
         seen.len() >= CATCH_ALL_MIN_PATHS
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Applications a site really has
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+struct ServedCategory {
+    last: i64,
+    size: u64,
+}
+
+/// Per site: the probable categories it answered with a page of its own (a
+/// 2xx that is not the catch-all page). Its redirects for that category (after a
+/// sign-in, after a post is saved) are then the application at work. A site
+/// that redirects every unknown path never serves one, so nothing is
+/// excused there.
+#[derive(Debug, Default)]
+struct ServedCategories {
+    seen: BTreeMap<(String, String), ServedCategory>,
+}
+
+impl ServedCategories {
+    fn has(&self, host: &str, category: &str, now: i64) -> bool {
+        self.seen
+            .get(&(host.to_string(), category.to_string()))
+            .is_some_and(|s| now - s.last <= SERVED_CATEGORY_TTL)
+    }
+
+    fn note(&mut self, host: &str, category: &str, size: u64, now: i64) {
+        let key = (host.to_string(), category.to_string());
+        // Renewed once a day, so the saved copy does not change every time.
+        if let Some(s) = self.seen.get(&key) {
+            if now - s.last < SERVED_CATEGORY_REFRESH {
+                return;
+            }
+        }
+        self.seen.insert(key, ServedCategory { last: now, size });
+        if self.seen.len() > SERVED_CATEGORY_MAX {
+            let oldest = self.seen.iter().min_by_key(|(_, s)| s.last);
+            if let Some(key) = oldest.map(|(k, _)| k.clone()) {
+                self.seen.remove(&key);
+            }
+        }
+    }
+
+    /// The page behind these turned out to answer any path.
+    fn forget(&mut self, host: &str, size: u64) {
+        self.seen
+            .retain(|(h, _), s| h.as_str() != host || s.size != size);
+    }
+
+    fn prune(&mut self, now: i64) {
+        self.seen.retain(|_, s| now - s.last <= SERVED_CATEGORY_TTL);
+    }
+
+    fn to_json(&self) -> Value {
+        let rows: Vec<Value> = self
+            .seen
+            .iter()
+            .map(|((host, category), s)| json!([host, category, s.last, s.size]))
+            .collect();
+        Value::from(rows)
+    }
+
+    fn restore(&mut self, row: &Value, now: i64) -> Result<(), ()> {
+        let row = row.as_array().filter(|a| a.len() == 4).ok_or(())?;
+        let host = detection_host(row[0].as_str().ok_or(())?).map_err(|_| ())?;
+        let category = row[1].as_str().ok_or(())?.to_string();
+        let last = row[2].as_i64().ok_or(())?.min(now);
+        let size = row[3].as_u64().ok_or(())?;
+        self.seen
+            .insert((host, category), ServedCategory { last, size });
+        Ok(())
     }
 }
 
@@ -409,9 +489,155 @@ pub fn builtin_detection_ids(sigs: &SignatureEngine) -> BTreeSet<String> {
     ids
 }
 
+/// Check settings coming from the panel: one bad entry refuses them all.
+/// `used` names categories the current rules have although no signature is
+/// left in them; without it such a rule would block every later save.
 pub fn validate_detection_config(
     data: &Value,
     sigs: &SignatureEngine,
+    used: &HashSet<String>,
+) -> Result<DetectionSettings, String> {
+    let categories = sigs.path_categories();
+    let known = |c: &str| categories.contains(c) || used.contains(c);
+    check_detection_config(data, sigs, &known, &mut |_, e| Err(e))
+}
+
+/// Read settings stored earlier, by this release or another: what can be
+/// read is used, and the entries that cannot are named. The category of a
+/// rule may be gone since (its last signature switched off, a new signature
+/// list). An error means that nothing could be read.
+pub fn read_stored_detection_config(
+    text: &str,
+    sigs: &SignatureEngine,
+) -> Result<(DetectionSettings, Vec<String>), String> {
+    let data: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    static CATEGORY: OnceLock<Regex> = OnceLock::new();
+    let known = |c: &str| rx(&CATEGORY, r"^[a-z0-9-]{1,32}$").is_match(c);
+    let mut dropped = Vec::new();
+    let settings = check_detection_config(&data, sigs, &known, &mut |name, e| {
+        dropped.push(format!("{}: {e}", crate::secdb::truncate(name, 160)));
+        Ok(())
+    })?;
+    Ok((settings, dropped))
+}
+
+/// The value of one entry; a refused one goes to `refuse`, which either ends
+/// the check with the error or has the entry left out.
+fn entry<T>(
+    name: &str,
+    checked: Result<T, String>,
+    refuse: &mut dyn FnMut(&str, String) -> Result<(), String>,
+) -> Result<Option<T>, String> {
+    match checked {
+        Ok(v) => Ok(Some(v)),
+        Err(e) => refuse(name, e).map(|()| None),
+    }
+}
+
+fn row_name(kind: &str, row: &Value) -> String {
+    match row.get("id") {
+        Some(id) => value_text(id),
+        None => format!("{kind} without an identifier"),
+    }
+}
+
+fn detection_rule(
+    row: &Value,
+    ids: &BTreeSet<String>,
+    known_category: &dyn Fn(&str) -> bool,
+) -> Result<CustomRule, String> {
+    static RULE_ID: OnceLock<Regex> = OnceLock::new();
+    let Some(row) = row.as_object() else {
+        return Err("expected a stable custom rule identifier".into());
+    };
+    let id = row.get("id").map(value_text).unwrap_or_default();
+    if !rx(&RULE_ID, r"^custom:[a-z0-9-]{1,48}$").is_match(&id) {
+        return Err("expected a stable custom rule identifier".into());
+    }
+    if ids.contains(&id) {
+        return Err("duplicate rule identifier".into());
+    }
+    let category = match row.get("category") {
+        None => "custom".to_string(),
+        Some(Value::String(c)) if c == "custom" || known_category(c) => c.clone(),
+        _ => return Err("unknown category".into()),
+    };
+    let mode = match row.get("mode") {
+        None => "observe".to_string(),
+        Some(Value::String(m)) if m == "observe" || m == "enforce" => m.clone(),
+        _ => return Err("mode must be observe or enforce".into()),
+    };
+    Ok(CustomRule {
+        id,
+        scope: detection_scope(row)?,
+        category,
+        mode,
+    })
+}
+
+fn detection_mode(
+    rule: &str,
+    mode: &Value,
+    supported_id: &dyn Fn(&str) -> bool,
+) -> Result<String, String> {
+    let mode = match mode.as_str() {
+        Some(m) if (m == "observe" || m == "enforce") && supported_id(rule) => m,
+        _ => return Err("unknown rule or mode".into()),
+    };
+    if mode == "enforce"
+        && (is_warning_rule(rule) || (rule.starts_with("auth:") && rule != ENFORCEABLE_LOGIN_RULE))
+    {
+        return Err("login correlations are warning-only".into());
+    }
+    Ok(mode.to_string())
+}
+
+fn detection_exception(
+    row: &Value,
+    ids: &BTreeSet<String>,
+    supported_id: &dyn Fn(&str) -> bool,
+) -> Result<RuleException, String> {
+    static EXC_ID: OnceLock<Regex> = OnceLock::new();
+    let Some(row) = row.as_object() else {
+        return Err("expected an exception identifier".into());
+    };
+    let id = row.get("id").map(value_text).unwrap_or_default();
+    if !rx(&EXC_ID, r"^exception:[a-z0-9-]{1,48}$").is_match(&id) {
+        return Err("expected an exception identifier".into());
+    }
+    let rule = row.get("rule").and_then(Value::as_str).unwrap_or("");
+    if ids.contains(&id) || !supported_id(rule) {
+        return Err("duplicate exception or unknown rule".into());
+    }
+    let reason = match row.get("reason").and_then(Value::as_str) {
+        Some(r) if (3..=200).contains(&r.trim().chars().count()) => r.trim().to_string(),
+        _ => return Err("an exception needs a reason of 3 to 200 characters".into()),
+    };
+    let expires = match row.get("expires") {
+        None => 0,
+        Some(v) if v.is_i64() || v.is_u64() => {
+            let n = v.as_i64().unwrap_or(-1);
+            if !(0..=4_102_444_800).contains(&n) {
+                return Err("expected an expiry timestamp or zero".into());
+            }
+            n
+        }
+        _ => return Err("expected an expiry timestamp or zero".into()),
+    };
+    Ok(RuleException {
+        id,
+        rule: rule.to_string(),
+        scope: detection_scope(row)?,
+        reason,
+        expires,
+    })
+}
+
+fn check_detection_config(
+    data: &Value,
+    sigs: &SignatureEngine,
+    known_category: &dyn Fn(&str) -> bool,
+    refuse: &mut dyn FnMut(&str, String) -> Result<(), String>,
 ) -> Result<DetectionSettings, String> {
     let Some(obj) = data.as_object() else {
         return Err("expected detection configuration version 1".into());
@@ -440,117 +666,44 @@ pub fn validate_detection_config(
     let Some(modes) = modes.as_object().filter(|m| m.len() <= DETECTION_MAX_RULES) else {
         return Err("too many rule modes".into());
     };
-    static RULE_ID: OnceLock<Regex> = OnceLock::new();
-    static EXC_ID: OnceLock<Regex> = OnceLock::new();
     static SUPPORTED: OnceLock<Regex> = OnceLock::new();
-    let categories: HashSet<String> = sigs.path_categories();
     let mut checked = Vec::new();
     let mut ids: BTreeSet<String> = BTreeSet::new();
     for row in rules {
-        let Some(row) = row.as_object() else {
-            return Err("expected a stable custom rule identifier".into());
-        };
-        let id = row.get("id").map(value_text).unwrap_or_default();
-        if !rx(&RULE_ID, r"^custom:[a-z0-9-]{1,48}$").is_match(&id) {
-            return Err("expected a stable custom rule identifier".into());
+        let rule = detection_rule(row, &ids, known_category);
+        if let Some(rule) = entry(&row_name("rule", row), rule, refuse)? {
+            ids.insert(rule.id.clone());
+            checked.push(rule);
         }
-        if !ids.insert(id.clone()) {
-            return Err("duplicate rule identifier".into());
-        }
-        let category = match row.get("category") {
-            None => "custom".to_string(),
-            Some(Value::String(c)) if c == "custom" || categories.contains(c) => c.clone(),
-            _ => return Err("unknown category".into()),
-        };
-        let mode = match row.get("mode") {
-            None => "observe".to_string(),
-            Some(Value::String(m)) if m == "observe" || m == "enforce" => m.clone(),
-            _ => return Err("mode must be observe or enforce".into()),
-        };
-        checked.push(CustomRule {
-            id,
-            scope: detection_scope(row)?,
-            category,
-            mode,
-        });
     }
     let mut known = builtin_detection_ids(sigs);
     known.extend(ids.iter().cloned());
-    let supported_id =
-        |value: &Value| -> bool {
-            match value.as_str() {
-                Some(s) => known.contains(s)
-                    || rx(
-                        &SUPPORTED,
-                        r"^(?:path|query|ua|raw|observe|behavior|auth):[A-Za-z0-9_. /+:-]{1,100}$",
-                    )
-                    .is_match(s),
-                None => false,
-            }
-        };
+    let supported_id = |s: &str| -> bool {
+        known.contains(s)
+            || rx(
+                &SUPPORTED,
+                r"^(?:path|query|ua|raw|observe|behavior|auth):[A-Za-z0-9_. /+:-]{1,100}$",
+            )
+            .is_match(s)
+    };
     let mut mode_map = BTreeMap::new();
     for (k, v) in modes {
-        let ok_mode = matches!(v.as_str(), Some("observe") | Some("enforce"));
-        if !supported_id(&Value::String(k.clone())) || !ok_mode {
-            return Err("unknown rule or mode".into());
+        if let Some(mode) = entry(k, detection_mode(k, v, &supported_id), refuse)? {
+            mode_map.insert(k.clone(), mode);
         }
-        mode_map.insert(k.clone(), v.as_str().unwrap_or("observe").to_string());
-    }
-    if mode_map.iter().any(|(k, v)| {
-        v == "enforce"
-            && (is_warning_rule(k) || (k.starts_with("auth:") && k != ENFORCEABLE_LOGIN_RULE))
-    }) {
-        return Err("login correlations are warning-only".into());
     }
     let mut exclusions = Vec::new();
     let mut exclusion_ids = BTreeSet::new();
     for row in exceptions {
-        let Some(row) = row.as_object() else {
-            return Err("expected an exception identifier".into());
-        };
-        let id = row.get("id").map(value_text).unwrap_or_default();
-        if !rx(&EXC_ID, r"^exception:[a-z0-9-]{1,48}$").is_match(&id) {
-            return Err("expected an exception identifier".into());
+        let exception = detection_exception(row, &exclusion_ids, &supported_id);
+        if let Some(exception) = entry(&row_name("exception", row), exception, refuse)? {
+            exclusion_ids.insert(exception.id.clone());
+            exclusions.push(exception);
         }
-        let rule_val = row.get("rule").cloned().unwrap_or(Value::Null);
-        if exclusion_ids.contains(&id) || !supported_id(&rule_val) {
-            return Err("duplicate exception or unknown rule".into());
-        }
-        let reason = match row.get("reason").and_then(Value::as_str) {
-            Some(r) if (3..=200).contains(&r.trim().chars().count()) => r.trim().to_string(),
-            _ => return Err("an exception needs a reason of 3 to 200 characters".into()),
-        };
-        let expires = match row.get("expires") {
-            None => 0,
-            Some(v) if v.is_i64() || v.is_u64() => {
-                let n = v.as_i64().unwrap_or(-1);
-                if !(0..=4_102_444_800).contains(&n) {
-                    return Err("expected an expiry timestamp or zero".into());
-                }
-                n
-            }
-            _ => return Err("expected an expiry timestamp or zero".into()),
-        };
-        exclusion_ids.insert(id.clone());
-        exclusions.push(RuleException {
-            id,
-            rule: rule_val.as_str().unwrap_or("").to_string(),
-            scope: detection_scope(row)?,
-            reason,
-            expires,
-        });
     }
-    let profile_names = ["web", "api", "webdav", "1c", "docker"];
-    let Some(profiles) = profiles.as_object() else {
+    let Some(profiles) = profiles.as_object().filter(|p| p.len() <= 64) else {
         return Err("unknown site profile or too many sites".into());
     };
-    if profiles.len() > 64
-        || profiles
-            .values()
-            .any(|v| !v.as_str().is_some_and(|s| profile_names.contains(&s)))
-    {
-        return Err("unknown site profile or too many sites".into());
-    }
     let revision = match obj.get("revision") {
         None => 0,
         Some(v) if v.is_i64() || v.is_u64() => {
@@ -562,9 +715,18 @@ pub fn validate_detection_config(
         }
         _ => return Err("invalid settings revision".into()),
     };
+    let profile_names = ["web", "api", "webdav", "1c", "docker"];
     let mut profile_map = BTreeMap::new();
     for (k, v) in profiles {
-        profile_map.insert(detection_host(k)?, v.as_str().unwrap_or("web").to_string());
+        let profile = match v.as_str() {
+            Some(name) if profile_names.contains(&name) => {
+                detection_host(k).map(|host| (host, name.to_string()))
+            }
+            _ => Err("unknown site profile or too many sites".into()),
+        };
+        if let Some((host, name)) = entry(k, profile, refuse)? {
+            profile_map.insert(host, name);
+        }
     }
     Ok(DetectionSettings {
         revision,
@@ -643,6 +805,12 @@ impl DetectionMatch {
 #[derive(Debug)]
 pub struct DetectionContext {
     pub config: DetectionSettings,
+    /// Why the stored settings could not be read at all. They are not
+    /// overwritten until the operator says so.
+    pub settings_unreadable: Option<String>,
+    /// Stored entries that could not be read and are not in use.
+    pub settings_dropped: Vec<String>,
+    served: ServedCategories,
     stats: Vec<(String, StatRow)>,
     slow: LinkedHashMap<SlowKey, SlowEntry>,
     slow_saved: i64,
@@ -655,6 +823,9 @@ impl DetectionContext {
     pub fn new(database: &SecurityDatabase, sigs: &SignatureEngine, now: i64) -> Self {
         let mut ctx = Self {
             config: DetectionSettings::default(),
+            settings_unreadable: None,
+            settings_dropped: Vec::new(),
+            served: ServedCategories::default(),
             stats: Vec::new(),
             slow: LinkedHashMap::new(),
             slow_saved: 0,
@@ -662,16 +833,7 @@ impl DetectionContext {
             state_errors: 0,
             last_saved: 0,
         };
-        let raw = database.get_state(DETECTION_CONFIG_KEY, "");
-        if !raw.is_empty() {
-            match serde_json::from_str::<Value>(&raw)
-                .map_err(|e| e.to_string())
-                .and_then(|v| validate_detection_config(&v, sigs))
-            {
-                Ok(cfg) => ctx.config = cfg,
-                Err(_) => ctx.state_errors += 1,
-            }
-        }
+        ctx.load_settings(database, sigs);
         let mut known = builtin_detection_ids(sigs);
         known.extend(ctx.config.rules.iter().map(|r| r.id.clone()));
         for row in ctx.saved_rows(database, DETECTION_STATS_KEY, DETECTION_MAX_STATS) {
@@ -690,7 +852,112 @@ impl DetectionContext {
                 Err(()) => ctx.state_errors += 1,
             }
         }
+        for row in ctx.saved_rows(database, DETECTION_SERVED_KEY, SERVED_CATEGORY_MAX) {
+            if ctx.served.restore(&row, now).is_err() {
+                ctx.state_errors += 1;
+            }
+        }
         ctx
+    }
+
+    fn load_settings(&mut self, database: &SecurityDatabase, sigs: &SignatureEngine) {
+        let read = match database.read_state(DETECTION_CONFIG_KEY) {
+            Ok(None) => return,
+            Ok(Some(raw)) => {
+                let read = read_stored_detection_config(&raw, sigs);
+                // Whatever is not used is kept: the next save writes only
+                // what was read.
+                if !matches!(&read, Ok((_, dropped)) if dropped.is_empty()) {
+                    if let Err(e) = database.set_state(DETECTION_CONFIG_KEPT_KEY, &raw) {
+                        eprintln!("[WARNING] easy-ha-proxy-guardd: cannot keep a copy of the detection settings: {e}");
+                    }
+                }
+                read
+            }
+            Err(e) => Err(e),
+        };
+        match read {
+            Ok((config, dropped)) => {
+                self.config = config;
+                self.state_errors += dropped.len() as u64;
+                self.settings_dropped = dropped;
+            }
+            Err(e) => {
+                self.state_errors += 1;
+                self.settings_unreadable = Some(e);
+            }
+        }
+        if let Some((summary, detail)) = self.settings_note() {
+            eprintln!("[WARNING] easy-ha-proxy-guardd: {summary}. {detail}");
+        }
+    }
+
+    /// Summary and detail for alertd when stored settings are not in use.
+    pub fn settings_note(&self) -> Option<(String, String)> {
+        let summary = "Detection settings could not be read";
+        if let Some(e) = &self.settings_unreadable {
+            return Some((
+                summary.into(),
+                format!(
+                    "No exception, rule mode, site rule or profile is in use ({}). The stored settings are kept until you start over on the Detection rules page.",
+                    crate::secdb::truncate(e, 200)
+                ),
+            ));
+        }
+        if self.settings_dropped.is_empty() {
+            return None;
+        }
+        let named: Vec<&str> = self
+            .settings_dropped
+            .iter()
+            .take(5)
+            .map(String::as_str)
+            .collect();
+        Some((
+            summary.into(),
+            format!(
+                "Saved entries that are not in use ({}): {}",
+                self.settings_dropped.len(),
+                named.join("; ")
+            ),
+        ))
+    }
+
+    /// A redirect from a site that really has this kind of application: its
+    /// own users at work, not a probe. Never for a decisive category.
+    pub fn own_redirect(
+        &self,
+        request: &ParsedRequest,
+        category: &str,
+        now: i64,
+        sigs: &SignatureEngine,
+    ) -> bool {
+        (300..400).contains(&request.status)
+            && !category.is_empty()
+            && !sigs.category_is_decisive(category)
+            && self.served.has(&request.host, category, now)
+    }
+
+    /// Whether the site is known to have this kind of application.
+    pub fn has_application(&self, host: &str, category: &str, now: i64) -> bool {
+        self.served.has(host, category, now)
+    }
+
+    /// The site answered a path of a probable category. Only a page it sent
+    /// counts: a 304 has no size to tell a catch-all page by, and many
+    /// servers answer OPTIONS for any path.
+    pub fn note_served(&mut self, request: &ParsedRequest, category: &str, now: i64) {
+        if (200..300).contains(&request.status)
+            && matches!(request.method.as_str(), "GET" | "POST")
+            && !request.host.is_empty()
+        {
+            self.served
+                .note(&request.host, category, request.bytes_out, now);
+        }
+    }
+
+    pub fn forget_served(&mut self, host: &str, size: u64) {
+        self.served.forget(host, size);
     }
 
     fn saved_rows(&mut self, database: &SecurityDatabase, key: &str, limit: usize) -> Vec<Value> {
@@ -709,7 +976,16 @@ impl DetectionContext {
         database: &SecurityDatabase,
         sigs: &SignatureEngine,
     ) -> Result<(), String> {
-        let mut checked = validate_detection_config(data, sigs)?;
+        if self.settings_unreadable.is_some() && data.get("start_over") != Some(&json!(true)) {
+            return Err("the stored detection settings could not be read; start over first".into());
+        }
+        let used = self
+            .config
+            .rules
+            .iter()
+            .map(|r| r.category.clone())
+            .collect();
+        let mut checked = validate_detection_config(data, sigs, &used)?;
         if checked.revision != self.config.revision {
             return Err("settings changed; reload before saving".into());
         }
@@ -732,6 +1008,8 @@ impl DetectionContext {
         if reset_slow {
             self.slow.clear();
         }
+        self.settings_unreadable = None;
+        self.settings_dropped.clear();
         self.config = checked;
         Ok(())
     }
@@ -788,6 +1066,7 @@ impl DetectionContext {
         let category = sigs.classify_path(&request.path).to_string();
         if !category.is_empty()
             && (sigs.category_is_decisive(&category) || !is_served(request.status) || catch_all)
+            && !self.own_redirect(request, &category, now, sigs)
         {
             found.push((
                 format!("path:{category}"),
@@ -1042,15 +1321,22 @@ impl DetectionContext {
         }
         self.stats.retain(|(_, v)| v.last >= now - DETECTION_TTL);
         self.slow.retain(|_, v| v.last >= now - 6 * 3600);
+        self.served.prune(now);
         let stats: Vec<Value> = self
             .stats
             .iter()
             .map(|(name, v)| stat_json(name, v, true))
             .collect();
-        let mut states = vec![(
-            DETECTION_STATS_KEY.to_string(),
-            Value::from(stats).to_string(),
-        )];
+        let mut states = vec![
+            (
+                DETECTION_STATS_KEY.to_string(),
+                Value::from(stats).to_string(),
+            ),
+            (
+                DETECTION_SERVED_KEY.to_string(),
+                self.served.to_json().to_string(),
+            ),
+        ];
         // The tracker changes with every miss: saved every few minutes, and
         // only the pairs that missed something (a place a restart can lose
         // without harm otherwise).
@@ -1114,6 +1400,8 @@ impl DetectionContext {
         json!({
             "ok": true,
             "config": self.config.to_json(),
+            "settings_unreadable": self.settings_unreadable,
+            "settings_dropped": self.settings_dropped,
             "profiles": detection_profiles(),
             "builtin_ids": builtin_detection_ids(sigs).into_iter().collect::<Vec<_>>(),
             "new_rules": new_rules,
@@ -1167,13 +1455,12 @@ impl DetectionContext {
             }
             _ => return Err("expected a request path of at most 4096 characters".into()),
         };
-        static METHOD: OnceLock<Regex> = OnceLock::new();
         let status = match status.as_i64() {
             Some(n) if (status.is_i64() || status.is_u64()) && (100..=599).contains(&n) => n as u16,
             _ => return Err("invalid HTTP method or status".into()),
         };
         let method = match method.as_str() {
-            Some(m) if rx(&METHOD, r"^[A-Z]{3,16}$").is_match(m) => m.to_string(),
+            Some(m) if is_http_token(m) && m.len() <= MAX_METHOD_LENGTH => m.to_string(),
             _ => return Err("invalid HTTP method or status".into()),
         };
         let protocol = match protocol.as_str() {
@@ -2258,10 +2545,154 @@ mod tests {
     fn only_credential_spray_may_count_towards_bans() {
         let sigs = SignatureEngine::builtin();
         let ok = json!({"version": 1, "modes": {"auth:credential-spray": "enforce"}});
-        assert!(validate_detection_config(&ok, &sigs).is_ok());
+        assert!(validate_detection_config(&ok, &sigs, &HashSet::new()).is_ok());
         for rule in ["auth:distributed-login", "auth:failed-login-burst"] {
             let bad = json!({"version": 1, "modes": {rule: "enforce"}});
-            assert!(validate_detection_config(&bad, &sigs).is_err(), "{rule}");
+            assert!(
+                validate_detection_config(&bad, &sigs, &HashSet::new()).is_err(),
+                "{rule}"
+            );
+        }
+    }
+
+    fn settings(category: &str) -> Value {
+        json!({
+            "version": 1, "revision": 0,
+            "rules": [{"id": "custom:one", "hosts": ["git.example"], "value": "/x", "category": category}],
+            "exceptions": [{"id": "exception:one", "rule": "path:vcs", "hosts": ["git.example"],
+                            "match": "prefix", "value": "/repo", "reason": "our git server"}],
+            "modes": {"path:wordpress": "observe"},
+            "profiles": {"dav.example": "webdav"},
+        })
+    }
+
+    // Switching off the last signature of a category must not take every
+    // exception, mode and profile with it at the next start.
+    #[test]
+    fn settings_survive_a_category_that_is_gone() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let all = SignatureEngine::builtin();
+        let mut ctx = DetectionContext::new(&db, &all, 1000);
+        ctx.replace(&settings("dependency"), &db, &all).unwrap();
+        let stored = ctx.config.to_json();
+
+        let gone = crate::api::apply_overrides(&all, &json!({"added": {}, "disabled": ["vendor"]}));
+        assert!(!gone.path_categories().contains("dependency"));
+        let mut ctx = DetectionContext::new(&db, &gone, 2000);
+        assert_eq!(ctx.config.to_json(), stored);
+        assert_eq!(ctx.state_errors, 0);
+        assert!(ctx.settings_note().is_none());
+
+        // The page can still be saved with that rule in place, but no new
+        // rule gets a category that does not exist.
+        let mut next = ctx.config.to_json();
+        next["modes"] = json!({});
+        ctx.replace(&next, &db, &gone).unwrap();
+        let mut next = ctx.config.to_json();
+        next["rules"][0]["category"] = json!("made-up");
+        assert_eq!(
+            ctx.replace(&next, &db, &gone).unwrap_err(),
+            "unknown category"
+        );
+        assert_eq!(ctx.config.revision, 2);
+    }
+
+    // One entry a release cannot read costs that entry, not the others, and
+    // what was stored is kept.
+    #[test]
+    fn one_unreadable_entry_does_not_drop_the_rest() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let sigs = SignatureEngine::builtin();
+        let mut stored = settings("custom");
+        stored["revision"] = json!(7);
+        stored["rules"].as_array_mut().unwrap().push(
+            json!({"id": "custom:two", "hosts": ["a.example"], "value": "/x", "match": "regex"}),
+        );
+        stored["modes"]["ghost:rule"] = json!("observe");
+        stored["profiles"]["b.example"] = json!("gopher");
+        db.set_state(DETECTION_CONFIG_KEY, &stored.to_string())
+            .unwrap();
+
+        let mut ctx = DetectionContext::new(&db, &sigs, 1000);
+        assert_eq!(ctx.config.revision, 7);
+        assert_eq!(ctx.config.rules.len(), 1);
+        assert_eq!(ctx.config.exceptions.len(), 1);
+        assert_eq!(ctx.config.mode("path:wordpress"), Some("observe"));
+        assert_eq!(ctx.config.profiles.len(), 1);
+        assert_eq!(ctx.settings_dropped.len(), 3, "{:?}", ctx.settings_dropped);
+        assert!(ctx.settings_dropped[0].starts_with("custom:two: "));
+        assert!(ctx
+            .settings_note()
+            .unwrap()
+            .1
+            .starts_with("Saved entries that are not in use (3): "));
+        assert_eq!(
+            db.get_state(DETECTION_CONFIG_KEPT_KEY, ""),
+            stored.to_string()
+        );
+
+        let next = ctx.config.to_json();
+        ctx.replace(&next, &db, &sigs).unwrap();
+        assert!(ctx.settings_note().is_none());
+        assert_eq!(
+            db.get_state(DETECTION_CONFIG_KEPT_KEY, ""),
+            stored.to_string()
+        );
+        // From the panel, the same bad entry still refuses the save.
+        stored["revision"] = json!(8);
+        assert!(ctx.replace(&stored, &db, &sigs).is_err());
+    }
+
+    // Settings that cannot be read at all are not overwritten by an ordinary
+    // save, only when the operator starts over, and a copy stays.
+    #[test]
+    fn unreadable_settings_are_not_overwritten_silently() {
+        let sigs = SignatureEngine::builtin();
+        for stored in ["{\"version\": 2, \"rules\": {}}", "{\"version\": 1,"] {
+            let db = SecurityDatabase::open(":memory:").unwrap();
+            db.set_state(DETECTION_CONFIG_KEY, stored).unwrap();
+            let mut ctx = DetectionContext::new(&db, &sigs, 1000);
+            assert!(ctx.summary(&sigs)["settings_unreadable"].is_string());
+            assert!(ctx.settings_note().is_some());
+            let mut next = ctx.config.to_json();
+            assert!(ctx.replace(&next, &db, &sigs).is_err());
+            assert_eq!(db.get_state(DETECTION_CONFIG_KEY, ""), stored);
+
+            next["start_over"] = json!(true);
+            ctx.replace(&next, &db, &sigs).unwrap();
+            assert!(ctx.summary(&sigs)["settings_unreadable"].is_null());
+            assert_eq!(db.get_state(DETECTION_CONFIG_KEPT_KEY, ""), stored);
+            next = ctx.config.to_json();
+            ctx.replace(&next, &db, &sigs).unwrap();
+        }
+    }
+
+    #[test]
+    fn served_applications_are_forgotten_in_time_and_bounded() {
+        let db = SecurityDatabase::open(":memory:").unwrap();
+        let sigs = SignatureEngine::builtin();
+        let now = 1_800_000_000;
+        let mut ctx = DetectionContext::new(&db, &sigs, now);
+        for i in 0..=SERVED_CATEGORY_MAX as i64 {
+            ctx.served
+                .note(&format!("h{i}.example"), "wordpress", 9, now + i);
+        }
+        assert_eq!(ctx.served.seen.len(), SERVED_CATEGORY_MAX);
+        assert!(!ctx.has_application("h0.example", "wordpress", now));
+        assert!(ctx.has_application("h1.example", "wordpress", now));
+        ctx.persist(now, true, &db).unwrap();
+        let mut ctx = DetectionContext::new(&db, &sigs, now + 600);
+        assert!(ctx.has_application("h1.example", "wordpress", now + 600));
+        let late = now + SERVED_CATEGORY_TTL + 2;
+        assert!(!ctx.has_application("h1.example", "wordpress", late));
+        ctx.persist(late, true, &db).unwrap();
+        assert!(!ctx.served.seen.keys().any(|(h, _)| h == "h1.example"));
+
+        // A category made decisive since is never excused.
+        let redirect = request_for("192.0.2.9", "/x", 302);
+        for (category, own) in [("wordpress", true), ("vcs", false)] {
+            ctx.served.note("app.example", category, 9, late);
+            assert_eq!(ctx.own_redirect(&redirect, category, late, &sigs), own);
         }
     }
 

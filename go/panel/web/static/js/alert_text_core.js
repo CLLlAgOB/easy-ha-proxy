@@ -36,6 +36,8 @@
     "Scheduled backup failed ({reason})",
     "Mail cannot be delivered: {count:n} message(s) waiting, the oldest for {minutes:n} min",
     "Adaptive protection keeps failing: {error}",
+    "No exception, rule mode, site rule or profile is in use ({error}). The stored settings are kept until you start over on the Detection rules page.",
+    "Saved entries that are not in use ({count:n}): {list}",
     "Adaptive protection banned {ip} for {seconds:n}s",
     "Adaptive protection banned {count:n} addresses in {days:n} days",
     "Adaptive protection banned nobody in {days:n} days",

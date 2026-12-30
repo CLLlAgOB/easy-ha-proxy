@@ -77,6 +77,7 @@ pub const ENGINE_FAILING_AFTER: u64 = 3;
 pub const ENGINE_FAILING_RULE: &str = "security.engine_failing";
 /// A damaged security.db was moved aside and a new one started.
 pub const DATABASE_RESET_RULE: &str = "security.database_reset";
+pub const SETTINGS_UNREADABLE_RULE: &str = "security.settings_unreadable";
 
 /// Reading this far behind the log's newest line counts as a failing poll.
 pub const LOG_LAG_ALERT_SECONDS: i64 = 60;
@@ -224,6 +225,12 @@ pub const RECURRING_WINDOW: i64 = 30 * 86400;
 pub const RECURRING_GAP: i64 = 2 * 3600;
 pub const RECURRING_RECHECK: i64 = 600;
 
+/// How long it is remembered that a site really has a kind of application,
+/// how often the memory of one in use is renewed, and how many are kept.
+pub const SERVED_CATEGORY_TTL: i64 = 30 * 86400;
+pub const SERVED_CATEGORY_REFRESH: i64 = 86400;
+pub const SERVED_CATEGORY_MAX: usize = 512;
+
 pub const CATCH_ALL_MIN_PATHS: usize = 3;
 pub const CATCH_ALL_MAX_HOSTS: usize = 256;
 pub const CATCH_ALL_MAX_SIZES: usize = 16;
@@ -263,8 +270,10 @@ pub fn refusal_does_not_excuse(event_type: &str) -> bool {
     event_type == EVENT_SCANNER_DECISIVE
 }
 
+/// The application answered with the thing asked for: a 304 says the copy
+/// the client already has is still good.
 pub fn is_served(status: u16) -> bool {
-    (200..300).contains(&status)
+    (200..300).contains(&status) || status == 304
 }
 
 pub fn utc_now() -> i64 {

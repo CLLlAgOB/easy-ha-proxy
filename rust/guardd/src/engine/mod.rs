@@ -25,7 +25,7 @@ use crate::livebuf::{
     LIVE_BUDGET_STATE_KEY, LIVE_BUDGET_STEP_MIB, LIVE_FAST_TICK_SECONDS, LIVE_REFILL_BYTES,
     LIVE_REFILL_CHUNK_BYTES, LIVE_REFILL_FULL, MIB, SWEEP_EVERY_CYCLES,
 };
-use crate::parser::{parse_access_line, ParsedRequest};
+use crate::parser::{is_unread_access_line, parse_access_line, ParsedRequest};
 use crate::reqlog::RequestLog;
 use crate::runtime::{
     list_tables_with_fill, parse_table, read_table, runtime_command, table_filter, GuardConfig,
@@ -386,6 +386,8 @@ pub struct Engine {
     pub polls_total: u64,
     pub lines_read: u64,
     pub lines_parsed: u64,
+    /// Access lines no request could be read from: nothing looked at them.
+    pub lines_unparsed: u64,
     pub excluded_observations: u64,
     enforcement_scan_after: (i64, String),
     enforcement_scan_before: i64,
@@ -649,6 +651,7 @@ impl Engine {
             polls_total: 0,
             lines_read: 0,
             lines_parsed: 0,
+            lines_unparsed: 0,
             excluded_observations: 0,
             enforcement_scan_after: scan_after,
             enforcement_scan_before: scan_before,

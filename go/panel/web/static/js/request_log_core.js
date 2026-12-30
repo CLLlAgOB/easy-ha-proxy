@@ -20,6 +20,9 @@
   const RANGES = [3600, 21600, 86400, 259200, 0];
   const DEFAULT_RANGE = 86400;
   const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "PROPFIND"];
+  // A client can send any HTTP token as the method; guardd keeps 32 characters
+  // and compares them without regard to case.
+  const METHOD = /^[!#$%&'*+\-.^_`|~0-9A-Z]+$/;
   // Filters typed as text, by the name the address and the server use.
   const TEXT_FILTERS = ["status", "client", "host", "backend", "path", "request_id", "agent"];
   const MAX_TEXT = 200;
@@ -58,8 +61,8 @@
       const value = clean(view[name]);
       if (value) query[name] = value;
     });
-    const method = clean(view.method, 10).toUpperCase();
-    if (/^[A-Z]{3,10}$/.test(method)) query.method = method;
+    const method = clean(view.method, 32).toUpperCase();
+    if (METHOD.test(method)) query.method = method;
     if (view.refused) query.refused = "1";
     const slower = slowerOf(view.slower);
     if (slower) query.slower = String(slower);
@@ -82,8 +85,8 @@
       const value = clean(params.get(name));
       if (value) view[name] = value;
     });
-    const method = clean(params.get("method"), 10).toUpperCase();
-    if (/^[A-Z]{3,10}$/.test(method)) view.method = method;
+    const method = clean(params.get("method"), 32).toUpperCase();
+    if (METHOD.test(method)) view.method = method;
     if (params.get("refused") === "1") view.refused = true;
     const slower = slowerOf(params.get("slower"));
     if (slower) view.slower = slower;
@@ -109,8 +112,8 @@
       const value = clean(view[name]);
       if (value) params[name] = value;
     });
-    const method = clean(view.method, 10).toUpperCase();
-    if (/^[A-Z]{3,10}$/.test(method)) params.method = method;
+    const method = clean(view.method, 32).toUpperCase();
+    if (METHOD.test(method)) params.method = method;
     if (view.refused) params.refused = "1";
     const slower = slowerOf(view.slower);
     if (slower) params.slower = String(slower);

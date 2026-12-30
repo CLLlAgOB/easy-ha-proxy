@@ -422,6 +422,14 @@ impl SecurityDatabase {
     }
 
     pub fn get_state(&self, key: &str, default: &str) -> String {
+        self.read_state(key)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| default.to_string())
+    }
+
+    /// `get_state` for a value that must not be mistaken for missing.
+    pub fn read_state(&self, key: &str) -> DbResult<Option<String>> {
         qr(
             &self.lock(),
             "SELECT value FROM guard_state WHERE key = ?1",
@@ -429,9 +437,7 @@ impl SecurityDatabase {
             |r| r.get::<_, String>(0),
         )
         .optional()
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| default.to_string())
+        .map_err(e)
     }
 
     fn written(&self) -> MutexGuard<'_, HashMap<String, u64>> {

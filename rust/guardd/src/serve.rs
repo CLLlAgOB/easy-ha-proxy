@@ -4,7 +4,9 @@ use guardd_core::alerts::AlertClient;
 use guardd_core::api::{
     apply_overrides, load_overrides, load_shipped_signatures, request_log_wanted,
 };
-use guardd_core::constants::{utc_now_f, DATABASE_RESET_RULE, ENGINE_FAILING_RULE, MODE_OFF};
+use guardd_core::constants::{
+    utc_now_f, DATABASE_RESET_RULE, ENGINE_FAILING_RULE, MODE_OFF, SETTINGS_UNREADABLE_RULE,
+};
 use guardd_core::engine::{self, Engine, Shared};
 use guardd_core::reqlog::RequestLog;
 use guardd_core::runtime::load_config;
@@ -105,13 +107,13 @@ fn damaged(error: &str) -> bool {
     e.contains("malformed") || e.contains("not a database") || e.contains("corrupt")
 }
 
-/// What a reset tells alertd: summary and detail.
-type ResetNote = (String, String);
+/// What a one-time notice tells alertd: summary and detail.
+type AlertNote = (String, String);
 
 /// Move a damaged database aside so a new one can start: kept for a look,
 /// only the newest such copy (older ones are removed, they only fill the
 /// disk). None when it could not be moved, else the note for alertd.
-fn quarantine(path: &str, why: &str) -> Option<ResetNote> {
+fn quarantine(path: &str, why: &str) -> Option<AlertNote> {
     let stamp = utc_now_f() as i64;
     let aside = format!("{path}.damaged-{stamp}");
     if let Err(e) = std::fs::rename(path, &aside) {
@@ -144,13 +146,13 @@ fn quarantine(path: &str, why: &str) -> Option<ResetNote> {
     ))
 }
 
-/// Tell alertd about a reset until it takes it (it may not listen yet at
-/// boot), for at most an hour; the note is the only trace in the panel.
-fn send_reset_note(alerts: Arc<AlertClient>, note: ResetNote) {
+/// Tell alertd about a reset, or settings not in use, until it takes it (it
+/// may not listen yet at boot), for at most an hour.
+fn send_note(alerts: Arc<AlertClient>, rule: &'static str, note: AlertNote) {
     std::thread::spawn(move || {
         let started = Instant::now();
         while !STOP.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(3600) {
-            if alerts.observe(DATABASE_RESET_RULE, "guardd", None, &note.0, &note.1) {
+            if alerts.observe(rule, "guardd", None, &note.0, &note.1) {
                 return;
             }
             std::thread::sleep(Duration::from_secs(15));
@@ -166,7 +168,7 @@ fn send_reset_note(alerts: Arc<AlertClient>, note: ResetNote) {
 fn open_database(
     path: &str,
     alerts: Option<&AlertClient>,
-) -> Option<(SecurityDatabase, Option<ResetNote>)> {
+) -> Option<(SecurityDatabase, Option<AlertNote>)> {
     let mut failed = 0u64;
     let mut moved_aside = false;
     let mut note = None;
@@ -308,7 +310,7 @@ pub fn run(paths: Paths) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     if let (Some(a), Some(note)) = (&alerts, reset) {
-        send_reset_note(a.clone(), note);
+        send_note(a.clone(), DATABASE_RESET_RULE, note);
     }
     let db = Arc::new(db);
     let overrides = load_overrides(&db);
@@ -355,6 +357,9 @@ pub fn run(paths: Paths) -> ExitCode {
         alerts.clone(),
         requests.clone(),
     );
+    if let (Some(a), Some(note)) = (&alerts, engine.detection.settings_note()) {
+        send_note(a.clone(), SETTINGS_UNREADABLE_RULE, note);
+    }
     eprintln!(
         "[INFO] easy-ha-proxy-guardd: Starting easy-ha-proxy-guardd (Rust): mode={} (configured {}) socket={} db={} log={} interval={}s exclusions={} networks",
         engine.enforcer.mode,

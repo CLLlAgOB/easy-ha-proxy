@@ -626,6 +626,272 @@ fn a_database_error_does_not_lose_the_batch() {
     assert_eq!(e.lines_parsed, 20);
 }
 
+// An access line no request can be read from is counted; other lines of
+// the log are not.
+#[test]
+fn unread_access_lines_are_counted() {
+    let shared = test_shared();
+    let whole = line_at(1, "203.0.113.9", "/", 200);
+    let cut = whole.split(" GET ").next().unwrap().to_string();
+    let notice = "2027-01-15T08:00:02+00:00 gw haproxy[1]: Server be_app/s1 is UP".to_string();
+    let mut e = shared.engine();
+    e.ingest_log_lines(&[whole, cut, notice], 1_800_000_000)
+        .unwrap();
+    assert_eq!((e.lines_read, e.lines_parsed, e.lines_unparsed), (3, 1, 1));
+    assert_eq!(e.health().unwrap()["log"]["lines_unparsed"], 1);
+    assert_eq!(e.detection_state()["limits"]["lines_unparsed"], 1);
+}
+
+/// An engine as after a start on this database.
+fn engine_on(db: &Arc<SecurityDatabase>) -> Engine {
+    Engine::new(
+        GuardConfig::default(),
+        db.clone(),
+        Arc::new(RwLock::new(Arc::new(SignatureEngine::builtin()))),
+        None,
+        Arc::new(RwLock::new(None)),
+    )
+}
+
+/// One request at `at`: what it asked, the answer and its size.
+fn visit(e: &mut Engine, at: i64, ip: &str, host: &str, what: &str, status: u16, size: u64) {
+    let sigs = e.sig();
+    let line = format!(
+        "2027-01-15T08:00:00+00:00 gw haproxy[1]: {ip}:40000 [15/Jan/2027:08:00:00.000] \
+         fe_https~ be_app/s1 0/0/1/2/3 {status} {size} ---- 1/1/0/0/0 0/0 id=r1 host={host} \
+         ua=curl/8.0 auth_user=- {what} HTTP/1.1"
+    );
+    let request = parse_access_line(&line, &sigs).expect("parse");
+    e.observe_request(&request, at, Some(at as f64), &sigs)
+        .unwrap();
+}
+
+fn score(e: &Engine, ip: &str, at: i64) -> i64 {
+    e.reputation(ip, at, None, None).unwrap().score
+}
+
+// The owner of a WordPress site signs in, saves a post and comes back after
+// a few hours, also after guardd was restarted: none of it is scanning.
+#[test]
+fn a_sites_own_users_are_not_scanners() {
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    let owner = "203.0.113.21";
+    let start = utc_now() - 6 * 3600;
+    let mut e = engine_on(&db);
+    visit(
+        &mut e,
+        start,
+        owner,
+        "blog.example",
+        "GET /wp-login.php",
+        200,
+        5120,
+    );
+    visit(
+        &mut e,
+        start + 9,
+        owner,
+        "blog.example",
+        "POST /wp-login.php",
+        302,
+        900,
+    );
+    assert_eq!(score(&e, owner, start + 10), 0);
+    e.stop();
+
+    let mut e = engine_on(&db);
+    let later = start + 3 * 3600;
+    visit(
+        &mut e,
+        later,
+        owner,
+        "blog.example",
+        "POST /wp-login.php",
+        302,
+        900,
+    );
+    visit(
+        &mut e,
+        later + 5,
+        owner,
+        "blog.example",
+        "POST /wp-admin/post.php",
+        302,
+        800,
+    );
+    assert_eq!(score(&e, owner, later + 6), 0);
+    // The statistics on the rules page agree.
+    assert_eq!(e.detection_state()["stats"], json!([]));
+
+    // The same redirect from a site that never served a WordPress page.
+    visit(
+        &mut e,
+        later,
+        owner,
+        "shop.example",
+        "GET /wp-login.php",
+        302,
+        300,
+    );
+    assert_eq!(score(&e, owner, later + 1), 35);
+}
+
+// A 304 is the application answering, on every path under it.
+#[test]
+fn an_unchanged_page_is_a_served_page() {
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    let mut e = engine_on(&db);
+    let (user, now) = ("203.0.113.22", utc_now());
+    visit(
+        &mut e,
+        now - 9000,
+        user,
+        "ci.example",
+        "GET /jenkins/",
+        304,
+        180,
+    );
+    assert_eq!(score(&e, user, now - 9000), 0);
+    visit(
+        &mut e,
+        now - 8000,
+        user,
+        "ci.example",
+        "GET /jenkins/",
+        200,
+        9000,
+    );
+    for page in ["a", "b", "c", "d", "e"] {
+        let what = format!("GET /jenkins/job/{page}/");
+        visit(&mut e, now, user, "ci.example", &what, 304, 180);
+    }
+    assert_eq!(score(&e, user, now), 0, "304s are all of one size");
+}
+
+// Coming back is not scanning by itself: one kind of guessable path,
+// answered by a redirect or by the application that is there.
+#[test]
+fn coming_back_to_one_application_is_not_a_ban() {
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    let mut e = engine_on(&db);
+    let (at, later) = (utc_now() - 4 * 3600, utc_now());
+    // Nobody has seen this site serve WordPress: counted, but not twice.
+    for t in [at, later] {
+        visit(
+            &mut e,
+            t,
+            "203.0.113.23",
+            "new.example",
+            "GET /wp-admin/",
+            302,
+            300,
+        );
+    }
+    assert_eq!(score(&e, "203.0.113.23", later), 35);
+    // Jenkins sends a visitor without a session to its sign-in with a 403.
+    visit(
+        &mut e,
+        at,
+        "203.0.113.24",
+        "ci.example",
+        "GET /jenkins/login",
+        200,
+        7000,
+    );
+    for t in [at, later] {
+        visit(
+            &mut e,
+            t,
+            "203.0.113.25",
+            "ci.example",
+            "GET /jenkins/",
+            403,
+            300,
+        );
+    }
+    assert_eq!(score(&e, "203.0.113.25", later), 35);
+    // Nor a sign-in challenge before the page, or a page that is gone.
+    let user = "192.0.2.31";
+    for t in [at, later] {
+        for status in [401, 404, 410] {
+            visit(&mut e, t, user, "ci.example", "GET /jenkins/x", status, 300);
+        }
+        visit(&mut e, t, user, "ci.example", "GET /jenkins/", 200, 9000);
+    }
+    assert_eq!(score(&e, user, later), 35);
+    // A scanner is still one: missing pages where there is no such
+    // application, or more than one kind.
+    let (missing, wide) = ("198.51.100.26", "192.0.2.27");
+    for t in [at, later] {
+        visit(
+            &mut e,
+            t,
+            missing,
+            "new.example",
+            "GET /jenkins/x",
+            404,
+            300,
+        );
+        visit(&mut e, t, wide, "new.example", "GET /wp-admin/", 302, 300);
+        visit(&mut e, t, wide, "new.example", "GET /jenkins/", 302, 300);
+    }
+    assert_eq!(score(&e, missing, later), 65);
+    let recurring = |ip: &str| {
+        let events = db.events_for(ip, 0, 50).unwrap();
+        events.iter().any(|ev| ev.event_type == EVENT_RECURRING)
+    };
+    assert!(recurring(missing) && recurring(wide));
+    assert!(!recurring("203.0.113.23") && !recurring("203.0.113.25"));
+}
+
+// Only a page of the site's own is remembered: not a catch-all page, an
+// answer to OPTIONS, or a decisive path.
+#[test]
+fn only_a_real_application_excuses_its_redirects() {
+    let db = Arc::new(SecurityDatabase::open(":memory:").unwrap());
+    let mut e = engine_on(&db);
+    let (someone, scanner, now) = ("203.0.113.28", "198.51.100.29", utc_now());
+    for path in ["/wp-login.php", "/jenkins/", "/phpmyadmin/"] {
+        let what = format!("GET {path}");
+        visit(&mut e, now, someone, "spa.example", &what, 200, 1477);
+    }
+    visit(
+        &mut e,
+        now,
+        someone,
+        "api.example",
+        "OPTIONS /wp-login.php",
+        200,
+        100,
+    );
+    visit(
+        &mut e,
+        now,
+        someone,
+        "leak.example",
+        "GET /.git/config",
+        200,
+        500,
+    );
+    for (ip, host, what) in [
+        ("192.0.2.29", "spa.example", "GET /wp-login.php"),
+        ("192.0.2.30", "api.example", "GET /wp-admin/"),
+    ] {
+        visit(&mut e, now, ip, host, what, 301, 200);
+        assert_eq!(score(&e, ip, now), 35, "{host}");
+    }
+    visit(
+        &mut e,
+        now,
+        scanner,
+        "leak.example",
+        "GET /.git/config",
+        302,
+        200,
+    );
+    assert!(score(&e, scanner, now) >= 60);
+}
+
 // A log file put back by a restore (a new inode, yesterday's lines) is
 // not fed to detection again: lines older than the newest one read before
 // are skipped up to the end of the file, and what comes after is read.

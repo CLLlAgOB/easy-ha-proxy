@@ -54,6 +54,8 @@ test("every sentence with a name or a number in it is in the Russian catalogue",
 });
 
 test("names and numbers keep their place in the translated sentence", () => {
+  assert.equal(say("Saved entries that are not in use (2): custom:a: unknown category; b.example: invalid"),
+    "Сохранённые записи, которые не действуют (2): custom:a: unknown category; b.example: invalid");
   assert.equal(say("UDP forward dns-main runs on its backup backend"), "UDP-форвард dns-main работает через резервный бэкенд");
   assert.equal(say("The certificate for a.example.com expires in 9 days"), "Сертификат a.example.com истекает через 9 дн.");
   assert.equal(say("Mail cannot be delivered: 3 message(s) waiting, the oldest for 25 min"),

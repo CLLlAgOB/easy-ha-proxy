@@ -51,6 +51,15 @@ test("an address the page did not write is checked, not trusted", () => {
   assert.deepEqual(core.viewFromQuery("?range=0"), {range: 0});
 });
 
+test("a row's method can be searched for, however odd it is", () => {
+  for (const method of ["GO", "M-SEARCH", "RDG_OUT_DATA", "GETGETGETGET"]) {
+    const view = core.viewFromQuery(`?${new URLSearchParams(core.viewQuery({method}))}`);
+    assert.deepEqual(view, {method});
+    assert.equal(core.searchParams(view, 1).method, method);
+  }
+  assert.deepEqual(core.viewFromQuery("?method=<GET>"), {});
+});
+
 test("the server is asked for the period from now, without the panel's own requests", () => {
   assert.deepEqual(core.searchParams({}, 100000.7), {since: String(100000 - 86400), hide_admin: "1"});
   assert.deepEqual(core.searchParams({range: 3600}, 100000), {since: "96400", hide_admin: "1"});

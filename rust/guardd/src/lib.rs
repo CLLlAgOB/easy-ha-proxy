@@ -166,6 +166,12 @@ mod tests {
         assert!(is_unusual_method_probe("TRACE", "web"));
         assert!(is_unusual_method_probe("PROPFIND", "web"));
         assert!(!is_unusual_method_probe("PROPFIND", "webdav"));
+        for odd in ["get", "GO", "M-SEARCH", "GETGETGETGET"] {
+            assert!(is_unusual_method_probe(odd, "web"), "{odd}");
+        }
+        for usual in ["GET", "PURGE", "RDG_OUT_DATA"] {
+            assert!(!is_unusual_method_probe(usual, "web"), "{usual}");
+        }
     }
 
     #[test]

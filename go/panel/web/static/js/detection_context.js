@@ -81,8 +81,25 @@
     el("dc-mode-value").querySelector('[value="enforce"]').disabled = (state.warning_only || []).includes(id);
   }
 
+  // Stored settings the engine could not read: said until they are replaced.
+  function renderUnread() {
+    const dropped = state.settings_dropped || [];
+    let text = "", values = {};
+    if (state.settings_unreadable) {
+      text = t("The saved settings could not be read ({error}). No exception, rule mode, site rule or profile is in use, and nothing can be saved here until you start over. A copy of the old settings stays in the engine's database.");
+      values = { error: state.settings_unreadable };
+    } else if (dropped.length) {
+      text = t("Saved entries that could not be read and are not in use ({count}): {list}. The next save removes them from the settings; a copy stays in the engine's database.");
+      values = { count: dropped.length, list: dropped.join("; ") };
+    }
+    el("dc-unread").textContent = text.replace(/\{(\w+)\}/g, (match, name) => String(values[name]));
+    el("dc-unread").hidden = !text;
+    el("dc-start-over").hidden = !state.settings_unreadable;
+  }
+
   function render() {
     const config = state.config;
+    renderUnread();
     const ids = [...state.builtin_ids, ...config.rules.map((r) => r.id)].sort();
     const labels = new Map(config.rules.map((r) => [r.id, `${r.hosts.join(", ")} · ${r.value} (${r.id})`]));
     choices("dc-ex-rule", ids, labels);
@@ -98,7 +115,7 @@
       r.expires ? window.EasyHaProxyTime.date(r.expires * 1000) : "—", button("Remove", () => change((next) => { next.exceptions = next.exceptions.filter((entry) => entry.id !== r.id); }))]));
     table("dc-profiles", ["Site", "Profile", "Methods", "Expected routes", ""], Object.entries(config.profiles).map(([host, name]) => [host, name, state.profiles[name].methods.join(", "), state.profiles[name].routes.join(", ") || "—", button("Remove", () => change((next) => { delete next.profiles[host]; }))]));
     table("dc-stats", ["Rule", "Hits", "Unique IPs", "Observation", "Trusted warning", "Exception", "Hits in scoring mode", "Sites"], state.stats.map((r) => [r.id, r.hits, `${r.unique_ips}${r.unique_ips_capped ? "+" : ""}`, r.observe, r.trusted, r.excepted, r.enforce, siteLinks(r)]));
-    el("dc-capacity").textContent = `${t("Tracked IP/site pairs")}: ${state.limits.tracked_now}/${state.limits.tracked} · ${t("Capacity evictions")}: ${state.limits.evictions} · ${t("State errors")}: ${state.limits.state_errors || 0}`;
+    el("dc-capacity").textContent = `${t("Tracked IP/site pairs")}: ${state.limits.tracked_now}/${state.limits.tracked} · ${t("Capacity evictions")}: ${state.limits.evictions} · ${t("State errors")}: ${state.limits.state_errors || 0} · ${t("Log lines without a readable request")}: ${state.limits.lines_unparsed || 0}`;
     if (state.login_source) {
       const source = state.login_source;
       el("dc-capacity").textContent += ` · Authelia: ${t(source.enabled ? (source.error ? "Log unavailable" : "JSON log enabled") : "Log disabled")} · ${t("Log lag, bytes")}: ${source.lag_bytes} · ${t("Dropped observations")}: ${source.dropped}`;
@@ -151,10 +168,12 @@
 
   function identifier(prefix) { return `${prefix}:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }
 
+  // Settings hold only plain names as methods; for any other one the field stays
+  // empty, which means all methods.
   function prepareException(row, host, method, path) {
     el("dc-ex-rule").value = row.id;
     el("dc-ex-host").value = host;
-    el("dc-ex-methods").value = method;
+    el("dc-ex-methods").value = /^[A-Z]{3,16}$/.test(method) ? method : "";
     el("dc-ex-statuses").value = el("dc-status").value;
     el("dc-ex-match").value = "exact";
     el("dc-ex-value").value = path;
@@ -204,6 +223,7 @@
     if (!el("dc-preview")) return;
     el("dc-preview").addEventListener("submit", preview);
     el("dc-refresh").addEventListener("click", load);
+    el("dc-start-over").addEventListener("click", () => change((next) => { next.start_over = true; }));
     el("dc-rule-form").addEventListener("submit", (event) => { event.preventDefault(); change((next) => next.rules.push({ id: identifier("custom"), ...scope("dc-rule"), category: el("dc-rule-category").value, mode: el("dc-rule-mode").value })); });
     el("dc-exception-form").addEventListener("submit", (event) => {
       event.preventDefault();

@@ -46,6 +46,19 @@ const WEBDAV_METHODS: &[&str] = &[
     "LOCK",
     "UNLOCK",
 ];
+/// Long or oddly spelled methods real clients use: Remote Desktop Gateway,
+/// Outlook Anywhere, file transfer services and versioned WebDAV.
+const KNOWN_LONG_METHODS: &[&str] = &[
+    "RDG_IN_DATA",
+    "RDG_OUT_DATA",
+    "RPC_IN_DATA",
+    "RPC_OUT_DATA",
+    "BITS_POST",
+    "CCM_POST",
+    "BASELINE-CONTROL",
+    "VERSION-CONTROL",
+    "MKWORKSPACE",
+];
 
 #[derive(Debug, Deserialize)]
 struct SignatureFile {
@@ -678,7 +691,8 @@ pub fn is_proto_ua_mismatch(protocol: &str, user_agent: &str) -> bool {
         && modern_browser_ua_regex().is_match(user_agent)
 }
 
-/// True when a request uses TRACE/TRACK/CONNECT/DEBUG or a WebDAV method outside a webdav profile.
+/// True when a request uses TRACE/TRACK/CONNECT/DEBUG, a WebDAV method outside
+/// a webdav profile, or something that does not even look like a method.
 pub fn is_unusual_method_probe(method: &str, profile: &str) -> bool {
     if method.is_empty() {
         return false;
@@ -689,7 +703,9 @@ pub fn is_unusual_method_probe(method: &str, profile: &str) -> bool {
     if WEBDAV_METHODS.contains(&method) {
         return profile != "webdav";
     }
-    false
+    let looks_like_one =
+        (3..=10).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
+    !looks_like_one && !KNOWN_LONG_METHODS.contains(&method)
 }
 
 const DEFAULT_FETCH_AND_RUN_PATTERN: &str = r"(?:^|[;&|]\s*)(?:(?:wget|curl)\s+(?=[^;&|\r\n]{0,384}(?:https?|ftp)://)|tftp\s+(?:-g\b|-r\b|[0-9])|chmod\s+\+?x\b|busybox\s+(?:wget|curl|tftp)\b)";

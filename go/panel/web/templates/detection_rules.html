@@ -30,6 +30,8 @@
   <div class="card-header"><h2 id="dc-settings-title">Context and observation</h2><button class="btn" type="button" id="dc-refresh">Refresh statistics</button></div>
   <p class="mon-sub">New rules start in observation. Trusted addresses only produce warnings; observations never turn into old ban points after a mode change. HAProxy hard limits stay active.</p>
   <p class="dr-result" id="dc-message" role="status" aria-live="polite" data-i18n-skip translate="no"></p>
+  <p class="dr-result error" id="dc-unread" role="alert" data-i18n-skip translate="no" hidden></p>
+  <p class="dc-actions"><button class="btn" type="button" id="dc-start-over" hidden>Start over with empty settings</button></p>
   <details class="dc-section"><summary>Site rules</summary>
     <form class="dc-grid" id="dc-rule-form">
       <label>Site<input class="form-input" id="dc-rule-host" required maxlength="253" placeholder="app.example.com"></label>
