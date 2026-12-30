@@ -89,6 +89,7 @@
           <td class="mono">{{ u.name }}</td>
           <td class="mono">{{ u.listen_port }}/udp</td>
           <td><span class="mono" data-i18n-skip translate="no">{{ u.backend_host }}:{{ u.backend_port }}</span>
+            {% if (udp_status.skipped or {}).get(u.name) %}<span class="tag tag-warn">Not running: the backend name does not resolve</span>{% endif %}
             {% if u.servers_preset %}<div class="table-meta">Backend set: <span data-i18n-skip translate="no">{{ u.servers_preset }}</span></div>{% endif %}</td>
           <td>
             {% if u.backup_host %}

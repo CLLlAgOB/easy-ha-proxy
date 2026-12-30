@@ -41,6 +41,7 @@
     "Checked by TCP port": "Проверка: TCP-порт",
     "Traffic goes to the backup: the main backend does not answer": "Трафик идёт на резерв: основной бэкенд не отвечает",
     "The main backend does not answer": "Основной бэкенд не отвечает",
+    "Not running: the backend name does not resolve": "Не работает: имя бэкенда не определяется",
     "Main backend answers": "Основной бэкенд отвечает",
     "With a backup, the main backend is checked every 5 seconds. After three missed checks in a row the forward sends to the backup, and returns once the main backend has answered for 30 seconds; flows already under way move at once. The backup is checked the same way and is not used while it does not answer either.": "Если задан резерв, основной бэкенд проверяется каждые 5 секунд. После трёх неудачных проверок подряд форвард переключается на резерв и возвращается, когда основной бэкенд отвечает 30 секунд подряд; уже идущие потоки переходят сразу. Резерв проверяется так же и не используется, пока тоже не отвечает."
   }

@@ -135,6 +135,17 @@ type storeDatabase struct {
 	mu   sync.Mutex
 	db   *sql.DB
 	path string
+	// unsaved holds the states the file did not take (a full or read-only
+	// disk): the engine reads them first, so it still sends each message once.
+	unsaved map[[2]string]AlertState
+	// memory is set while the file cannot be opened and db is in memory.
+	memory bool
+	// ended holds the alerts that ended meanwhile: the file may have them open.
+	ended map[[2]string]bool
+	// trouble is why the file cannot be used, damage why it must be replaced,
+	// and resetNote what became of a damaged one until the alert is raised.
+	trouble, damage, resetNote string
+	lastOpen                   int64
 }
 
 // operation shares the connection and its lock but tracks errors for a
@@ -144,7 +155,7 @@ func (s *Store) operation() *Store {
 }
 
 // NewStore opens or creates the alert database at path; "" keeps it in
-// memory (tests).
+// memory.
 func NewStore(path string) (*Store, error) {
 	dsn := "file::memory:"
 	fresh := true
@@ -179,7 +190,7 @@ func NewStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
 	}
-	s := &Store{storeDatabase: &storeDatabase{db: db, path: path}}
+	s := &Store{storeDatabase: &storeDatabase{db: db, path: path, unsaved: map[[2]string]AlertState{}, ended: map[[2]string]bool{}}}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -257,6 +268,9 @@ func (s *Store) keep(err error) error {
 	if err != nil && s.err == nil {
 		s.err = err
 	}
+	if damagedFile(err) && s.path != "" && !s.memory {
+		s.damage = err.Error()
+	}
 	return err
 }
 
@@ -282,12 +296,12 @@ func scanState(r rowScanner) (AlertState, error) {
 }
 
 func (s *Store) states(query string, args ...any) []AlertState {
+	out := []AlertState{}
 	rows, err := s.db.Query("SELECT "+stateColumns+" FROM alert_state "+query, args...)
 	if s.keep(err) != nil {
-		return []AlertState{}
+		return out
 	}
 	defer rows.Close()
-	out := []AlertState{}
 	for rows.Next() {
 		st, err := scanState(rows)
 		if s.keep(err) != nil {
@@ -302,6 +316,13 @@ func (s *Store) states(query string, args ...any) []AlertState {
 func (s *Store) GetState(rule, subject string) (AlertState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.getState(rule, subject)
+}
+
+func (s *Store) getState(rule, subject string) (AlertState, bool) {
+	if st, ok := s.unsaved[[2]string{rule, subject}]; ok {
+		return st, true
+	}
 	st, err := scanState(s.db.QueryRow("SELECT "+stateColumns+" FROM alert_state WHERE rule = ? AND subject = ?", rule, subject))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AlertState{}, false
@@ -321,7 +342,7 @@ func (s *Store) PutState(st AlertState) {
 	if st.TriggerDelay != nil {
 		trigger = *st.TriggerDelay
 	}
-	_, _ = s.exec(`INSERT INTO alert_state (
+	_, err := s.exec(`INSERT INTO alert_state (
             rule, subject, state, severity, since_ts, first_seen_ts,
             last_seen_ts, last_notified_ts, notify_count, summary,
             detail, trigger_delay, recipient
@@ -340,6 +361,22 @@ func (s *Store) PutState(st AlertState) {
             recipient = excluded.recipient`,
 		st.Rule, st.Subject, st.State, st.Severity, st.SinceTS, st.FirstSeenTS, st.LastSeenTS, st.LastNotifiedTS,
 		st.NotifyCount, st.Summary, st.Detail, trigger, st.Recipient)
+	key := [2]string{st.Rule, st.Subject}
+	// One nobody was told of is not over: the file knows whether somebody was.
+	if st.State == StateOK && st.NotifyCount > 0 {
+		s.noteEnded(key)
+	}
+	// A row that could not be read either is not trusted to the file.
+	if err == nil && s.err == nil {
+		delete(s.unsaved, key)
+		return
+	}
+	if known, ok := s.getState(st.Rule, st.Subject); ok {
+		st.FirstSeenTS = known.FirstSeenTS
+		st.AcknowledgedTS, st.AcknowledgedBy, st.MutedUntil = known.AcknowledgedTS, known.AcknowledgedBy, known.MutedUntil
+	}
+	st.StaleSinceTS = 0
+	s.holdUnsaved(key, st)
 }
 
 // SetQuiet is set_quiet. It reports whether the alert exists, and an error
@@ -356,45 +393,60 @@ func (s *Store) SetQuiet(rule, subject string, ackTS int64, ackBy string, mutedU
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	key := [2]string{rule, subject}
+	if st, ok := s.unsaved[key]; ok {
+		st.AcknowledgedTS, st.AcknowledgedBy, st.MutedUntil = ackTS, ackBy, mutedUntil
+		s.unsaved[key] = st
+		return true, err
+	}
 	return n > 0, err
 }
 
 func (s *Store) ClearAcknowledgement(rule, subject string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.exec("UPDATE alert_state SET acknowledged_ts = 0, acknowledged_by = '' WHERE rule = ? AND subject = ?", rule, subject)
+	_, err := s.exec("UPDATE alert_state SET acknowledged_ts = 0, acknowledged_by = '' WHERE rule = ? AND subject = ?", rule, subject)
+	s.follow(err, rule, subject, func(st *AlertState) { st.AcknowledgedTS, st.AcknowledgedBy = 0, "" })
 }
 
 func (s *Store) DropState(rule, subject string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.exec("DELETE FROM alert_state WHERE rule = ? AND subject = ?", rule, subject)
+	s.noteEnded([2]string{rule, subject})
+	if _, err := s.exec("DELETE FROM alert_state WHERE rule = ? AND subject = ?", rule, subject); err == nil {
+		delete(s.unsaved, [2]string{rule, subject})
+		return
+	}
+	s.holdUnsaved([2]string{rule, subject}, AlertState{Rule: rule, Subject: subject, State: StateOK})
 }
 
 func (s *Store) MarkStale(rule, subject string, since int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _ = s.exec("UPDATE alert_state SET stale_since_ts = ? WHERE rule = ? AND subject = ?", since, rule, subject)
+	_, err := s.exec("UPDATE alert_state SET stale_since_ts = ? WHERE rule = ? AND subject = ?", since, rule, subject)
+	s.follow(err, rule, subject, func(st *AlertState) { st.StaleSinceTS = since })
 }
 
 func (s *Store) OpenStates() []AlertState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.states("WHERE state != ? ORDER BY since_ts DESC", StateOK)
+	return s.openStates()
+}
+
+func (s *Store) openStates() []AlertState {
+	return s.withUnsaved(s.states("WHERE state != ? ORDER BY since_ts DESC", StateOK), func(state string) bool { return state != StateOK })
 }
 
 func (s *Store) ActiveAlerts() []AlertState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.states("WHERE state = ? ORDER BY since_ts DESC", StateFiring)
+	return s.withUnsaved(s.states("WHERE state = ? ORDER BY since_ts DESC", StateFiring), func(state string) bool { return state == StateFiring })
 }
 
 func (s *Store) AddEvent(ev AlertEvent) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	res, err := s.exec("INSERT INTO alert_events (ts, rule, subject, transition, severity, summary, detail, delivered, delivery_error) "+
-		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", ev.TS, ev.Rule, ev.Subject, ev.Transition, ev.Severity, ev.Summary,
-		ev.Detail, ev.Delivered, ev.DeliveryError)
+	res, err := s.insertEvent(ev)
 	if err != nil {
 		return 0
 	}
@@ -402,7 +454,16 @@ func (s *Store) AddEvent(ev AlertEvent) int64 {
 	return id
 }
 
+func (s *Store) insertEvent(ev AlertEvent) (sql.Result, error) {
+	return s.exec("INSERT INTO alert_events (ts, rule, subject, transition, severity, summary, detail, delivered, delivery_error) "+
+		"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", ev.TS, ev.Rule, ev.Subject, ev.Transition, ev.Severity, ev.Summary,
+		ev.Detail, ev.Delivered, ev.DeliveryError)
+}
+
 func (s *Store) SetDelivery(eventID int64, delivered, errMsg string) {
+	if eventID == 0 {
+		return // the event itself could not be written
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r := []rune(errMsg); len(r) > MaxTextChars {
@@ -414,6 +475,10 @@ func (s *Store) SetDelivery(eventID int64, delivered, errMsg string) {
 func (s *Store) Events(f EventFilter) (int, []AlertEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.events(f)
+}
+
+func (s *Store) events(f EventFilter) (int, []AlertEvent) {
 	var clauses []string
 	var params []any
 	if f.Rule != "" {
@@ -500,15 +565,6 @@ func (s *Store) DeleteEvents(ids []int64, everything bool, before int64) (int, e
 	return int(n), err
 }
 
-func (s *Store) NotificationsSince(since int64) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var n int
-	s.keep(s.db.QueryRow("SELECT COUNT(*) FROM alert_events WHERE ts >= ? AND transition IN (?, ?)",
-		since, TransitionFired, TransitionRepeated).Scan(&n))
-	return n
-}
-
 // Prune is prune: history and resolved state past the retention period, the
 // row caps, then an incremental vacuum.
 func (s *Store) Prune(now int64) {
@@ -536,7 +592,12 @@ func (s *Store) Prune(now int64) {
 	if s.keep(tx.Commit()) != nil {
 		return
 	}
-	_, _ = s.db.Exec("PRAGMA incremental_vacuum")
+	// It frees one page a row: the rows have to be read to the end.
+	if rows, err := s.db.Query("PRAGMA incremental_vacuum"); err == nil {
+		for rows.Next() {
+		}
+		_ = rows.Close()
+	}
 }
 
 func (s *Store) Stats() StoreStats {

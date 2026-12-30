@@ -29,6 +29,8 @@
     "{site}: slow-response alerts are off for this site",
     "UDP forward {name} runs on its backup backend",
     "UDP forward {name} works through its main backend again",
+    "UDP forward {name} is not running: its backend name {host} does not resolve",
+    "UDP forward {name} is running: its backend name resolves",
     "The certificate for {domain} expires in {days:n} days",
     "The certificate for {domain} expired {days:n} days ago",
     "Certificate issuance failed for {domain}",

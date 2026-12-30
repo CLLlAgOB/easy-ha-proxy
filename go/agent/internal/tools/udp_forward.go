@@ -44,7 +44,14 @@ type UDPForwardOptions struct {
 	FailoverPath string
 	ResolveIPv4  func(host string) (string, error)
 	SysctlRoot   string
-	Now          func() time.Time
+	// SkipUnresolved leaves out a forward whose backend name does not resolve
+	// instead of refusing the whole file: at boot the resolver can be later
+	// than this gateway, and the other forwards must not wait for it.
+	SkipUnresolved bool
+	Now            func() time.Time
+
+	known     *pyyaml.Map // host -> the address the installed rules have
+	resolveBy time.Time   // the end of all lookups together
 }
 
 func envOrDefault(k, def string) string {
@@ -97,12 +104,14 @@ type UDPBackup struct {
 type UDPForward struct {
 	Name                     string
 	ListenStart, ListenEnd   int
-	BackendIP                string
+	BackendHost              string
+	BackendIP                string // "" when it did not resolve
 	BackendStart, BackendEnd int
 	BanCheck, ZeroTrust      bool
 	Backup                   *UDPBackup
 	Active, TargetIP         string
 	TargetStart              int
+	Kept                     bool // it runs on its installed rule, whoever that names
 }
 
 type udpConfigError struct{ msg string }
@@ -177,14 +186,66 @@ func strOr(v any) string {
 
 func pyStripSpace(s string) string { return strings.TrimFunc(s, unicode.IsSpace) }
 
-func (o UDPForwardOptions) resolveIPv4(host string) (string, error) {
+// resolveIPv4 finds a backend's address. While rules are installed the address
+// they use stands in for a name that does not resolve just now: a DNS outage
+// must not stop a forward that works.
+func (o UDPForwardOptions) resolveIPv4(host string, logw io.Writer) (string, error) {
+	ip, err := o.lookupIPv4(host)
+	if err == nil || o.known == nil {
+		return ip, err
+	}
+	known, perr := netip.ParseAddr(pyStrValue(o.known.Value(host)))
+	if perr != nil || !known.Is4() {
+		return "", err
+	}
+	udpLog(logw, fmt.Sprintf("%s; using its last address %s", err.Error(), known))
+	return known.String(), nil
+}
+
+// addressesPath is where the addresses of the installed rules are kept.
+func (o UDPForwardOptions) addressesPath() string {
+	return filepath.Join(filepath.Dir(o.StatePath), "udp-addresses.json")
+}
+
+func (o UDPForwardOptions) loadAddresses() *pyyaml.Map {
+	raw, err := hostfile.ReadRegular(o.addressesPath(), udpFailoverMaxSize)
+	if err != nil {
+		return nil
+	}
+	v, _ := pyyaml.JSONLoads(raw)
+	m, _ := v.(*pyyaml.Map)
+	return m
+}
+
+func udpAddresses(forwards []UDPForward) *pyyaml.Map {
+	out := pyyaml.NewMap()
+	for _, f := range forwards {
+		if f.BackendIP != "" {
+			out.Set(f.BackendHost, f.BackendIP)
+		}
+		if f.Backup != nil && f.Backup.IP != "" {
+			out.Set(f.Backup.Host, f.Backup.IP)
+		}
+	}
+	return out
+}
+
+func (o UDPForwardOptions) lookupIPv4(host string) (string, error) {
 	if a, err := netip.ParseAddr(host); err == nil && a.Is4() {
 		return a.String(), nil
 	}
 	if o.ResolveIPv4 != nil {
 		return o.ResolveIPv4(host)
 	}
-	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", host)
+	ctx := context.Background()
+	if o.SkipUnresolved { // the other forwards wait for this one
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, o.resolveBy)
+		defer cancel()
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 	if err != nil {
 		reason := "[Errno -2] Name or service not known"
 		var de *net.DNSError
@@ -275,9 +336,12 @@ func (o UDPForwardOptions) normalizeForward(raw any, logw io.Writer) (*UDPForwar
 		}
 		return nil, cfgErr("forward %s is missing backend_host", label)
 	}
-	backendIP, err := o.resolveIPv4(backendHost)
+	backendIP, err := o.resolveIPv4(backendHost, logw)
 	if err != nil {
-		return nil, err
+		if !o.SkipUnresolved {
+			return nil, err
+		}
+		backendIP = ""
 	}
 	if isLoopback(backendIP) {
 		return nil, cfgErr("backend_host must not resolve to a loopback address; use a container or LAN backend")
@@ -296,7 +360,7 @@ func (o UDPForwardOptions) normalizeForward(raw any, logw io.Writer) (*UDPForwar
 	if name == "" {
 		name = fmt.Sprintf("udp%d", ls)
 	}
-	return &UDPForward{Name: name, ListenStart: ls, ListenEnd: le, BackendIP: backendIP, BackendStart: bs, BackendEnd: be,
+	return &UDPForward{Name: name, ListenStart: ls, ListenEnd: le, BackendHost: backendHost, BackendIP: backendIP, BackendStart: bs, BackendEnd: be,
 		BanCheck: pyTruthy(getOr(m, "ban_check", true)), ZeroTrust: pyTruthy(getOr(m, "zero_trust", false)), Backup: backup,
 		Active: "primary", TargetIP: backendIP, TargetStart: bs}, nil
 }
@@ -318,7 +382,7 @@ func (o UDPForwardOptions) normalizeBackup(m *pyyaml.Map, backendIP string, bs, 
 	if host == "" {
 		return nil, nil
 	}
-	ip, err := o.resolveIPv4(host)
+	ip, err := o.resolveIPv4(host, logw)
 	if err != nil {
 		label := "None"
 		if v, ok := m.Get("name"); ok {
@@ -474,6 +538,46 @@ func setActive(forwards []UDPForward, failover map[string]bool) {
 	}
 }
 
+// splitUnresolved separates the forwards that have an address to send to from
+// those that wait for their backend's name, as name -> host. One that keeps
+// its installed rule is both.
+func splitUnresolved(forwards []UDPForward) ([]UDPForward, *pyyaml.Map) {
+	ready, waiting := []UDPForward{}, pyyaml.NewMap()
+	for _, f := range forwards {
+		if f.TargetIP == "" || f.Kept {
+			waiting.Set(f.Name, f.BackendHost)
+		}
+		if f.TargetIP != "" {
+			ready = append(ready, f)
+		}
+	}
+	return ready, waiting
+}
+
+// keepInstalled gives a forward without an address the one its installed rule
+// has: a name that does not resolve must not stop a forward that works. Before
+// the first apply after an update there is no address file, and the rule is the
+// only record of the name's address. Otherwise the rule can be for another
+// backend; it stays, and the forward still waits for its name.
+func (o UDPForwardOptions) keepInstalled(forwards []UDPForward, installed map[int]string, logw io.Writer) {
+	failover := o.loadFailover()
+	for i := range forwards {
+		f := &forwards[i]
+		host, port, err := net.SplitHostPort(installed[f.ListenStart])
+		if f.TargetIP != "" || err != nil {
+			continue
+		}
+		udpLog(logw, fmt.Sprintf("backend name %s of forward %s does not resolve; its installed rule stays, to %s", f.BackendHost, f.Name, host))
+		f.TargetIP = host
+		if o.known == nil && !failover[f.Name] && (f.Backup == nil || f.Backup.IP != host) {
+			f.BackendIP = host
+			continue
+		}
+		f.TargetStart, _ = strconv.Atoi(port)
+		f.Kept = true
+	}
+}
+
 func healthTargetsJSON(forwards []UDPForward) string {
 	items := []any{}
 	for _, f := range forwards {
@@ -481,7 +585,10 @@ func healthTargetsJSON(forwards []UDPForward) string {
 			continue
 		}
 		m := pyyaml.NewMap()
-		var backup, port any
+		var primary, backup, port any
+		if f.BackendIP != "" {
+			primary = f.BackendIP
+		}
 		if f.Backup.IP != "" {
 			backup = f.Backup.IP
 		}
@@ -492,7 +599,7 @@ func healthTargetsJSON(forwards []UDPForward) string {
 		m.Set("check", f.Backup.Check)
 		m.Set("health_port", port)
 		m.Set("name", f.Name)
-		m.Set("primary", f.BackendIP)
+		m.Set("primary", primary)
 		items = append(items, m)
 	}
 	s, _ := pyyaml.JSONDumps(items, true, false)
@@ -794,8 +901,8 @@ func pyISO(t time.Time) string {
 	return t.Format("2006-01-02T15:04:05.000000") + "+00:00"
 }
 
-func (o UDPForwardOptions) writeState(state *pyyaml.Map) error {
-	dir := filepath.Dir(o.StatePath)
+func writeState(path string, state *pyyaml.Map) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o777); err != nil {
 		return err
 	}
@@ -803,7 +910,7 @@ func (o UDPForwardOptions) writeState(state *pyyaml.Map) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(o.StatePath)+".*")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
@@ -821,7 +928,7 @@ func (o UDPForwardOptions) writeState(state *pyyaml.Map) error {
 	if err := os.Chmod(name, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(name, o.StatePath)
+	return os.Rename(name, path)
 }
 
 func (o UDPForwardOptions) applyForwards(forwards []UDPForward, stdout io.Writer) error {
@@ -838,6 +945,14 @@ func (o UDPForwardOptions) applyForwards(forwards []UDPForward, stdout io.Writer
 	if err := r.ensureScaffolding(); err != nil {
 		return err
 	}
+	_, rules, err := r.run("", false, "-t", "nat", "-S", udpNatPre)
+	if err != nil {
+		return err
+	}
+	installed := udpTargets(strings.Split(rules, "\n"))
+	o.keepInstalled(forwards, installed, stdout)
+	addresses := udpAddresses(forwards)
+	forwards, waiting := splitUnresolved(forwards)
 	commands := BuildUDPRuleCommandsExempt(forwards, o.BanSet, o.AuthSet, o.exemptSet())
 	if err := r.restore(commands, "", []string{"raw", "nat", "filter"}); err != nil {
 		return err
@@ -845,16 +960,24 @@ func (o UDPForwardOptions) applyForwards(forwards []UDPForward, stdout io.Writer
 	if err := r.syncOtherForwardFilters(commands); err != nil {
 		return err
 	}
+	dropStaleFlows(installed, udpTargets(commandLines(commands)), stdout)
 	now := time.Now
 	if o.Now != nil {
 		now = o.Now
 	}
 	state := udpStatePayload(forwards, now())
-	if err := o.writeState(state); err != nil {
+	if waiting.Len() > 0 {
+		state.Set("skipped", waiting)
+	}
+	if err := writeState(o.addressesPath(), addresses); err != nil {
+		udpLog(stdout, fmt.Sprintf("the backends' addresses were not saved: %v", err))
+	}
+	if err := writeState(o.StatePath, state); err != nil {
 		return err
 	}
-	switched := []string{}
+	switched, kept := []string{}, map[any]bool{}
 	for _, f := range forwards {
+		kept[f.Name] = f.Kept
 		if f.Active == "backup" {
 			switched = append(switched, f.Name)
 		}
@@ -864,6 +987,12 @@ func (o UDPForwardOptions) applyForwards(forwards []UDPForward, stdout io.Writer
 		msg += "; on their backup: " + strings.Join(switched, ", ")
 	}
 	udpLog(stdout, msg)
+	waiting.Each(func(name, host any) {
+		if kept[name] {
+			return
+		}
+		udpLog(stdout, fmt.Sprintf("forward %v is left out: its backend name %v does not resolve; controld tries it again", name, host))
+	})
 	return nil
 }
 
@@ -902,6 +1031,9 @@ func (o UDPForwardOptions) Main(dryRun, check, health bool, stdout, stderr io.Wr
 		}
 		fmt.Fprintf(stderr, "Traceback (most recent call last):\n%s\n", err.Error())
 		return 1
+	}
+	if o.SkipUnresolved = !check && !dryRun; o.SkipUnresolved {
+		o.known, o.resolveBy = o.loadAddresses(), time.Now().Add(12*time.Second)
 	}
 	forwards, err := o.loadForwards(stdout)
 	if err != nil {

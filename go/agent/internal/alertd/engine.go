@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +54,21 @@ type Engine struct {
 	lastPrune    int64
 	lookupHook   LookupIPFunc
 	flights      map[[2]string]*flight // conditions with a message on its way
+	sent         []sentMessage         // messages of the last StormWindowSeconds
+	withheld     map[[2]string]withheldRow
+	saveReported bool // an alert that alerts cannot be saved may be open
+}
+
+// sentMessage is one message the storm limit counts.
+type sentMessage struct {
+	ts   int64
+	rank int
+}
+
+// withheldRow is the last history row about an alert nobody was sent.
+type withheldRow struct {
+	ts     int64
+	reason string
 }
 
 // NewEngine constructs an AlertEngine with explicit options, store, and optional custom channels.
@@ -78,6 +95,9 @@ func NewEngine(opts DaemonOptions, cfg Config, store *Store, channels []Channel)
 		retryCtx:    retryCtx,
 		retryCancel: retryCancel,
 		flights:     make(map[[2]string]*flight),
+		withheld:    make(map[[2]string]withheldRow),
+		// One left open by an earlier run is closed at the first check.
+		saveReported: true,
 	}
 }
 
@@ -120,12 +140,32 @@ func (e *Engine) RunLoop(ctx context.Context) {
 			if _, err := e.Sweep(); err != nil {
 				log.Printf("alert sweep could not update the database: %v", err)
 			}
+			e.reportDatabase(ctx)
 			now := e.now()
 			if now-lastMailCheck >= MailQueueCheckSeconds {
 				lastMailCheck = now
 				e.CheckMailQueue(ctx)
 			}
 		}
+	}
+}
+
+// reportDatabase raises alertd's alert about its own database: a damaged
+// file that was replaced, or a disk that takes no alerts.
+func (e *Engine) reportDatabase(ctx context.Context) {
+	reset, trouble := e.store.Trouble()
+	if reset != "" {
+		_, _ = e.Observe(ctx, map[string]any{"rule": databaseRule, "subject": "reset",
+			"summary": "The alert history was damaged and a new one was started", "detail": reset})
+	}
+	if trouble != "" {
+		e.saveReported = true
+		_, _ = e.Observe(ctx, map[string]any{"rule": databaseRule, "subject": "disk",
+			"summary": "Alerts cannot be saved to the disk", "detail": trouble})
+	} else if e.saveReported {
+		_, err := e.Observe(ctx, map[string]any{"rule": databaseRule, "subject": "disk", "retired": true,
+			"summary": "Alerts are saved to the disk again"})
+		e.saveReported = err != nil
 	}
 }
 
@@ -203,6 +243,7 @@ func (e *Engine) Observe(ctx context.Context, payload map[string]any) (map[strin
 func (e *Engine) retireLocked(store *Store, rule Rule, subject, summary string) map[string]any {
 	row, ok := store.GetState(rule.Name, subject)
 	if !ok || row.State == StateOK {
+		store.NoteEnded(rule.Name, subject)
 		return map[string]any{"rule": rule.Name, "subject": subject, "state": StateOK}
 	}
 	transition, reason := TransitionRetired, ""
@@ -354,7 +395,9 @@ func (e *Engine) apply(
 		return result
 	}
 	pending = e.prepareNotifyLocked(store, rule, subject, transition, severity, summary, detail, now)
-	delivering := pending != nil && store.err == nil
+	// A disk that takes no writes must not cost the message: the store keeps
+	// the state in memory, so it still goes out once.
+	delivering := pending != nil
 	if delivering {
 		f := e.flights[key]
 		if f == nil {
@@ -483,39 +526,7 @@ func (e *Engine) prepareNotifyLocked(store *Store, rule Rule, subject, transitio
 			allowed, reason = false, undeliveredIncident
 		}
 	}
-	if !allowed {
-		store.AddEvent(AlertEvent{
-			TS:            now,
-			Rule:          rule.Name,
-			Subject:       subject,
-			Transition:    transition,
-			Severity:      severity,
-			Summary:       summary,
-			Detail:        detail,
-			DeliveryError: reason,
-		})
-		return nil
-	}
-
-	recent := store.NotificationsSince(now - StormWindowSeconds)
-	if transition != TransitionRecovered && recent >= StormMaxNotifications {
-		store.AddEvent(AlertEvent{
-			TS:         now,
-			Rule:       rule.Name,
-			Subject:    subject,
-			Transition: TransitionSuppressed,
-			Severity:   severity,
-			Summary:    summary,
-			Detail:     detail,
-			DeliveryError: fmt.Sprintf(
-				"more than %d notifications in %d minutes",
-				StormMaxNotifications, StormWindowSeconds/60,
-			),
-		})
-		return nil
-	}
-
-	eventID := store.AddEvent(AlertEvent{
+	event := AlertEvent{
 		TS:         now,
 		Rule:       rule.Name,
 		Subject:    subject,
@@ -523,9 +534,47 @@ func (e *Engine) prepareNotifyLocked(store *Store, rule Rule, subject, transitio
 		Severity:   severity,
 		Summary:    summary,
 		Detail:     detail,
-	})
+	}
+	if allowed && transition != TransitionRecovered && !e.stormRoomLocked(severity, now) {
+		allowed, event.Transition = false, TransitionSuppressed
+		reason = fmt.Sprintf("more than %d notifications in %d minutes", StormMaxNotifications, StormWindowSeconds/60)
+	}
+	key := [2]string{rule.Name, subject}
+	if !allowed {
+		event.DeliveryError = reason
+		last, seen := e.withheld[key]
+		// A condition that goes on is reported every minute or two: one row
+		// per repeat interval says it, more push real history out.
+		if transition == TransitionRepeated && seen && last.reason == reason && now-last.ts < int64(e.config.SettingsFor(rule).RepeatAfter) {
+			return nil
+		}
+		e.withheld[key] = withheldRow{now, reason}
+		store.AddEvent(event)
+		return nil
+	}
+	delete(e.withheld, key)
+	eventID := store.AddEvent(event)
 	mailSubj, body := e.Render(rule, subject, transition, severity, summary, detail, now)
 	return &preparedDelivery{eventID: eventID, mailSubject: mailSubj, body: body}
+}
+
+// stormRoomLocked takes a place under the storm limit for a message, when
+// there is one. Only messages that are sent count, and only those of the same
+// or a higher severity: notices about banned addresses, which an attacker can
+// cause at will, never use up the room of a critical alert.
+func (e *Engine) stormRoomLocked(severity string, now int64) bool {
+	rank, taken := SeverityRank(severity), 0
+	e.sent = slices.DeleteFunc(e.sent, func(m sentMessage) bool { return m.ts < now-StormWindowSeconds || m.ts > now })
+	for _, m := range e.sent {
+		if m.rank >= rank {
+			taken++
+		}
+	}
+	if taken >= StormMaxNotifications {
+		return false
+	}
+	e.sent = append(e.sent, sentMessage{now, rank})
+	return true
 }
 
 // Deliver sends a message across all available channels.
@@ -607,7 +656,12 @@ func (e *Engine) Sweep() (map[string]int, error) {
 	now := e.now()
 	stale, expired, cleared := 0, 0, 0
 
-	for _, row := range store.OpenStates() {
+	if len(e.flights) == 0 { // a message on its way still has its row in this file
+		e.store.operation().Recover(now)
+	}
+	open := store.OpenStates()
+	e.forgetWithheldLocked(open)
+	for _, row := range open {
 		rule, ok := RulesByName[row.Rule]
 		if !ok {
 			store.DropState(row.Rule, row.Subject)
@@ -666,6 +720,15 @@ func (e *Engine) Sweep() (map[string]int, error) {
 		store.Prune(now)
 	}
 	return map[string]int{"stale": stale, "expired": expired, "cleared": cleared}, store.TakeErr()
+}
+
+// forgetWithheldLocked drops the notes about conditions that are over.
+func (e *Engine) forgetWithheldLocked(open []AlertState) {
+	still := make(map[[2]string]bool, len(open))
+	for _, row := range open {
+		still[[2]string{row.Rule, row.Subject}] = true
+	}
+	maps.DeleteFunc(e.withheld, func(key [2]string, _ withheldRow) bool { return !still[key] })
 }
 
 // Quieten acknowledges, mutes, or clears quiet state for an alert.

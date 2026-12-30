@@ -319,6 +319,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, 200, payload)
 	case "/api/v1/metrics/servers":
 		key, since, until := resolveWindow(query)
+		_, _, since, until = s.DB.resolution(since, until, true)
 		payload, err := s.DB.serverTotals(since, until)
 		if err == nil {
 			var labels, hidden any
@@ -340,6 +341,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, 200, payload)
 	case "/api/v1/metrics/backends":
 		key, since, until := resolveWindow(query)
+		_, _, since, until = s.DB.resolution(since, until, false)
 		payload, err := s.DB.backendTotals(since, until)
 		if err != nil {
 			fail(err)
@@ -374,9 +376,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
-		rangeSeconds := maxI(1, until-since)
+		// Whole hours when the minute rows are gone: the rate is over what was read.
+		_, _, from, to := s.DB.resolution(since, until, false)
+		rangeSeconds := maxI(1, to-from)
 		payload, err := func() (*OMap, error) {
-			totals, err := s.DB.totals(site, since, until)
+			totals, err := s.DB.totals(site, from, to)
 			if err != nil {
 				return nil, err
 			}
@@ -384,7 +388,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return nil, err
 			}
-			load, err := s.DB.hostLoad(since, until)
+			load, err := s.DB.hostLoad(from, to)
 			if err != nil {
 				return nil, err
 			}
@@ -394,7 +398,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			monitors, available := s.Collector.monitorSnapshot()
 			reqs := totals.Value("requests").(int64)
-			return omap("ok", true, "ts", until, "range", key, "range_seconds", rangeSeconds, "since", since, "until", until,
+			return omap("ok", true, "ts", until, "range", key, "range_seconds", rangeSeconds, "since", from, "until", to,
 				"site", site, "totals", totals, "requests_per_second", pyRoundN(float64(reqs)/float64(rangeSeconds), 3),
 				"connections", conns, "load", load, "health", health, "collector", s.Collector.health(),
 				"storage", s.Collector.storage.report(until), "monitors", orderedMonitors(monitors),

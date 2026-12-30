@@ -303,6 +303,17 @@ in use. The switch lives in
 on its main backend and is checked again. A backup whose name does not
 resolve leaves the forward on its main backend.
 
+When a forward gets another backend or is removed, the conntrack entries of
+its listen ports are removed as well, so a client that keeps sending (a
+WireGuard keepalive, a SIP phone) moves at once; other forwards are not
+touched. A backend given by name must resolve when you save. At boot the
+resolver can come up later than the gateway: a forward whose name does not
+resolve yet is left out, the others start, and `haproxy-controld` tries the
+name again every half minute. While the gateway runs, a DNS outage changes
+nothing: the last known address stays in use. The list shows such a forward as not running, and
+the alert **A UDP forward has no address for its backend** is raised after two
+minutes.
+
 On hosts where Docker uses iptables-nft while UDP NAT uses iptables-legacy,
 the loader installs the scoped forwarding permits in both filter backends.
 Only the configured UDP DNAT flows and their replies are accepted; Docker's
@@ -633,8 +644,10 @@ What the engine holds back is the point:
 
 - nothing is sent until a level has held for its delay;
 - a firing condition stays quiet until its repeat window;
-- a burst is capped, so one bad minute cannot become forty messages -- the
-  held-back ones stay in the history;
+- a burst is capped at eight messages in five minutes, so one bad minute cannot
+  become forty messages -- the held-back ones stay in the history. Only messages
+  that are sent count, and less severe ones never use up the room of more
+  severe ones: notices about banned addresses cannot hold back a critical alert;
 - recovery is announced, and is never held back by the cap;
 - a condition that gets worse says so at once instead of waiting.
 
@@ -667,6 +680,12 @@ header are stored root-only and are never sent back to the browser.
 
 Reporting is best effort by contract. A stopped alert daemon costs a
 notification -- never a metrics sample, a ban, or a reload.
+
+A damaged alert database is moved aside as `alerts.db.damaged-<time>` (the
+newest copy is kept) and a new one is started. While the disk takes no writes,
+the alerts go on from memory: each message is still sent once, and the state is
+saved when the disk works again. **The alert history could not be kept** tells
+of both.
 
 ### Off-host backup copies
 
@@ -1663,7 +1682,8 @@ connections. Periods run from 1 hour to 1 year, and the site filter switches
 between the edge totals -- every frontend added together -- and a single
 backend.
 
-Resolution is chosen server-side: minute rows for a day or less, hourly rows
+Resolution is chosen server-side: minute rows for a day or less (hourly ones,
+widened to whole hours, when its minute rows have expired), hourly rows
 above that, grouped further for the longest periods so a chart never returns
 more than 1500 points. The page states which resolution it is showing.
 
@@ -1726,12 +1746,15 @@ dedicated volume rather than the root filesystem:
   filesystem.
 
 As either limit is approached the collector reports `WARNING`, then
-`PRESSURE`, and trims retention one step at a time -- minute rows down to 3
-days and then 1 day, hourly rows down to 180, 90 and finally 30 days -- always
-rolling minutes up into hours before deleting them. Losing resolution comes
-before losing long-term visibility.
+`PRESSURE`. When the pressure lasts for three maintenance passes in a row (a
+quarter of an hour), it trims retention by one step, and by the next one only
+after three more -- minute rows down to 3 days and then 1 day, hourly rows down
+to 180, 90 and finally 30 days -- always rolling minutes up into hours before
+deleting them. Losing resolution comes before losing long-term visibility. When
+something else fills the disk and the database is too small to help, nothing is
+trimmed.
 
-If trimming is not enough the state becomes `CRITICAL` and history writes stop:
+If trimming is not enough, or does not help, the state becomes `CRITICAL` and history writes stop:
 
 ```text
 Historical monitoring paused.

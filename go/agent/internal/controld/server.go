@@ -241,11 +241,7 @@ func (d *Daemon) handleClient(conn net.Conn) {
 		}
 
 	case cmd == "udp-apply" || cmd == "udp-apply-json":
-		_, err := runCmd([]string{"systemctl", "restart", "iptables-haproxy-udp.service"}, nil, 60*time.Second)
-		var state map[string]any
-		if err == nil {
-			state, err = d.readUDPForwardState()
-		}
+		state, err := d.applyUDPForwards()
 		if err != nil {
 			log.Printf("udp-apply error: %s", pyErr(err))
 			if cmd == "udp-apply-json" {

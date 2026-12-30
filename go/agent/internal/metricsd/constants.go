@@ -50,6 +50,8 @@ const (
 	warningDatabaseFrac    = 0.80
 	pressureDatabaseFrac   = 0.90
 	resumeDatabaseFrac     = 0.95
+	pressureReserveFactor  = 1.25
+	pressurePassesPerStep  = 3
 	resumeMarginFloor      = 512 * mib
 	resumeMarginFSFraction = 0.05
 	resumeMarginFraction   = 0.10

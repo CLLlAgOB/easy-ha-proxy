@@ -67,6 +67,9 @@ type Rule struct {
 // minutes needs nobody's attention.
 const udpFailoverDelay = 300
 
+// databaseRule is the one rule alertd raises itself, about its own database.
+const databaseRule = "alerts.database"
+
 // Rules is the complete catalogue matching easy-ha-proxy-alertd.py.
 var Rules = []Rule{
 	{Name: "site.down", Kind: KindLevel, Severity: SeverityCritical, Title: "Site is down", TriggerDelay: 300, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 900, Enabled: true},
@@ -96,7 +99,9 @@ var Rules = []Rule{
 	{Name: "ssh.ban_burst", Kind: KindLevel, Severity: SeverityWarning, Title: "Burst of SSH blocks", TriggerDelay: 0, RepeatAfter: 3600, AutoClear: 3600, StaleAfter: 600, Enabled: true, RecoveryTitle: "The burst of SSH blocks is over"},
 	{Name: "config.apply_failed", Kind: KindEvent, Severity: SeverityCritical, Title: "HAProxy apply or reload failed", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 900, Enabled: true},
 	{Name: "udp.failover", Kind: KindLevel, Severity: SeverityWarning, Title: "A UDP forward runs on its backup backend", TriggerDelay: udpFailoverDelay, RepeatAfter: 86400, AutoClear: 3600, StaleAfter: 1800, Enabled: true, RecoveryTitle: "The UDP forward works through its main backend again", KeepBrief: true},
+	{Name: "udp.unresolved", Kind: KindLevel, Severity: SeverityWarning, Title: "A UDP forward has no address for its backend", TriggerDelay: 120, RepeatAfter: 86400, AutoClear: 3600, StaleAfter: 1800, Enabled: true, RecoveryTitle: "The UDP forward has an address for its backend again"},
 	{Name: "mail.delivery_failed", Kind: KindLevel, Severity: SeverityCritical, Title: "Mail cannot be delivered", TriggerDelay: 0, RepeatAfter: 6 * 3600, AutoClear: 3600, StaleAfter: 6 * 3600, Enabled: true, RecoveryTitle: "Mail is being delivered again"},
+	{Name: "alerts.database", Kind: KindEvent, Severity: SeverityWarning, Title: "The alert history could not be kept", TriggerDelay: 0, RepeatAfter: 86400, AutoClear: 7 * 86400, StaleAfter: 900, Enabled: true},
 }
 
 // RulesByName maps rule names to their immutable definitions.

@@ -1006,7 +1006,9 @@ func (d *Database) applyRetention(minuteCutoff, minuteServerCutoff, hourCutoff i
 		if err != nil {
 			return err
 		}
-		ev, err := exec("DELETE FROM server_state_events WHERE ts < ?", hourCutoff)
+		// The last change before the cut stays: a server that is up for longer
+		// than the retention has no other record of its state.
+		ev, err := exec("DELETE FROM server_state_events WHERE ts < ? AND id NOT IN (SELECT MAX(id) FROM server_state_events WHERE ts < ? GROUP BY object_id)", hourCutoff, hourCutoff)
 		if err != nil {
 			return err
 		}
@@ -1017,9 +1019,17 @@ func (d *Database) applyRetention(minuteCutoff, minuteServerCutoff, hourCutoff i
 }
 
 func (d *Database) incrementalVacuum(pages int) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	_, _ = d.db.Exec(fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages))
+	// It frees one page a row: the rows have to be read to the end.
+	_, _ = d.queryAll(fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages))
+}
+
+// freeBytes is the space inside the file that no data uses.
+func (d *Database) freeBytes() int64 {
+	rows, err := d.queryAll("SELECT freelist_count * page_size FROM pragma_freelist_count, pragma_page_size")
+	if err != nil || len(rows) == 0 {
+		return 0
+	}
+	return i64(rows[0][0])
 }
 
 func (d *Database) checkpoint(truncate bool) bool {
@@ -1056,6 +1066,36 @@ func (d *Database) sites() ([]any, error) {
 	return out, nil
 }
 
+// resolution picks the table and step for a period. Minute rows are deleted
+// long before the hourly ones; a short period from before that is read from
+// the hourly table, widened to whole hours.
+func (d *Database) resolution(since, until int64, servers bool) (string, int64, int64, int64) {
+	table, step := chooseResolution(maxI(1, until-since))
+	if table != "metric_1m" {
+		return table, step, since, until
+	}
+	kind := "o.kind != 'server'"
+	if servers {
+		kind = "o.kind = 'server'"
+	}
+	first := func(table string, from, to int64) (int64, bool) {
+		rows, err := d.queryAll("SELECT m.bucket_ts FROM "+table+" m JOIN objects o ON o.id = m.object_id WHERE m.bucket_ts >= ? AND m.bucket_ts < ? AND "+kind+" ORDER BY m.bucket_ts LIMIT 1", from, to)
+		if err != nil || len(rows) == 0 {
+			return 0, false
+		}
+		return i64(rows[0][0]), true
+	}
+	hour, ok := first("metric_1h", since-since%hourSeconds, until)
+	if !ok {
+		return table, step, since, until
+	}
+	if _, ok := first("metric_1m", hour, minI(until, maxI(since, hour)+hourSeconds)); ok {
+		return table, step, since, until
+	}
+	until += hourSeconds - 1
+	return "metric_1h", hourSeconds, since - since%hourSeconds, until - until%hourSeconds
+}
+
 func nullable(v any) any {
 	if v == nil {
 		return nil
@@ -1066,7 +1106,7 @@ func nullable(v any) any {
 // series is MetricsDatabase.series.
 func (d *Database) series(chart, site string, since, until int64, components bool) (*OMap, error) {
 	columns := chartSeries[chart]
-	table, step := chooseResolution(maxI(1, until-since))
+	table, step, since, until := d.resolution(since, until, false)
 	if chart == "latency" {
 		return d.latencySeries(site, table, step, since, until)
 	}
@@ -1397,7 +1437,7 @@ func toFloat(v any) float64 {
 }
 
 func (d *Database) hostLoad(since, until int64) (*OMap, error) {
-	table, _ := chooseResolution(maxI(1, until-since))
+	table, _, since, until := d.resolution(since, until, false)
 	columns := []string{"cpu_avg", "cpu_max", "haproxy_busy_avg", "haproxy_busy_max", "memory_avg", "memory_max", "memory_total"}
 	proj := make([]string, len(columns))
 	for i, c := range columns {
@@ -1422,7 +1462,7 @@ func (d *Database) hostLoad(since, until int64) (*OMap, error) {
 }
 
 func (d *Database) totals(site string, since, until int64) (*OMap, error) {
-	table, _ := chooseResolution(maxI(1, until-since))
+	table, _, since, until := d.resolution(since, until, false)
 	predicate, params := scope(site, "o")
 	proj := make([]string, len(summaryColumns))
 	for i, c := range summaryColumns {
@@ -1444,7 +1484,7 @@ func (d *Database) totals(site string, since, until int64) (*OMap, error) {
 }
 
 func (d *Database) serverTotals(since, until int64) (*OMap, error) {
-	table, _ := chooseResolution(maxI(1, until-since))
+	table, _, since, until := d.resolution(since, until, true)
 	columns := []string{"bytes_in", "bytes_out", "sessions"}
 	proj := make([]string, len(columns))
 	for i, c := range columns {
@@ -1469,7 +1509,7 @@ var backendTotalColumns = []string{"requests", "resp_2xx", "resp_3xx", "resp_4xx
 	"bytes_out", "sessions", "check_failures"}
 
 func (d *Database) backendTotals(since, until int64) (*OMap, error) {
-	table, _ := chooseResolution(maxI(1, until-since))
+	table, _, since, until := d.resolution(since, until, false)
 	proj := make([]string, len(backendTotalColumns))
 	for i, c := range backendTotalColumns {
 		proj[i] = aggregateSQL(c)

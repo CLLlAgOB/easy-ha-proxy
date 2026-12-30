@@ -75,6 +75,7 @@ type storageState struct {
 	state          string
 	writesPaused   bool
 	pressureLevel  int
+	pressurePasses int
 	lastCleanup    any
 	lastCheckpoint any
 	lastPause      any
@@ -120,7 +121,7 @@ func (g *StorageGuard) measure() StorageStatus {
 		state, reason = stateCritical, "filesystem hit the free-space reserve"
 	case maximum > 0 && fused >= fmax*pressureDatabaseFrac:
 		state, reason = statePressure, "database near its size limit"
-	case reserve > 0 && ffree < fres*1.25:
+	case reserve > 0 && ffree < fres*pressureReserveFactor:
 		state, reason = statePressure, "filesystem near the free-space reserve"
 	case maximum > 0 && fused >= fmax*warningDatabaseFrac:
 		state, reason = stateWarning, "database above 80% of its size limit"
@@ -157,9 +158,40 @@ func (g *StorageGuard) trim(now int64, level int) map[string]any {
 		now-r.Value("hour_days").(int64)*86400)
 	if anyDeleted(deleted) {
 		g.lastCleanup = now
-		g.db.incrementalVacuum(4096)
 	}
 	return deleted
+}
+
+// reclaim gives the database's free pages back to the filesystem. In steps,
+// each checkpointed: the WAL stays small, and other work gets the database
+// in between. The rest is for the next pass, so polling does not stop for long.
+func (g *StorageGuard) reclaim() {
+	free := g.db.freeBytes()
+	for range 16 {
+		if free == 0 {
+			return
+		}
+		g.db.incrementalVacuum(4096)
+		g.db.checkpoint(true)
+		left := g.db.freeBytes()
+		if left >= free {
+			return
+		}
+		free = left
+	}
+}
+
+// trimHelps reports whether deleting history can end the pressure. A disk
+// that something else fills is not helped by a small database: pausing at
+// the reserve is enough there, and the history is kept.
+func (g *StorageGuard) trimHelps(s StorageStatus) bool {
+	kept := float64(s.TotalBytes - g.db.freeBytes())
+	if s.MaxDatabaseBytes > 0 && kept >= float64(s.MaxDatabaseBytes)*pressureDatabaseFrac {
+		return true
+	}
+	reserve := float64(s.ReservedFreeBytes)
+	missing := reserve*pressureReserveFactor - float64(s.FilesystemFreeBytes)
+	return missing > 0 && kept >= missing && kept >= reserve/10
 }
 
 func anyDeleted(m map[string]any) bool {
@@ -210,19 +242,29 @@ func (g *StorageGuard) enforce(now int64) (StorageStatus, []string) {
 		actions = append(actions, "wal_checkpoint")
 		status = g.measure()
 	}
-	if (status.State == statePressure || status.State == stateCritical) && g.cfg.AutoReduceRetention {
-		for level := 1; level < len(retentionLadder); level++ {
+	if status.State == statePressure || status.State == stateCritical {
+		g.pressurePasses++
+		level := 0
+		var deleted map[string]any
+		// One step at a time, and only for pressure that lasts: trimmed history
+		// does not come back when an image pull or a backup is over.
+		if g.cfg.AutoReduceRetention && g.pressurePasses >= pressurePassesPerStep && g.trimHelps(status) {
+			g.pressurePasses = 0
+			level = minInt(len(retentionLadder)-1, g.pressureLevel+1)
+			g.pressureLevel = level
 			_, _ = g.db.rollupHours(now - now%hourSeconds)
-			deleted := g.trim(now, level)
+			deleted = g.trim(now, level)
 			actions = append(actions, fmt.Sprintf("trim_level_%d", level))
-			status = g.measure()
-			log.Printf("Storage pressure: trimmed at level %d (%s), now %s", level, deletedJSON(deleted), status.State)
-			if status.State == stateNormal || status.State == stateWarning {
-				break
-			}
 		}
-		g.pressureLevel = minInt(len(retentionLadder)-1, maxInt(g.pressureLevel, 1))
-	} else if status.State == stateNormal {
+		g.reclaim()
+		status = g.measure()
+		if level > 0 {
+			log.Printf("Storage pressure: trimmed at level %d (%s), now %s", level, deletedJSON(deleted), status.State)
+		}
+	} else {
+		g.pressurePasses = 0
+	}
+	if status.State == stateNormal {
 		g.pressureLevel = 0
 	}
 	if status.State == stateCritical {
@@ -255,13 +297,6 @@ func (g *StorageGuard) enforce(now int64) (StorageStatus, []string) {
 
 func minInt(a, b int) int {
 	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt(a, b int) int {
-	if a > b {
 		return a
 	}
 	return b

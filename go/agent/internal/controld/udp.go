@@ -2,6 +2,7 @@ package controld
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -72,7 +73,8 @@ func (d *Daemon) readUDPForwardState() (map[string]any, error) {
 		return nil, rErr("UDP forwarding state is unreadable")
 	}
 	state, ok := v.(map[string]any)
-	if !ok || len(state) != 5 {
+	skipped, hasSkipped := state["skipped"]
+	if _, isMap := skipped.(map[string]any); !ok || len(state) != 5 && !(hasSkipped && isMap && len(state) == 6) {
 		return nil, rErr("UDP forwarding state has an invalid format")
 	}
 	for _, k := range []string{"version", "applied_at", "forwards", "ports", "local_backends"} {
@@ -93,6 +95,44 @@ func (d *Daemon) readUDPForwardState() (map[string]any, error) {
 		}
 	}
 	return state, nil
+}
+
+// skippedUDPForwards returns the forwards left out of the installed rules
+// because their backend's name did not resolve, as name -> host.
+func (d *Daemon) skippedUDPForwards() (map[string]string, error) {
+	state, err := d.readUDPForwardState()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	skipped, _ := state["skipped"].(map[string]any)
+	for name, host := range skipped {
+		out[name] = pyx.Str(host)
+	}
+	return out, nil
+}
+
+// applyUDPForwards is the panel's save: unlike the boot it refuses a file with
+// a backend that does not resolve, before any rule is touched.
+func (d *Daemon) applyUDPForwards() (map[string]any, error) {
+	res, err := execRaw([]string{agentExecutable(), "udp-forward", "--config", d.Opts.UDPConfig, "--check"}, nil, 60*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if res.rc != 0 {
+		return nil, rErr("%s", pyx.TruncRunes(strings.TrimSpace(res.stderr), 500))
+	}
+	if _, err := runCmd([]string{"systemctl", "restart", "iptables-haproxy-udp.service"}, nil, 60*time.Second); err != nil {
+		return nil, err
+	}
+	skipped, err := d.skippedUDPForwards()
+	if err != nil {
+		return nil, err
+	}
+	for name, host := range skipped {
+		return nil, rErr("the backend name %s of UDP forward %s does not resolve", host, name)
+	}
+	return d.readUDPForwardState()
 }
 
 // ---------------------------------------------------------------------------
@@ -130,11 +170,24 @@ type udpFailover struct {
 	initialized      bool
 	reconcilePending bool
 	probe            func(ip any, check string, port any) bool
+	// startup is the side each forward was on before this start, until the
+	// forward is first seen.
+	startup      map[string]string
+	incomplete   bool // a target's main backend did not resolve
+	noBackup     bool // a target's backup did not resolve
+	reloadAt     float64
+	unresolved   map[string]bool // open udp.unresolved alerts
+	unresolvedAt float64
+	resolve      func(ctx context.Context, host string) bool
 }
 
 func newUDPFailover(d *Daemon) *udpFailover {
 	f := &udpFailover{d: d, state: map[string]*failoverEntry{}, reported: map[string]float64{}, pending: map[string]pendingSwitch{}}
 	f.probe = f.defaultProbe
+	f.resolve = func(ctx context.Context, host string) bool {
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		return err == nil && len(ips) > 0
+	}
 	return f
 }
 
@@ -176,17 +229,21 @@ func (f *udpFailover) startupState() (map[string]string, bool) {
 	return out, true
 }
 
+func agentExecutable() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "/usr/local/sbin/easy-ha-proxy-agent"
+	}
+	return exe
+}
+
 // healthTargetsCommand asks the UDP generator, the agent's own udp-forward,
 // which forwards have a backup.
 func (f *udpFailover) healthTargetsCommand() []string {
-	exe, err := os.Executable()
-	if err != nil {
-		exe = "/usr/local/sbin/easy-ha-proxy-agent"
-	}
-	return []string{exe, "udp-forward", "--config", f.d.Opts.UDPConfig, "--health-targets"}
+	return []string{agentExecutable(), "udp-forward", "--config", f.d.Opts.UDPConfig, "--health-targets"}
 }
 
-func (f *udpFailover) loadTargets() []map[string]any {
+func (f *udpFailover) loadTargets(now float64) []map[string]any {
 	fi, err := os.Stat(f.d.Opts.UDPConfig)
 	if err != nil {
 		f.targets, f.configKey = nil, ""
@@ -197,9 +254,14 @@ func (f *udpFailover) loadTargets() []map[string]any {
 		ino = st.Ino
 	}
 	key := fmt.Sprintf("%d:%d:%d", ino, fi.ModTime().UnixNano(), fi.Size())
-	if key == f.configKey {
+	if key == f.configKey && !((f.incomplete || f.noBackup) && now >= f.reloadAt) {
 		return f.targets
 	}
+	known := map[string]map[string]any{}
+	for _, t := range f.targets {
+		known[pyx.StrOr(t["name"])] = t
+	}
+	incomplete, noBackup := false, false
 	res, err := runCmd(f.healthTargetsCommand(), nil, 30*time.Second)
 	var targets []map[string]any
 	if err == nil {
@@ -214,7 +276,14 @@ func (f *udpFailover) loadTargets() []map[string]any {
 			err = fmt.Errorf("%s", pyJSONError(jerr))
 		} else {
 			for _, t := range raw {
-				if m, ok := t.(map[string]any); ok {
+				m, ok := t.(map[string]any)
+				if ok && m["primary"] == nil {
+					// Its main backend's name does not resolve now.
+					incomplete = true
+					m, ok = known[pyx.StrOr(m["name"])]
+				}
+				if ok {
+					noBackup = noBackup || m["backup"] == nil
 					targets = append(targets, m)
 				}
 			}
@@ -226,6 +295,7 @@ func (f *udpFailover) loadTargets() []map[string]any {
 		return f.targets
 	}
 	f.targets, f.configKey, f.errText = targets, key, ""
+	f.incomplete, f.noBackup, f.reloadAt = incomplete, noBackup, now+udpUnresolvedRetrySeconds
 	return f.targets
 }
 
@@ -263,14 +333,14 @@ func (f *udpFailover) tick(now float64) []switchRec {
 		f.status.Store(&snapshot)
 	}()
 
-	targets := f.loadTargets()
-	startupActive := map[string]string{}
+	f.retryUnresolved(now)
+	targets := f.loadTargets(now)
 	startupSync := false
 	if !f.initialized {
 		if f.errText != "" {
 			return nil
 		}
-		startupActive, startupSync = f.startupState()
+		f.startup, startupSync = f.startupState()
 		f.reconcilePending = startupSync
 		f.initialized = true
 	}
@@ -284,10 +354,11 @@ func (f *udpFailover) tick(now float64) []switchRec {
 		names[name] = true
 		entry, ok := f.state[name]
 		if !ok {
-			active := startupActive[name]
+			active := f.startup[name]
 			if active == "" {
 				active = "primary"
 			}
+			delete(f.startup, name)
 			entry = &failoverEntry{Active: active, Since: now}
 			f.state[name] = entry
 			f.order = append(f.order, name)
@@ -371,6 +442,11 @@ func (f *udpFailover) wanted() map[string]any {
 			w[name] = "backup"
 		}
 	}
+	if f.incomplete { // a forward not seen yet keeps its side
+		for name, side := range f.startup {
+			w[name] = side
+		}
+	}
 	return w
 }
 
@@ -444,6 +520,76 @@ func (f *udpFailover) apply(now float64) {
 				f.conntrackMissing = true
 			}
 		}
+	}
+}
+
+// retryUnresolved follows the forwards the generator left out because their
+// backend's name did not resolve: once one does, the rules are made again.
+func (f *udpFailover) retryUnresolved(now float64) {
+	if now < f.unresolvedAt {
+		return
+	}
+	f.unresolvedAt = now + udpUnresolvedRetrySeconds
+	skipped, err := f.d.skippedUDPForwards()
+	if err != nil {
+		return // nothing has been applied yet
+	}
+	restarted := false
+	if f.anyResolves(skipped) {
+		log.Printf("UDP forward backend names resolve again; applying the rules")
+		if _, err := runCmd([]string{"systemctl", "restart", "iptables-haproxy-udp.service"}, nil, 60*time.Second); err != nil {
+			log.Printf("UDP forwards could not be applied: %v", err)
+		} else if left, err := f.d.skippedUDPForwards(); err == nil {
+			skipped, restarted = left, true
+			f.reloadAt = 0
+		}
+	}
+	f.reportUnresolved(skipped, restarted)
+}
+
+func (f *udpFailover) anyResolves(skipped map[string]string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var found atomic.Bool
+	var wg sync.WaitGroup
+	for _, host := range skipped {
+		wg.Go(func() {
+			if f.resolve(ctx, host) {
+				found.Store(true)
+			}
+		})
+	}
+	wg.Wait()
+	return found.Load()
+}
+
+func (f *udpFailover) reportUnresolved(skipped map[string]string, restarted bool) {
+	if f.unresolved == nil { // what an earlier run left open
+		f.unresolved = map[string]bool{}
+		if lister, ok := f.d.alerts.(interface {
+			ActiveSubjects(context.Context, string) []string
+		}); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			for _, name := range lister.ActiveSubjects(ctx, udpUnresolvedRule) {
+				f.unresolved[name] = true
+			}
+		}
+	}
+	for name, host := range skipped {
+		f.unresolved[name] = true
+		f.d.observe(alerts.Observation{Rule: udpUnresolvedRule, Subject: name, Active: alerts.BoolPtr(true),
+			Summary: fmt.Sprintf("UDP forward %s is not running: its backend name %s does not resolve", name, host),
+			Detail:  "The other UDP forwards work. The name is tried again every half minute."})
+	}
+	for name := range f.unresolved {
+		if skipped[name] != "" {
+			continue
+		}
+		delete(f.unresolved, name)
+		// Unless this run started it, the forward may be gone: no claim that it works.
+		f.d.observe(alerts.Observation{Rule: udpUnresolvedRule, Subject: name, Active: alerts.BoolPtr(false), Retired: !restarted,
+			Summary: fmt.Sprintf("UDP forward %s is running: its backend name resolves", name)})
 	}
 }
 
