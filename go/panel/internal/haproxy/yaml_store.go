@@ -859,17 +859,12 @@ func (service *Service) NoticeLoadedConfiguration(op *Op, socket string) error {
 	if err != nil {
 		return err
 	}
-	reply, err := HAProxyRuntimeCommand("show info", socket, 2*time.Second)
+	uptime, known, err := WorkerUptime(socket)
 	if err != nil {
 		return err
 	}
-	uptime := workerUptimeRe.FindStringSubmatch(reply)
-	if uptime == nil {
+	if !known || time.Now().Add(-uptime).Before(info.ModTime()) {
 		return nil
-	}
-	seconds, err := strconv.ParseInt(uptime[1], 10, 64)
-	if err != nil || time.Now().Add(-time.Duration(seconds)*time.Second).Before(info.ModTime()) {
-		return err
 	}
 	current, err := ReadConfigSourceBundle(service.CurrentConfigSourcePaths(), "current")
 	if err != nil {
@@ -884,6 +879,25 @@ func (service *Service) NoticeLoadedConfiguration(op *Op, socket string) error {
 }
 
 var workerUptimeRe = regexp.MustCompile(`(?m)^Uptime_sec:\s*(\d+)`)
+
+// WorkerUptime is how long the HAProxy worker behind the socket has run, which
+// is the time since the last reload. known is false when the answer does not
+// say.
+func WorkerUptime(socket string) (uptime time.Duration, known bool, err error) {
+	reply, err := HAProxyRuntimeCommand("show info", socket, 2*time.Second)
+	if err != nil {
+		return 0, false, err
+	}
+	found := workerUptimeRe.FindStringSubmatch(reply)
+	if found == nil {
+		return 0, false, nil
+	}
+	seconds, err := strconv.ParseInt(found[1], 10, 64)
+	if err != nil {
+		return 0, false, err
+	}
+	return time.Duration(seconds) * time.Second, true, nil
+}
 
 // RevertToLastAppliedState is revert_to_last_applied_state.
 func (service *Service) RevertToLastAppliedState(op *Op) (bool, string) {

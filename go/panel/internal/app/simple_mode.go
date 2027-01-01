@@ -10,6 +10,7 @@ import (
 	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/backendsets"
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/sitediagnostics"
 	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/validation"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"easy-ha-proxy/panel/shared/pyyaml"
 )
@@ -165,6 +167,10 @@ var simpleStatusText = map[string]string{
 	simpleStatusUnknown:      "Status unknown",
 }
 
+// simpleStatusUnexpected is the sentence of a site that is down although its
+// server answers: the health check wants another HTTP status.
+const simpleStatusUnexpected = "The site's server answers, but not as the gateway expects"
+
 func simpleAccessText(access string, twoFactor, zeroTrust bool) string {
 	if zeroTrust {
 		// Zero trust lets in only addresses signed in on an access page, so
@@ -295,10 +301,106 @@ func simpleServer(raw *pycompat.Map) (host string, port int64, editable bool) {
 type simpleBackendState struct {
 	known    bool
 	byDomain map[string]string // domain -> green, yellow, red
+	checks   map[string][]any  // domain -> its servers' health checks
+	// settling: HAProxy was reloaded a moment ago, so what it says about a
+	// server may still be the result carried over from before.
+	settling bool
+}
+
+// simpleSettleTime is how long after a reload every server has had its first
+// health check: they start within the 3 s interval of the HAProxy template,
+// and one that gets no answer takes another 3 s.
+const simpleSettleTime = 7 * time.Second
+
+// simpleCheckReasons groups HAProxy's check results by what a person can do
+// about them. SOCKERR is what a service that is not plain HTTP (SSH, HTTPS)
+// leaves when it drops the connection.
+var simpleCheckReasons = map[string]string{
+	"L4CON": "connect", "L4TOUT": "connect", "L6TOUT": "tls", "L6RSP": "tls",
+	"L7TOUT": "timeout", "L7RSP": "answer", "L7STS": "status", "SOCKERR": "answer",
+}
+
+// simpleServerChecks reads the health checks of a site's servers: whether
+// HAProxy is still making up its mind, and why the first failing one fails.
+// A server starts as "UP 1/3" before anything was checked, and goes DOWN or UP
+// through such fractions, so neither colour means anything until they settle.
+func simpleServerChecks(checks []any, settling bool, expected int64) (bool, *pycompat.Map) {
+	checking := false
+	var failure *pycompat.Map
+	for _, item := range checks {
+		status := strings.ToUpper(pycompat.OrStr(pycompat.Get(item, "status")))
+		if !strings.HasPrefix(status, "UP") && !strings.HasPrefix(status, "DOWN") {
+			continue // maintenance, drain or no checks at all
+		}
+		result := strings.TrimSpace(strings.TrimPrefix(strings.ToUpper(pycompat.OrStr(pycompat.Get(item, "check_status"))), "*"))
+		if settling || result == "" || result == "INI" || strings.Contains(status, "/") {
+			checking = true
+		}
+		if reason := simpleCheckReasons[result]; reason != "" && failure == nil {
+			failure = pycompat.NewMap("reason", reason, "code", int64(0), "expected", int64(0))
+			if reason == "status" {
+				code, _ := pycompat.Int(pycompat.Get(item, "check_code"))
+				failure.Set("code", code)
+				failure.Set("expected", expected)
+			}
+		}
+	}
+	return checking, failure
+}
+
+// simpleExpectedStatus is the HTTP status the health check of a site wants
+// (the HAProxy template's default is 200), or 0 when it only connects.
+func simpleExpectedStatus(eff *pycompat.Map) int64 {
+	if truthy(eff.Value("tcp_check")) {
+		return 0
+	}
+	if code, err := pycompat.Int(eff.Value("health_status")); err == nil && code > 0 {
+		return code
+	}
+	return 200
+}
+
+// simpleBackendProbe looks at a server before it is used: for the site with
+// that name, or for a new one at that domain. It asks what HAProxy's health
+// check will ask. A new site whose server answers the request in its own way
+// (a redirect to a sign-in page, 403 to a stranger) gets a check of the
+// connection alone. An error keeps the strict one, and so does a complaint
+// about the request itself: 400 is also what an HTTPS server says to plain
+// HTTP, 421 means another name was expected, 408 and 429 pass.
+func (deps *Deps) simpleBackendProbe(host string, port int64, domain, name string) api.SimpleBackendProbe {
+	var eff *pycompat.Map
+	if name != "" {
+		_, _, eff, _ = deps.sitesService().SiteRawAndEffective(name)
+	} else if d, err := validation.ValidateDomain(domain, "Site address", false); err == nil {
+		eff, _ = deps.EffectiveSiteSettings(pycompat.NewMap("name", d, "domain", d))
+	}
+	if eff == nil || truthy(eff.Value("tcp_passthrough")) {
+		return deps.siteDiagnostics().BackendProbe(host, port, nil)
+	}
+	// The same names as in the HAProxy template.
+	hostName := pycompat.OrStr(pycompat.OrValue(eff.Value("backend_host"), eff.Value("domain"), eff.Value("name")))
+	serverName := pycompat.OrStr(pycompat.OrValue(eff.Value("backend_sni"), hostName))
+	health := &sitediagnostics.HealthRequest{
+		ServerName: serverName, VerifyName: pycompat.OrStr(pycompat.OrValue(eff.Value("verify_host"), serverName)), Host: hostName,
+	}
+	expected := simpleExpectedStatus(eff)
+	if expected != 0 {
+		health.URI = pycompat.OrStr(pycompat.OrValue(eff.Value("health_uri"), "/"))
+	}
+	out := deps.siteDiagnostics().BackendProbe(host, port, health)
+	out.ExpectedStatus = expected
+	if name == "" && expected != 0 && out.HTTPStatus != expected && out.HTTPStatus >= 200 && out.HTTPStatus < 500 {
+		switch out.HTTPStatus {
+		case 400, 408, 421, 429:
+		default:
+			out.ConnectCheck = true
+		}
+	}
+	return out
 }
 
 func (deps *Deps) readSimpleBackendState() simpleBackendState {
-	st := simpleBackendState{byDomain: map[string]string{}}
+	st := simpleBackendState{byDomain: map[string]string{}, checks: map[string][]any{}}
 	items, ok := pycompat.AsList(deps.runtime.GetBackendsStatus().Value("items"))
 	if !ok {
 		return st
@@ -310,8 +412,10 @@ func (deps *Deps) readSimpleBackendState() simpleBackendState {
 		}
 		st.known = true
 		hosts, _ := pycompat.AsList(m.Value("hosts"))
+		checks, _ := pycompat.AsList(m.Value("checks"))
 		for _, h := range hosts {
 			st.byDomain[strings.ToLower(pyStr(h))] = pycompat.OrStr(m.Value("status"))
+			st.checks[strings.ToLower(pyStr(h))] = checks
 		}
 	}
 	return st
@@ -394,6 +498,15 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 			status = simpleStatusCertSoon
 		}
 	}
+	statusText := simpleStatusText[status]
+	checking, failure := false, (*pycompat.Map)(nil)
+	switch status {
+	case simpleStatusOK, simpleStatusDown, simpleStatusPartial, simpleStatusCertificate, simpleStatusCertSoon:
+		checking, failure = simpleServerChecks(backends.checks[domain], backends.settling, simpleExpectedStatus(eff))
+		if status == simpleStatusDown && failure != nil && failure.Value("reason") == "status" {
+			statusText = simpleStatusUnexpected
+		}
+	}
 	server := ""
 	if serverEditable && host != "" {
 		server = net.JoinHostPort(host, strconv.FormatInt(port, 10))
@@ -401,17 +514,21 @@ func simpleSiteView(raw, eff *pycompat.Map, backends simpleBackendState, certs *
 	if reasons == nil {
 		reasons = []any{}
 	}
-	return pycompat.NewMap(
+	view := pycompat.NewMap(
 		"name", pycompat.OrStr(raw.Value("name")), "domain", domain, "url", "https://"+domain,
 		backendsets.PresetField, pycompat.OrStr(raw.Value(backendsets.PresetField)),
 		"server", server, "host", host, "port", port, "server_editable", serverEditable && !truthy(eff.Value("tcp_passthrough")),
 		"tls", truthy(eff.Value("backend_ssl")), "verify", truthy(eff.Value("backend_ssl_verify")),
 		"access", access, "two_factor", twoFactor, "access_editable", accessEditable, "passthrough", passthrough,
 		"access_text", simpleAccessText(access, twoFactor, zeroTrust), "zero_trust", zeroTrust,
-		"paused", truthy(eff.Value("paused")), "status", status, "status_text", simpleStatusText[status],
+		"paused", truthy(eff.Value("paused")), "status", status, "status_text", statusText, "checking", checking,
 		"certificate", certState,
 		"hand_configured", len(reasons) > 0, "hand_reasons", reasons, "revision", haproxy.EntryRevision(raw),
 	)
+	if failure != nil {
+		view.Set("check", failure)
+	}
+	return view
 }
 
 // simpleSites lists the ordinary sites (service sites stay in the advanced
@@ -470,7 +587,11 @@ func (deps *Deps) simpleSiteByName(name string) (*pycompat.Map, error) {
 		l := deps.LoadSiteLogin(eff)
 		login = &l
 	}
-	return simpleSiteView(raw, eff, deps.readSimpleBackendState(), deps.clients.CertdStatusForDomains([]string{domain}), login), nil
+	backends := deps.readSimpleBackendState()
+	if uptime, known, err := haproxy.WorkerUptime(deps.SOCKET); err == nil && known {
+		backends.settling = uptime < simpleSettleTime
+	}
+	return simpleSiteView(raw, eff, backends, deps.clients.CertdStatusForDomains([]string{domain}), login), nil
 }
 
 // simpleSignInCovered says whether sign-in can protect the site: every name
@@ -497,13 +618,15 @@ type simpleSiteRequest struct {
 	Verify     bool
 	Access     string // everyone, gate, signin; "" keeps the site's access as it is
 	TwoFactor  *bool  // nil keeps the level as it is
+	// ConnectCheck: a new site's server is checked by connecting only.
+	ConnectCheck bool
 }
 
 func simpleBool(v any) bool { b, _ := v.(bool); return b }
 
 func parseSimpleSiteInput(p api.SimpleSiteInput, needDomain bool) (*simpleSiteRequest, string) {
 	req := &simpleSiteRequest{TLS: simpleBool(p.TLS), Verify: simpleBool(p.Verify),
-		Access: pycompat.OrStr(p.Access)}
+		Access: pycompat.OrStr(p.Access), ConnectCheck: needDomain && simpleBool(p.ConnectCheck)}
 	if v := p.TwoFactor; v != nil {
 		b, ok := v.(bool)
 		if !ok {
@@ -558,7 +681,7 @@ func simpleSiteInput(p *pycompat.Map) api.SimpleSiteInput {
 		Domain: p.Value("domain"), Host: p.Value("host"), Port: p.Value("port"),
 		BackendSet: p.Value(backendsets.PresetField),
 		TLS:        p.Value("tls"), Verify: p.Value("verify"), Access: p.Value("access"),
-		TwoFactor: p.Value("two_factor"), Revision: p.Value("revision"),
+		TwoFactor: p.Value("two_factor"), ConnectCheck: p.Value("connect_check"), Revision: p.Value("revision"),
 	}
 }
 
@@ -628,6 +751,9 @@ func (deps *Deps) simpleCreateSite(op *Op, req *simpleSiteRequest) (bool, string
 	}
 	if req.BackendSet != "" {
 		extra.Set(backendsets.PresetField, req.BackendSet)
+	}
+	if req.ConnectCheck && !truthy(eff.Value("tcp_passthrough")) {
+		extra.Set("tcp_check", true)
 	}
 	if req.Access != "signin" {
 		// "Everyone" and the access page mean no sign-in, as they do when a
@@ -824,6 +950,9 @@ func simpleSummary(req *simpleSiteRequest) string {
 	} else if req.Host != "" {
 		parts = append(parts, fmt.Sprintf("backend: %s://%s", scheme,
 			net.JoinHostPort(strings.Trim(req.Host, "[]"), strconv.FormatInt(req.Port, 10))))
+	}
+	if req.ConnectCheck {
+		parts = append(parts, "tcp_check: true")
 	}
 	if req.Access != "" {
 		parts = append(parts, "access: "+req.Access)

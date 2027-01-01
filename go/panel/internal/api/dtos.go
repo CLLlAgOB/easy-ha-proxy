@@ -20,12 +20,23 @@ type SimpleSite struct {
 	AccessText     string   `json:"access_text"`
 	ZeroTrust      bool     `json:"zero_trust"`
 	Paused         bool     `json:"paused"`
+	Passthrough    bool     `json:"passthrough"`
 	Status         string   `json:"status"`
 	StatusText     string   `json:"status_text"`
 	Certificate    string   `json:"certificate"`
 	HandConfigured bool     `json:"hand_configured"`
 	HandReasons    []string `json:"hand_reasons"`
 	Revision       string   `json:"revision"`
+	// Checking: HAProxy has not decided yet whether the site's servers work.
+	Checking bool             `json:"checking"`
+	Check    *SimpleSiteCheck `json:"check,omitempty"`
+}
+
+// SimpleSiteCheck says why a server of the site fails HAProxy's health check.
+type SimpleSiteCheck struct {
+	Reason   string `json:"reason"` // status, connect, timeout, tls, answer
+	Code     int64  `json:"code"`   // the HTTP status it answered with, for "status"
+	Expected int64  `json:"expected"`
 }
 
 type Error struct {
@@ -49,6 +60,8 @@ type SimpleChange struct {
 	Name    string  `json:"name,omitempty"`
 	Message string  `json:"message"`
 	Detail  *string `json:"detail,omitempty"`
+	// Revision of the saved site, for the page's next save.
+	Revision string `json:"revision,omitempty"`
 }
 
 type LiveQuery struct {
@@ -122,5 +135,5 @@ type ChartError struct {
 
 // SimpleSiteInput preserves the scalar values accepted by the form validators.
 type SimpleSiteInput struct {
-	Domain, Host, Port, BackendSet, TLS, Verify, Access, TwoFactor, Revision any
+	Domain, Host, Port, BackendSet, TLS, Verify, Access, TwoFactor, ConnectCheck, Revision any
 }

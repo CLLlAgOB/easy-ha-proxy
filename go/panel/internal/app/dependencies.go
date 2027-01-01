@@ -5,6 +5,7 @@ import (
 	"easy-ha-proxy/panel/internal/forwards"
 	websites "easy-ha-proxy/panel/internal/sites"
 	"easy-ha-proxy/panel/shared/pycompat"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 // Deps owns configuration and process-local state for one panel.
 type Deps struct {
 	diagnosticLookup        func(context.Context, string) ([]string, error)
+	diagnosticDial          func(context.Context, string, string) (net.Conn, error)
 	portalDownloadSlots     chan struct{}
 	autheliaBans            autheliaBansCache
 	monitoring              monitoring.Service
@@ -215,5 +217,5 @@ func (deps *Deps) restoreUDP(op *Op, entry, extra *pycompat.Map) (bool, string, 
 }
 
 func (deps *Deps) siteDiagnostics() sitediagnostics.Service {
-	return sitediagnostics.Service{ConfigYAML: deps.ConfigYAML, LookupHost: deps.diagnosticLookup}
+	return sitediagnostics.Service{ConfigYAML: deps.ConfigYAML, LookupHost: deps.diagnosticLookup, Dial: deps.diagnosticDial}
 }

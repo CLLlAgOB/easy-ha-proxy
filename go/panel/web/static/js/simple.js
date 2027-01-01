@@ -362,6 +362,13 @@
     if (!result.reachable) {
       return [t("The gateway cannot reach this server. Check that the server is on and the address and port are right."), "bad"];
     }
+    const code = result.http_status;
+    const expected = result.expected_status;
+    if (code && expected && code !== expected) {
+      return result.connect_check
+        ? [t("The server answers with code {code}, not {expected}. If you publish the site, the gateway will only check that the server accepts connections.", { code, expected }), code < 400 ? "ok" : "warn"]
+        : [t("The server answers with code {code}, but the gateway expects {expected}. The site will not open until the server answers with {expected}.", { code, expected }), "bad"];
+    }
     if (result.tls && result.trusted) return [t("The server answers over HTTPS with a valid certificate."), "ok"];
     if (result.tls) return [t("The server answers over HTTPS with its own certificate; the gateway will not check that certificate."), "ok"];
     return [t("The server answers."), "ok"];
@@ -370,7 +377,9 @@
   // The server of a site: an address typed here, or a backend set. A set is
   // checked through its first primary address, the one that takes the
   // traffic while it answers.
-  function wireBackend(prefix) {
+  // site names the site the server is for, so that the panel can ask the
+  // server what HAProxy's health check will ask it.
+  function wireBackend(prefix, site) {
     const host = document.getElementById(prefix + "-host");
     if (!host) return null;
     const hostGroup = document.getElementById(prefix + "-host-group");
@@ -408,12 +417,15 @@
       const label = (text) => (chosenSet() ? address + ": " + text : text);
       show(box, label(t("Checking the server…")));
       try {
-        const { data } = await post("/api/haproxy/simple/backend-probe", { host: address, port: targetPort });
+        const { data } = await post("/api/haproxy/simple/backend-probe", { host: address, port: targetPort, ...(site ? site() : {}) });
         if (mine !== seq) return null;
         if (!data.ok) {
           show(box, label(t(data.error || "The server could not be checked.")), "warn");
           return null;
         }
+        // One server of a set says nothing about the others: the gateway has
+        // to keep finding out which of them fail.
+        if (chosenSet()) data.connect_check = false;
         const [text, kind] = describeProbe(data);
         show(box, label(text), kind);
         if (!touched && data.reachable) {
@@ -493,15 +505,19 @@
     return chosen ? chosen.value : "";
   }
 
+  // Waits until HAProxy has made up its mind about the site's servers. Right
+  // after a reload it calls every server UP before the first health check, and
+  // a server that was fine before goes DOWN only after three failed ones.
   async function waitForSite(name) {
     const url = "/api/haproxy/simple/sites/" + encodeURIComponent(name);
     let site = null;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 15; i++) {
       try {
         const { data } = await api(url);
         if (data && data.ok) {
           site = data.site;
-          if (site.status !== "not_published" && site.status !== "unknown") return site;
+          if (site.passthrough) return site;
+          if (site.status !== "not_published" && site.status !== "unknown" && !site.checking) return site;
         }
       } catch (_error) { /* try again */ }
       await sleep(2000);
@@ -509,14 +525,40 @@
     return site;
   }
 
+  // Why the site's server fails HAProxy's health check, and what to do.
+  function serverFailure(check) {
+    switch (check && check.reason) {
+      case "status":
+        return t("The site is published, but it does not open: its server answers the gateway's check with code {code}, and the gateway expects {expected}. Visitors see error 503. If this answer is normal for the server, change the site's health check in the advanced mode.", { code: check.code, expected: check.expected });
+      case "timeout":
+        return t("The site is published, but it does not open: its server accepts connections and does not answer requests in time. Check that the service on the server works.");
+      case "tls":
+        return t("The site is published, but it does not open: the gateway could not set up an HTTPS connection to its server. Check whether the server speaks HTTPS on this port and whether its certificate is valid.");
+      case "answer":
+        return t("The site is published, but it does not open: its server gives no proper HTTP answer. Check that the port is right and whether the server speaks HTTPS.");
+      default:
+        return t("The site is published, but its server does not answer. Check that the server is running and that the address and port are right.");
+    }
+  }
+
   function siteOutcome(site) {
-    if (!site) return [true, t("The changes are in effect.")];
+    if (!site) return [false, t("The changes are in effect, but the panel could not find out whether the site's server works. Look at the site's page in a minute.")];
+    if (site.passthrough) return [true, t("The changes are in effect.")];
     switch (site.status) {
       case "ok":
+      case "certificate_soon":
+        // Still undecided when the waiting ended: a failure seen by then is
+        // the likely end of it, and without one nothing is known.
+        if (site.checking && site.check) return [false, serverFailure(site.check)];
+        if (site.checking) return siteOutcome(null);
         return [true, t("Done. The site opens at {url}.", { url: site.url })];
       case "down":
+        return [false, serverFailure(site.check)];
       case "partial":
-        return [false, t("The site is published, but its server does not answer. Check that the server is running and that the address and port are right.")];
+        return [false, t("The site is published, but some of its servers fail the gateway's check. Visitors are served by the others. Look at the Backends page in the advanced mode.")];
+      case "not_published":
+      case "unknown":
+        return siteOutcome(null);
       case "certificate":
         return [false, t("The site is published, but it has no valid certificate yet.")];
       case "paused":
@@ -568,7 +610,7 @@
       }
     };
     domain.addEventListener("input", debounce(checkDNS, 600));
-    const backend = wireBackend("sp");
+    const backend = wireBackend("sp", () => ({ domain: domain.value.trim().toLowerCase() }));
     wireAccess(form, "sp");
     wireSignInCoverage(form, domain, document.getElementById("sp-signin-outside"));
 
@@ -593,14 +635,17 @@
         submit.textContent = t("Publish anyway");
         return show(error, t("The address does not point to this gateway yet, so a certificate cannot be issued. Fix the DNS record and wait a few minutes, or publish anyway if you are sure."));
       }
-      if (await backend.probe()) {
+      setBusy(submit, true);
+      const probed = await backend.probe();
+      if (probed) {
         const checked = backend.read();
         if (checked.host === body.host && checked.servers_preset === body.servers_preset && checked.port === body.port) {
           body.tls = checked.tls;
           body.verify = checked.verify;
+          // The answer was given over the protocol the probe chose.
+          body.connect_check = !!probed.connect_check && body.tls === !!probed.tls;
         }
       }
-      setBusy(submit, true);
       const progress = createProgress(["save", "apply", "confirm", "check"]);
       progress.set("save", "running");
       let created;
@@ -622,7 +667,9 @@
         const site = await waitForSite(created.name);
         const [ok, text] = siteOutcome(site);
         progress.set("check", ok ? "done" : "failed");
-        progress.finish(ok, text);
+        progress.finish(ok, ok && body.connect_check
+          ? text + " " + t("Its server answers with code {code}, so the gateway only checks that the server accepts connections.", { code: probed.http_status })
+          : text);
         appendLink(siteURL);
       } catch (error) {
         progress.finish(false, (error.message || String(error)) + " " + t("The site is saved; you can put it into effect again from its page."));
@@ -656,7 +703,7 @@
     const form = document.getElementById("ss-form");
     if (!head || !form) return;
     const error = document.getElementById("ss-error");
-    const backend = wireBackend("ss");
+    const backend = wireBackend("ss", () => ({ site: head.dataset.name }));
     wireAccess(form, "ss");
 
     const after = async (progress) => {
@@ -685,6 +732,7 @@
         setBusy(button, false);
         return;
       }
+      if (data.revision) head.dataset.revision = data.revision;
       await putIntoEffect(["save", "apply", "confirm", "check"], after);
       setBusy(button, false);
     });
@@ -735,8 +783,10 @@
         data.sites.forEach((site) => {
           const card = grid.querySelector('[data-site="' + CSS.escape(site.name) + '"]');
           const status = card && card.querySelector("[data-status]");
-          if (!status || status.dataset.status === site.status) return;
+          // "Down" has more than one sentence, so the text counts too.
+          if (!status || (status.dataset.status === site.status && status.dataset.text === site.status_text)) return;
           status.dataset.status = site.status;
+          status.dataset.text = site.status_text;
           status.className = "simple-status simple-status--" + site.status;
           status.textContent = t(site.status_text);
         });

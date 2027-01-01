@@ -1,11 +1,15 @@
 package sitediagnostics
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -165,9 +169,18 @@ func probeAddressAllowed(ip netip.Addr) bool {
 	return true
 }
 
+// HealthRequest is how HAProxy's health check will talk to a server: the name
+// it asks for in the TLS handshake, the one it expects in the certificate, and
+// the HTTP request. Without a URI nothing is requested.
+type HealthRequest struct {
+	ServerName, VerifyName, Host, URI string
+}
+
 // BackendProbe connects to a site's server and finds out whether it
-// speaks HTTPS, and whether its certificate is one HAProxy can verify.
-func (service Service) BackendProbe(host string, port int64) api.SimpleBackendProbe {
+// speaks HTTPS, and whether its certificate is one HAProxy can verify. With a
+// health request it does so under the names HAProxy will use, since a server
+// may refuse others, and asks what the server answers to the request.
+func (service Service) BackendProbe(host string, port int64, health *HealthRequest) api.SimpleBackendProbe {
 	out := api.SimpleBackendProbe{OK: true, Host: host, Port: port, Checked: true}
 	host = strings.Trim(host, "[]")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -192,6 +205,7 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 	}
 	var conn net.Conn
 	var err error
+	connected := ""
 	for _, candidate := range candidates {
 		ip, _ := netip.ParseAddr(candidate)
 		if !probeAddressAllowed(ip) {
@@ -199,7 +213,8 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 		}
 		ip = ip.Unmap()
 		out.Private = ip.IsPrivate() || ip.IsLinkLocalUnicast()
-		conn, err = dial(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.FormatInt(port, 10)))
+		connected = net.JoinHostPort(ip.String(), strconv.FormatInt(port, 10))
+		conn, err = dial(ctx, "tcp", connected)
 		if err == nil {
 			break
 		}
@@ -218,10 +233,25 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 	if literalErr != nil {
 		cfg.ServerName = host
 	}
+	verifyName := host
+	if health != nil {
+		cfg.ServerName, verifyName = health.ServerName, health.VerifyName
+	}
 	client := tls.Client(conn, cfg)
 	err = client.Handshake()
 	defer client.Close()
 	if err != nil {
+		if health != nil && health.URI != "" {
+			// The failed handshake used up that connection, and its server may
+			// take one at a time.
+			_ = client.Close()
+			plainCtx, cancelPlain := context.WithTimeout(context.Background(), healthAnswerTimeout)
+			defer cancelPlain()
+			if plain, err := dial(plainCtx, "tcp", connected); err == nil {
+				defer plain.Close()
+				out.HTTPStatus = healthAnswer(plain, *health)
+			}
+		}
 		return out
 	}
 	out.TLS = true
@@ -231,8 +261,32 @@ func (service Service) BackendProbe(host string, port int64) api.SimpleBackendPr
 		for _, ca := range state.PeerCertificates[1:] {
 			pool.AddCert(ca)
 		}
-		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: host, Intermediates: pool})
+		_, verr := state.PeerCertificates[0].Verify(x509.VerifyOptions{DNSName: verifyName, Intermediates: pool})
 		out.Trusted = verr == nil
 	}
+	if health != nil && health.URI != "" {
+		out.HTTPStatus = healthAnswer(client, *health)
+	}
 	return out
+}
+
+const healthAnswerTimeout = 4 * time.Second
+
+// healthAnswer sends the health check's request and returns the HTTP status
+// of the answer, or 0 without one. Redirects are not followed, as HAProxy does
+// not follow them.
+func healthAnswer(conn net.Conn, health HealthRequest) int64 {
+	if strings.ContainsAny(health.Host+health.URI, " \t\r\n") {
+		return 0
+	}
+	_ = conn.SetDeadline(time.Now().Add(healthAnswerTimeout))
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", health.URI, health.Host); err != nil {
+		return 0
+	}
+	answer, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 64<<10)), nil)
+	if err != nil || answer.StatusCode < 200 {
+		return 0
+	}
+	_ = answer.Body.Close()
+	return int64(answer.StatusCode)
 }

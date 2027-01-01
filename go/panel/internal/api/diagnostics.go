@@ -22,6 +22,14 @@ type SimpleBackendProbe struct {
 	Checked   bool   `json:"checked"`
 	Private   bool   `json:"private"`
 	Error     string `json:"error"`
+	// HTTPStatus is the server's answer to the health check's request, 0 when
+	// it was not asked or did not answer; ExpectedStatus is what the check
+	// wants, 0 when it only opens a connection.
+	HTTPStatus     int64 `json:"http_status"`
+	ExpectedStatus int64 `json:"expected_status"`
+	// ConnectCheck: for a new site, check only that the server accepts
+	// connections, because its healthy answer is not the expected one.
+	ConnectCheck bool `json:"connect_check"`
 }
 
 // MetricsWindow preserves the values supplied by the metrics daemon, including

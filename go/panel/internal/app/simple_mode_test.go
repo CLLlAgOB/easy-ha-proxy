@@ -2,15 +2,21 @@ package app
 
 import (
 	"context"
+	"easy-ha-proxy/panel/internal/api"
 	"easy-ha-proxy/panel/internal/haproxy"
+	"easy-ha-proxy/panel/internal/proxyruntime"
 	"easy-ha-proxy/panel/shared/pycompat"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"easy-ha-proxy/panel/internal/security"
 )
@@ -502,4 +508,187 @@ func TestUnwrapGuardAnswers(t *testing.T) {
 
 func parseSimpleSiteFixture(p *pycompat.Map, needDomain bool) (*simpleSiteRequest, string) {
 	return parseSimpleSiteInput(simpleSiteInput(p), needDomain)
+}
+
+func TestSimpleServerChecks(t *testing.T) {
+	server := func(status, check string, code int64) any {
+		return pycompat.NewMap("server", "app1", "status", status, "check_status", check, "check_code", code)
+	}
+	for _, tc := range []struct {
+		name     string
+		servers  []any
+		settling bool
+		checking bool
+		reason   string
+		code     int64
+	}{
+		// What HAProxy 2.8 and 3.4 say right after a reload, before the
+		// first check of a new server.
+		{"not checked yet", []any{server("UP 1/3", "INI", 0)}, false, true, "", 0},
+		{"first check running", []any{server("UP 1/3", "* INI", 0)}, false, true, "", 0},
+		{"works", []any{server("UP", "L7OK", 200)}, false, false, "", 0},
+		{"works, next check running", []any{server("UP", "* L7OK", 200)}, false, false, "", 0},
+		{"a result carried over the reload", []any{server("UP", "L7OK", 200)}, true, true, "", 0},
+		{"on its way down", []any{server("UP 2/3", "L7STS", 403)}, false, true, "status", 403},
+		{"answers 403", []any{server("DOWN", "L7STS", 403)}, false, false, "status", 403},
+		{"coming back", []any{server("DOWN 1/2", "L7OK", 200)}, false, true, "", 0},
+		{"refuses connections", []any{server("DOWN", "L4CON", 0)}, false, false, "connect", 0},
+		{"does not connect in time", []any{server("DOWN", "* L4TOUT", 0)}, false, false, "connect", 0},
+		{"TLS fails", []any{server("DOWN", "L6RSP", 0)}, false, false, "tls", 0},
+		{"drops the connection", []any{server("DOWN", "SOCKERR", 0)}, false, false, "answer", 0},
+		{"does not speak HTTP", []any{server("DOWN", "L7RSP", 0)}, false, false, "answer", 0},
+		{"answers too late", []any{server("DOWN", "L7TOUT", 0)}, false, false, "timeout", 0},
+		{"one of two fails", []any{server("UP", "L7OK", 200), server("DOWN", "L7STS", 500)}, false, false, "status", 500},
+		{"switched off by hand", []any{server("MAINT", "L7STS", 403)}, true, false, "", 0},
+		{"without checks", []any{server("no check", "", 0)}, true, false, "", 0},
+	} {
+		checking, failure := simpleServerChecks(tc.servers, tc.settling, 200)
+		reason, code, expected := "", int64(0), int64(0)
+		if failure != nil {
+			reason, code, expected = failure.Value("reason").(string), failure.Value("code").(int64), failure.Value("expected").(int64)
+		}
+		if checking != tc.checking || reason != tc.reason || code != tc.code || (reason == "status") != (expected == 200) {
+			t.Errorf("%s: checking %v, %q %d (expected %d)", tc.name, checking, reason, code, expected)
+		}
+	}
+}
+
+func TestSimpleSiteAPISeesAFailedHealthCheck(t *testing.T) {
+	dir := simpleFixture(t, "root_domain: example.test\n", simpleSitesYAML)
+	socket := filepath.Join(dir, "admin.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var row, uptime atomic.Value
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			asked, _ := io.ReadAll(conn)
+			if strings.Contains(string(asked), "show info") {
+				_, _ = io.WriteString(conn, "Name: HAProxy\nUptime_sec: "+uptime.Load().(string)+"\n")
+			} else {
+				_, _ = io.WriteString(conn, "# pxname,svname,status,check_status,check_code\nbe_app,one,"+row.Load().(string)+"\n")
+			}
+			_ = conn.Close()
+		}
+	}()
+	savedRuntime, savedSocket := testDeps.runtime, testDeps.SOCKET
+	testDeps.runtime = proxyruntime.New(proxyruntime.Config{Socket: socket, DisplayNames: func() map[string]string {
+		return map[string]string{"be_app": "app.example.test"}
+	}})
+	testDeps.SOCKET = socket
+	t.Cleanup(func() { testDeps.runtime, testDeps.SOCKET = savedRuntime, savedSocket })
+
+	for _, tc := range []struct {
+		name, row, uptime, status, text string
+		checking                        bool
+		code                            int64
+	}{
+		{"just reloaded", "UP 1/3,INI,", "0", simpleStatusOK, simpleStatusText[simpleStatusOK], true, 0},
+		{"carried over", "UP,L7OK,200", "2", simpleStatusOK, simpleStatusText[simpleStatusOK], true, 0},
+		{"works", "UP,L7OK,200", "60", simpleStatusOK, simpleStatusText[simpleStatusOK], false, 0},
+		{"answers 403", "DOWN,L7STS,403", "60", simpleStatusDown, simpleStatusUnexpected, false, 403},
+		{"does not answer", "DOWN,L4CON,", "60", simpleStatusDown, simpleStatusText[simpleStatusDown], false, 0},
+	} {
+		row.Store(tc.row)
+		uptime.Store(tc.uptime)
+		view, err := testDeps.simpleSiteByName("app.example.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The test fixture has no certificates: a working site says so.
+		status := view.Value("status")
+		if status == simpleStatusCertificate {
+			status = simpleStatusOK
+		}
+		site, err := decodeDTO[api.SimpleSite](view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != tc.status || site.Checking != tc.checking || (tc.status == simpleStatusDown && site.StatusText != tc.text) {
+			t.Errorf("%s: %+v", tc.name, site)
+		}
+		if (tc.code != 0) != (site.Check != nil && site.Check.Code == tc.code && site.Check.Expected == 200) {
+			t.Errorf("%s: check %+v", tc.name, site.Check)
+		}
+	}
+}
+
+func TestSimplePublishChecksOnlyTheConnection(t *testing.T) {
+	simpleFixture(t, "root_domain: example.test\n", simpleSitesYAML)
+	create := func(domain string, connectCheck any) *pycompat.Map {
+		t.Helper()
+		req, msg := parseSimpleSiteFixture(pycompat.NewMap("domain", domain, "host", "192.0.2.4", "port", int64(80), "connect_check", connectCheck), true)
+		if msg != "" {
+			t.Fatal(msg)
+		}
+		if ok, msg, _ := testDeps.simpleCreateSite(testDeps.NewOp(), req); !ok {
+			t.Fatal(msg)
+		}
+		_, raw, _, err := testDeps.sitesService().SiteRawAndEffective(domain)
+		if err != nil || raw == nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if site := create("soft.example.test", true); site.Value("tcp_check") != true || simpleExpectedStatus(site) != 0 {
+		t.Fatalf("the connection alone is checked: %v", site)
+	}
+	if site := create("strict.example.test", nil); site.Value("tcp_check") != nil || simpleExpectedStatus(site) != 200 {
+		t.Fatalf("an ordinary site keeps the HTTP check: %v", site)
+	}
+	// A save from the site page never touches the check.
+	if req, _ := parseSimpleSiteFixture(pycompat.NewMap("host", "192.0.2.4", "port", int64(80), "connect_check", true), false); req.ConnectCheck {
+		t.Fatal("the site page does not change how the server is checked")
+	}
+}
+
+func TestSimpleBackendProbeChoosesTheCheck(t *testing.T) {
+	simpleFixture(t, "root_domain: example.test\nsite_defaults: {health_uri: /ready}\n",
+		"sites:\n- {name: app.example.test, domain: app.example.test, backend_ip: 192.0.2.1, backend_port: 80, health_status: 204}\n"+
+			"- {name: tcp.example.test, domain: tcp.example.test, backend_ip: 192.0.2.1, backend_port: 80, tcp_check: true}\n")
+	var answer atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ready" || !strings.HasSuffix(r.Host, ".example.test") {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.WriteHeader(int(answer.Load()))
+	}))
+	defer server.Close()
+	savedDial := testDeps.diagnosticDial
+	testDeps.diagnosticDial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}
+	t.Cleanup(func() { testDeps.diagnosticDial = savedDial })
+	for _, tc := range []struct {
+		domain, site           string
+		answer, want, expected int64
+		connect                bool
+	}{
+		{"new.example.test", "", 200, 200, 200, false},
+		{"new.example.test", "", 302, 302, 200, true},
+		{"new.example.test", "", 403, 403, 200, true},
+		{"new.example.test", "", 502, 502, 200, false},
+		// Not about the page: the server did not take the request itself.
+		{"new.example.test", "", 400, 400, 200, false},
+		{"new.example.test", "", 421, 421, 200, false},
+		{"new.example.test", "", 429, 429, 200, false},
+		{"", "", 403, 0, 0, false}, // no address typed yet
+		{"", "app.example.test", 403, 403, 204, false},
+		{"", "tcp.example.test", 403, 0, 0, false},
+	} {
+		answer.Store(tc.answer)
+		out := testDeps.simpleBackendProbe("192.0.2.10", 80, tc.domain, tc.site)
+		if !out.Reachable || out.HTTPStatus != tc.want || out.ExpectedStatus != tc.expected || out.ConnectCheck != tc.connect {
+			t.Errorf("%+v: %+v", tc, out)
+		}
+	}
 }

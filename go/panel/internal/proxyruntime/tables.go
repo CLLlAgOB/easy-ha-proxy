@@ -1106,12 +1106,16 @@ func (service *Service) GetBackendsStatus() *pycompat.Map {
 		if display == "" {
 			display = prettyBackend(be)
 		}
-		hosts := []any{}
+		hosts, checks := []any{}, []any{}
 		if kind == "site" {
 			hosts = siteHosts(names[be])
+			for _, r := range lst {
+				checks = append(checks, pycompat.NewMap("server", r.get("svname"), "status", pycompat.StripSpace(r.get("status")),
+					"check_status", pycompat.StripSpace(r.get("check_status")), "check_code", toIntLoose(r.get("check_code"))))
+			}
 		}
 		items = append(items, pycompat.NewMap("backend", be, "site", display, "up", ups, "down", downs, "total", total,
-			"status", color, "kind", kind, "hosts", hosts))
+			"status", color, "kind", kind, "hosts", hosts, "checks", checks))
 	}
 	return pycompat.NewMap("items", items)
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"easy-ha-proxy/panel/internal/api"
+	"easy-ha-proxy/panel/internal/haproxy"
 	"easy-ha-proxy/panel/shared/pycompat"
 	"easy-ha-proxy/panel/shared/validation"
 	"strings"
@@ -172,7 +173,7 @@ func (a *App) registerSimpleMode() {
 		if req.Host == "" {
 			return c.apiJSON(400, api.Error{Error: "Enter the address of the server the site runs on: an IP address or a host name."})
 		}
-		return c.apiJSON(200, a.Deps.siteDiagnostics().BackendProbe(req.Host, req.Port))
+		return c.apiJSON(200, a.Deps.simpleBackendProbe(req.Host, req.Port, pycompat.OrStr(p.Value("domain")), pycompat.OrStr(p.Value("site"))))
 	})
 
 	a.Handle("simple.api_create", func(c *Ctx) error {
@@ -226,7 +227,13 @@ func (a *App) registerSimpleMode() {
 			}
 			return c.apiJSON(status, api.Error{Error: msg})
 		}
-		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg, Detail: &note})
+		// The page stays open when the check after the apply fails, and its
+		// next save has to start from what this one wrote.
+		revision := ""
+		if _, saved, _, err := a.Deps.sitesService().SiteRawAndEffective(name); err == nil && saved != nil {
+			revision = haproxy.EntryRevision(saved)
+		}
+		return c.apiJSON(200, api.SimpleChange{OK: true, Message: msg, Detail: &note, Revision: revision})
 	})
 
 	a.Handle("simple.api_pause", func(c *Ctx) error {
